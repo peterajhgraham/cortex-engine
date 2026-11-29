@@ -136,19 +136,32 @@ def run_neural_baseline(
     }
 
 
-def run_cortex_s(val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.device) -> float:
+SIZES = {256: "Cortex-XS", 512: "Cortex-S", 768: "Cortex-M"}  # by latent_dim
+
+
+def run_cortex(
+    val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.device
+) -> dict[str, Any]:
+    """Score one Cortex checkpoint; its architecture comes from the checkpoint itself."""
     from cortex.models import CortexModel
     from cortex.training.eval import evaluate
 
     state = torch.load(str(checkpoint), map_location=device, weights_only=False)
-    model = CortexModel(state.get("config", CORTEX_S)).to(device)  # architecture saved with weights
+    config = state.get("config", CORTEX_S)
+    model = CortexModel(config).to(device)
     meta = state.get("protocol") if isinstance(state, dict) else None
     expected = _protocol_of(val_ds)
     if meta is not None and {k: meta.get(k) for k in expected} != expected:
         log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
     model.load_state_dict(state.get("model_state_dict", state), strict=True)
     loader = DataLoader(val_ds, batch_size=64, shuffle=False, collate_fn=collate_events)
-    return evaluate(model, loader, device).r2_velocity
+    return {
+        "model": SIZES.get(config.latent_dim, "Cortex"),
+        "r2": evaluate(model, loader, device).r2_velocity,
+        "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
+        "checkpoint": str(checkpoint),
+        "trained_protocol": meta,
+    }
 
 
 def _protocol_of(ds: TrialAlignedDataset) -> dict[str, Any]:
@@ -190,10 +203,18 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
                 f"| {name} | {r['r2']:.4f} ± {r['r2_std']:.4f} | {r['n_params'] / 1e3:.0f} K params, "
                 f"{r['epochs']} epochs, mean ± std over {len(r['r2_seeds'])} seeds |"
             )
-    if res["cortex_s_r2"] is not None:
-        rows.append(f"| Cortex-S | {res['cortex_s_r2']:.4f} | checkpoint `{res['checkpoint']}` |")
-    else:
-        rows.append("| Cortex-S | not evaluated | pass `--checkpoint` |")
+    for c in res.get("cortex", []):
+        rows.append(
+            f"| {c['model']} ({c['params_M']} M params) | {c['r2']:.4f} | checkpoint `{c['checkpoint']}` |"
+        )
+    if not res.get("cortex"):
+        rows.append("| Cortex | not evaluated | pass `--checkpoint` |")
+    if any("carried_over_from" in res.get(k, {}) for k in names):
+        rows.append("")
+        rows.append(
+            "GRU / Transformer rows were carried over from the run on "
+            f"{res['gru'].get('carried_over_from', '?')} (same protocol); see `--keep-neural-baselines`."
+        )
     md = f"""# Trial-Aligned Evaluation (MC_Maze)
 
 Measured {res['date']} on **{res['hardware']}** (CPU is fine for the Wiener rows).
@@ -228,7 +249,9 @@ All Wiener fits include an intercept.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", default="./data")
-    parser.add_argument("--checkpoint", default=None)
+    parser.add_argument(
+        "--checkpoint", action="append", default=[], help="Cortex checkpoint; repeat for several"
+    )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--window-ms", type=int, default=600)
     parser.add_argument("--target-offset-ms", type=int, default=0)
@@ -236,6 +259,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument(
         "--neural-baselines", action="store_true", help="also train GRU + Transformer"
+    )
+    parser.add_argument(
+        "--keep-neural-baselines",
+        action="store_true",
+        help="reuse GRU/Transformer results already in the output JSON (same protocol) instead of retraining",
     )
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--seeds", type=int, default=3)
@@ -276,22 +304,31 @@ def main() -> None:
         "protocol": {**_protocol_of(train_ds), "target_offset_ms": args.target_offset_ms},
         "wiener_mean_rate": run_wiener(train_ds, val_ds, n_hist=1),
         "wiener_history": run_wiener(train_ds, val_ds, n_hist=12),
-        "checkpoint": args.checkpoint,
-        "cortex_s_r2": None,
     }
     if args.neural_baselines:
         for kind in ("gru", "transformer"):
             res[kind] = run_neural_baseline(kind, train_ds, val_ds, args.epochs, args.seeds, device)
-    if args.checkpoint is not None:
-        ckpt = Path(args.checkpoint)
+    elif args.keep_neural_baselines and out.with_suffix(".json").exists():
+        prev = json.loads(out.with_suffix(".json").read_text())
+        if prev["protocol"] != res["protocol"]:
+            raise ValueError("--keep-neural-baselines: previous results used a different protocol")
+        for kind in ("gru", "transformer"):
+            if kind in prev:
+                res[kind] = {
+                    **prev[kind],
+                    "carried_over_from": prev[kind].get("carried_over_from", prev["date"]),
+                }
+    res["cortex"] = []
+    for ckpt in map(Path, args.checkpoint):
         if not ckpt.exists():
             raise FileNotFoundError(f"checkpoint not found: {ckpt}")
-        res["cortex_s_r2"] = run_cortex_s(val_ds, ckpt, device)
+        res["cortex"].append(run_cortex(val_ds, ckpt, device))
 
     write_results_md(out, res)
     print(
         f"wiener(mean-rate)={res['wiener_mean_rate']['r2']:.4f}  "
-        f"wiener(history)={res['wiener_history']['r2']:.4f}  cortex_s={res['cortex_s_r2']}"
+        f"wiener(history)={res['wiener_history']['r2']:.4f}  "
+        + "  ".join(f"{c['model']}={c['r2']:.4f}" for c in res["cortex"])
     )
 
 

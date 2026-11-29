@@ -6,7 +6,7 @@ You are building a real-time inference engine for transformer-based neural decod
 
 **Name:** cortex-engine
 **One-line description:** Production inference infrastructure for transformer-based neural decoders. Custom Triton kernels, FSDP training, continuous batching, sub-30ms p99 latency.
-**Hero metrics to target:**
+**Hero metrics to target** (targets, not results; measured status lives in `BENCHMARKS.md`):
 - p99 latency under 30ms for Cortex-S streaming inference on a single A10
 - 5x throughput improvement over naive PyTorch baseline at saturating load
 - 4x memory reduction via INT8 quantization with <1% accuracy regression
@@ -17,6 +17,10 @@ You are building a real-time inference engine for transformer-based neural decod
 1. **Profile before optimizing.** Never write a Triton kernel for an op that takes less than 5% of inference time. Always measure first, document the bottleneck, then optimize.
 2. **Every claim has a benchmark.** "5x faster" without a reproducible benchmark is marketing. Every speedup gets a script in `benchmarks/` that anyone can run.
 3. **Honest reporting.** When the optimized version is slower at certain input sizes, document that. When quantization drops accuracy, report it. Hiring managers respect honest engineering more than polished demos.
+   - **Tune baselines like the model.** Choose baseline hyperparameters (e.g. the ridge penalty) by cross-validation on the training split, and give them the same input information (spike timing) the model gets.
+   - **Decode causally.** The input window must end at the target time; a closed-loop BCI cannot see the future. The acausal protocol exists only to compare against old results.
+   - **Benchmark the production path against the production baseline.** Load tests go through the scheduler; kernels are compared with what the model actually runs (SDPA, cuBLAS), never only with an eager reference.
+   - **Verify on real data.** A refactor of data, training or eval code must reproduce the committed results exactly on the MC_Maze file before it lands.
 4. **FSDP from day one.** Even on single GPU. The infrastructure is the point.
 5. **Type everything.** Strict mypy. Pydantic for I/O boundaries. The codebase should read like production code, not research code.
 6. **Tests are not optional.** Every kernel has a correctness test against a PyTorch reference. Every API endpoint has integration tests. Smoke tests for the training loop.
@@ -177,4 +181,6 @@ The repo is "done" when an ML Lead opening it for the first time can:
 
 If any of those four checkpoints fails, the corresponding artifact (README, writeup, demo) needs more work.
 
-Begin with Phase 1, item 1: implement the spike tokenizer in `cortex/models/tokenizer.py`. The Hydra config and the test stub are already in place. Make the test pass, then move to the next file.
+## Current State
+
+All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. The open headline is whether Cortex-S beats the causal-protocol baselines (GRU 0.704, Transformer 0.700, Wiener 0.671 val R²). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.

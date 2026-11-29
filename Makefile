@@ -76,8 +76,11 @@ NPROC ?= 1
 train-fsdp:
 	torchrun --nproc_per_node=$(NPROC) -m cortex.training.train --config-name=cortex_$(MODEL) $(ARGS)
 
+# Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
+# rows already in the report (add --neural-baselines to retrain them).
 eval:
-	python scripts/eval_trial_aligned.py $(if $(wildcard benchmarks/training/cortex_s_final.pt),--checkpoint benchmarks/training/cortex_s_final.pt,)
+	python scripts/eval_trial_aligned.py --keep-neural-baselines \
+	    $(foreach f,$(wildcard benchmarks/training/cortex_*_final.pt),--checkpoint $(f))
 
 bench-kernels:
 	python -m cortex.kernels.bench_tokenizer
