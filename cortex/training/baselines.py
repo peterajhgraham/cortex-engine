@@ -14,7 +14,7 @@ from typing import TypeVar, cast
 import numpy as np
 import torch
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from cortex.data.nlb import NLBDataset
 from cortex.training.eval import r2_score
@@ -148,6 +148,23 @@ class DenseWindowDataset(Dataset[DenseBatch]):
 def collate_dense(batch: list[DenseBatch]) -> DenseBatch:
     return DenseBatch(
         torch.stack([b.features for b in batch]), torch.stack([b.behavior for b in batch])
+    )
+
+
+def _collate_pairs(items: list[tuple[Tensor, Tensor]]) -> DenseBatch:
+    features, targets = zip(*items, strict=True)
+    return DenseBatch(torch.stack(features), torch.stack(targets))
+
+
+def dense_loader(
+    features: Tensor, targets: Tensor, batch_size: int, shuffle: bool = True
+) -> DataLoader[tuple[Tensor, ...]]:
+    """Loader over in-memory (N, T, n_neurons) windows and (N, D) targets; yields DenseBatch."""
+    return DataLoader(
+        TensorDataset(features, targets),
+        batch_size=batch_size,
+        shuffle=shuffle,
+        collate_fn=_collate_pairs,
     )
 
 
