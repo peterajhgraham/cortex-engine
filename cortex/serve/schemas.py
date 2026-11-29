@@ -1,8 +1,4 @@
-"""Pydantic schemas for the inference API.
-
-All request/response shapes are versioned. Breaking changes go through a new
-schema version; the old one is supported for one minor release.
-"""
+"""Pydantic schemas for the inference API."""
 
 from __future__ import annotations
 
