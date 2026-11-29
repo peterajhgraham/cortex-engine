@@ -51,8 +51,6 @@
     "n_features": 1644,
     "n_history_bins": 12
   },
-  "checkpoint": "cortex_s_final.pt (git 5150c7a)",
-  "cortex_s_r2": 0.5972273945808411,
   "gru": {
     "r2": 0.5422983566919962,
     "r2_std": 0.016465953074619084,
@@ -74,5 +72,14 @@
     ],
     "epochs": 20,
     "n_params": 3226114
-  }
+  },
+  "cortex": [
+    {
+      "model": "Cortex-S",
+      "r2": 0.5972273945808411,
+      "params_M": 24.8,
+      "checkpoint": "cortex_s_final.pt (git 5150c7a)",
+      "trained_protocol": null
+    }
+  ]
 }
