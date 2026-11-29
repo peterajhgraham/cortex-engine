@@ -15,7 +15,6 @@ from cortex.models.config import CORTEX_XS
 from cortex.training.eval import (
     EvalResults,
     evaluate,
-    format_comparison_table,
     r2_score,
     r2_score_per_dim,
 )
@@ -78,15 +77,12 @@ def _synthetic_dataset() -> NLBDataset:
     behavior = rng.normal(size=(400, 2)).astype(np.float32)
     session = SessionData("synth", bin_counts, behavior, neuron_id_offset=0)
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split="val",
         bin_size_ms=5,
         window_ms=100,
         stride_ms=50,
         max_neurons=CORTEX_XS.max_neurons,
         spike_value_buckets=CORTEX_XS.spike_value_buckets,
-        download=False,
         sessions=[session],
     )
 
@@ -111,18 +107,3 @@ def test_evaluate_results_as_dict_round_trip() -> None:
     assert d["r2_velocity"] == 0.7
     assert d["masked_spike_accuracy"] is None
     assert d["n_samples"] == 100
-
-
-# ── Comparison table ──────────────────────────────────────────────────────────
-
-
-def test_format_comparison_table_renders_markdown() -> None:
-    table = format_comparison_table(
-        {"Wiener": 0.4, "GRU": 0.55, "Transformer": 0.6, "Cortex-S": 0.7}
-    )
-    assert "| Model | R² (hand velocity) |" in table
-    assert "| Wiener | 0.4000 |" in table
-    assert "| Cortex-S | 0.7000 |" in table
-    # Markdown must have the separator row right after the header.
-    rows = table.splitlines()
-    assert rows[1] == "|---|---|"

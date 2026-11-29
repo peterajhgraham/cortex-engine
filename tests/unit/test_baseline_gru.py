@@ -23,15 +23,12 @@ def _session(seed: int) -> SessionData:
 
 def _split(split: str, sessions: list[SessionData]) -> NLBDataset:
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split=split,
         bin_size_ms=5,
         window_ms=50,
         stride_ms=25,
         max_neurons=64,
         spike_value_buckets=8,
-        download=False,
         sessions=sessions,
     )
 

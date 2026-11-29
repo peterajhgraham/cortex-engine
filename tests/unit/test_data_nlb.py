@@ -134,16 +134,12 @@ def _synthetic_session(
 
 def _make_dataset(split: str, sessions: list[SessionData], **overrides: object) -> NLBDataset:
     kwargs: dict[str, object] = {
-        "data_root": "/tmp/unused",
-        "dandiset_id": "000128",
         "split": split,
         "bin_size_ms": 5,
         "window_ms": 100,
         "stride_ms": 50,
         "max_neurons": 256,
         "spike_value_buckets": 8,
-        "behavior_dim": 2,
-        "download": False,
         "sessions": sessions,
     }
     kwargs.update(overrides)
@@ -361,14 +357,11 @@ def test_sliding_windows_drop_unlabelled_targets() -> None:
     beh[200:300] = np.nan  # gap
     sess = SessionData("s", np.ones((400, 4), dtype=np.int32), beh, neuron_id_offset=0)
     ds = NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="x",
         split="train",
         bin_size_ms=5,
         window_ms=50,
         stride_ms=5,
         max_neurons=8,
-        download=False,
         sessions=[sess],
         split_fractions=(1.0, 0.0, 0.0),
     )
