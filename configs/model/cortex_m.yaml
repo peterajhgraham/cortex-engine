@@ -1,9 +1,7 @@
 hidden_dim: 768
 num_layers: 11
 num_heads: 12
-head_dim: 64
 mlp_ratio: 4.0
-dropout: 0.0
 
 num_latents: 384
 latent_dim: 768
@@ -15,4 +13,3 @@ spike_value_buckets: 8
 
 behavior_dim: 2
 use_masked_spike_head: true
-dtype: bfloat16
