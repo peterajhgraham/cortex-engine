@@ -42,7 +42,11 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer,
     train_state: dict[str, Any],
 ) -> None:
-    """Save a checkpoint. Sharded under torch.distributed, single-file otherwise."""
+    """Save a checkpoint. Sharded under torch.distributed, single-file otherwise.
+
+    Must be called on EVERY rank when distributed: the DCP save is a
+    collective.  In a single process it simply writes one file.
+    """
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
 

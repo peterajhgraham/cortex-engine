@@ -50,3 +50,53 @@ def test_wiener_filter_module_shape_check() -> None:
     m = WienerFilter(n_features=20, behavior_dim=2)
     x = torch.zeros(4, 20)
     assert m(x).shape == (4, 2)
+
+
+def test_wiener_fits_intercept() -> None:
+    # Target = constant offset + linear term; features strictly positive.
+    rng = np.random.default_rng(0)
+    X = torch.from_numpy(rng.uniform(1.0, 2.0, size=(500, 5)).astype(np.float32))
+    w = torch.tensor([[0.5, -1.0], [0.2, 0.3], [0.0, 0.0], [1.0, 0.1], [-0.4, 0.2]])
+    Y = X @ w + torch.tensor([10.0, -7.0])
+    m = WienerFilter(n_features=5, behavior_dim=2, alpha=1e-6)
+    m.fit_closed_form(X, Y)
+    assert torch.allclose(m(X), Y, atol=1e-2)
+    assert torch.allclose(m.linear.bias, torch.tensor([10.0, -7.0]), atol=1e-1)
+
+
+def test_history_features_layout() -> None:
+    from cortex.training.baselines import history_features
+
+    counts = np.arange(12 * 3).reshape(12, 3)  # T=12, N=3
+    f = history_features(counts, n_history_bins=4)
+    assert f.shape == (12,)
+    # chunk 0 = rows 0..2, mean over time per neuron
+    np.testing.assert_allclose(f[:3], counts[:3].mean(axis=0))
+    np.testing.assert_allclose(f[-3:], counts[9:].mean(axis=0))
+    np.testing.assert_allclose(history_features(counts, 1), counts.mean(axis=0))
+
+
+def test_history_features_rejects_non_divisor() -> None:
+    import pytest
+
+    from cortex.training.baselines import history_features
+
+    with pytest.raises(ValueError):
+        history_features(np.zeros((10, 2)), n_history_bins=3)
+
+
+def test_history_features_capture_timing_that_mean_rate_misses() -> None:
+    # Target depends on WHEN the neuron fires (early vs late), not how often.
+    from cortex.training.baselines import history_features, ridge_cv
+
+    rng = np.random.default_rng(1)
+    n, T = 600, 20
+    early = rng.random(n) < 0.5
+    windows = np.zeros((n, T, 1), dtype=np.int32)
+    windows[early, :10, 0] = 1
+    windows[~early, 10:, 0] = 1
+    y = torch.from_numpy(np.where(early, 1.0, -1.0).astype(np.float32))[:, None]
+    for n_hist, should_work in ((1, False), (2, True)):
+        X = torch.from_numpy(np.stack([history_features(w, n_hist) for w in windows]))
+        best, scores = ridge_cv(X, y, alphas=[1e-3, 1.0])
+        assert (scores[best] > 0.9) is should_work, (n_hist, scores)

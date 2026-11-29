@@ -259,3 +259,119 @@ def test_dataset_end_to_end_with_collation_and_model() -> None:
         )
     assert out["behavior"].shape == (len(items), CORTEX_XS.behavior_dim)
     assert torch.isfinite(out["behavior"]).all()
+
+
+# ── Velocity / spike alignment and causal trial windows ───────────────────────
+
+
+def test_velocity_on_bin_grid_respects_gaps() -> None:
+    from cortex.data.nlb import velocity_on_bin_grid
+
+    # 1 kHz samples recorded for [0, 0.1) s and [0.5, 0.6) s only (a 400 ms gap).
+    ts = np.concatenate([np.arange(0, 0.1, 0.001), np.arange(0.5, 0.6, 0.001)])
+    vel = np.stack([ts, -ts], axis=1).astype(np.float32)  # value == its own time
+    grid = velocity_on_bin_grid(vel, ts, t0_s=0.0, n_bins=120, bin_size_s=0.005)
+
+    # Bin k covers [5k, 5k+5) ms, so its mean time is 5k + 2 ms.
+    for k in (0, 10, 100, 110):
+        np.testing.assert_allclose(grid[k, 0], k * 0.005 + 0.002, atol=1e-6)
+    # Gap bins are NaN rather than shifted samples from after the gap.
+    assert np.isnan(grid[20:100]).all()
+    assert np.isfinite(grid[100:120]).all()
+
+
+def test_velocity_on_bin_grid_differs_from_sequential_reshape() -> None:
+    """Regression test: sequential reshaping put post-gap samples in gap bins."""
+    from cortex.data.nlb import velocity_on_bin_grid
+
+    ts = np.concatenate([np.arange(0, 0.05, 0.001), np.arange(1.0, 1.05, 0.001)])
+    vel = ts[:, None].astype(np.float32)
+    grid = velocity_on_bin_grid(vel, ts, t0_s=0.0, n_bins=220, bin_size_s=0.005)
+    sequential_bin_10 = vel[50:55].mean()  # what the old reshape put in bin 10
+    assert np.isnan(grid[10, 0])
+    assert sequential_bin_10 > 0.99  # i.e. the old code was off by ~1 s here
+
+
+def _trial_source(onsets: list[float], splits: list[str], n_bins: int = 2000):
+    from cortex.data.nlb import TrialAlignedSource
+
+    rng = np.random.default_rng(0)
+    ts = np.arange(0, n_bins * 0.005, 0.001)
+    return TrialAlignedSource(
+        bin_counts=rng.poisson(0.2, size=(n_bins, 4)).astype(np.int32),
+        t0_s=0.0,
+        vel_data=np.stack([ts, ts], axis=1).astype(np.float32),
+        vel_timestamps=ts,
+        trial_onsets_s=np.array(onsets),
+        trial_splits=np.array(splits),
+    )
+
+
+def test_trial_aligned_default_window_is_causal() -> None:
+    from cortex.data.nlb import TrialAlignedDataset
+
+    onsets = [2.0, 4.003, 6.0]
+    src = _trial_source(onsets, ["train", "train", "train"])
+    ds = TrialAlignedDataset(src, "train", window_ms=600)
+    assert ds.causal
+    for (start, end), onset in zip(ds._windows, onsets, strict=True):
+        assert end * 0.005 <= onset + 1e-9  # last input bin ends at/before the target
+        assert end - start == 120
+
+
+def test_trial_aligned_window_positions() -> None:
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0], ["train"])
+    causal = TrialAlignedDataset(src, "train", window_ms=600)
+    assert causal._windows == [(400 - 120, 400)]  # ends at onset bin 400
+    legacy = TrialAlignedDataset(src, "train", window_ms=600, post_target_ms=500)
+    assert not legacy.causal
+    assert legacy._windows == [(400 - 20, 400 + 100)]  # -100 .. +500 ms
+    shifted = TrialAlignedDataset(src, "train", window_ms=600, target_offset_ms=250)
+    assert shifted._windows == [(450 - 120, 450)]
+
+
+def test_trial_aligned_target_uses_timestamp_and_split() -> None:
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0, 3.0, 5.0], ["train", "val", "train"])
+    ds = TrialAlignedDataset(src, "train", window_ms=600)
+    assert len(ds) == 2
+    raw = ds._targets_normalized * ds._behavior_std + ds._behavior_mean
+    np.testing.assert_allclose(raw[:, 0], [2.0, 5.0], atol=1e-3)  # vel == time
+
+
+def test_trial_aligned_skips_targets_inside_velocity_gaps() -> None:
+    from dataclasses import replace
+
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0, 6.0], ["train", "train"])
+    keep = (src.vel_timestamps < 5.0) | (src.vel_timestamps > 7.0)  # gap around 6.0
+    src = replace(src, vel_data=src.vel_data[keep], vel_timestamps=src.vel_timestamps[keep])
+    ds = TrialAlignedDataset(src, "train", window_ms=600)
+    assert len(ds) == 1
+
+
+def test_sliding_windows_drop_unlabelled_targets() -> None:
+    from cortex.data.nlb import NLBDataset, SessionData
+
+    beh = np.ones((400, 2), dtype=np.float32)
+    beh[200:300] = np.nan  # gap
+    sess = SessionData("s", np.ones((400, 4), dtype=np.int32), beh, neuron_id_offset=0)
+    ds = NLBDataset(
+        data_root="/tmp/unused",
+        dandiset_id="x",
+        split="train",
+        bin_size_ms=5,
+        window_ms=50,
+        stride_ms=5,
+        max_neurons=8,
+        download=False,
+        sessions=[sess],
+        split_fractions=(1.0, 0.0, 0.0),
+    )
+    for i in range(len(ds)):
+        assert np.isfinite(ds[i]["behavior"].numpy()).all()
+    assert len(ds) == 391 - 100  # 391 windows, 100 have a target in the gap
