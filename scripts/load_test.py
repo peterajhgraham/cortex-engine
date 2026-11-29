@@ -342,7 +342,9 @@ def write_report(meta: dict[str, Any], runs: list[dict[str, Any]], output: Path)
 def main() -> None:
     import sys
 
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
     parser.add_argument("--url", default=None, help="HTTP server URL; omit for in-process")
     parser.add_argument("--mode", choices=["scheduler", "naive"], default="scheduler")
     parser.add_argument("--compare", action="store_true", help="run naive then scheduler")
