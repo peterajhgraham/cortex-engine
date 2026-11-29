@@ -1,63 +1,67 @@
-"""Load test: measure inference latency under concurrent request load.
+"""Load test: latency and throughput of the inference engine under concurrent load.
 
-Two modes
----------
-  in-process  (default, no --url)
-      Instantiates InferenceWorker + Scheduler directly, submits requests via
-      scheduler.submit().  Measures latency through the full continuous-batching
-      pipeline without HTTP/TCP overhead.  Works on any device (MPS, CPU, CUDA).
+Modes
+-----
+  scheduler  (default)
+      The production path minus HTTP: InferenceWorker + continuous-batching
+      Scheduler, requests submitted via scheduler.submit() from `concurrency`
+      closed-loop clients.  This is what the serving SLO is measured on.
+
+  naive
+      The 1x baseline: one request at a time, batch size 1, no scheduler, a
+      direct synchronous forward per request.  Same model, same device, same
+      payloads.  `--compare` runs naive then scheduler and reports the ratio.
 
   http  (--url http://host:port)
-      Fires requests against a live server via httpx.  Use when measuring
-      end-to-end latency including uvicorn + serialization, or when server
-      and load generator are on different machines.
+      End-to-end through uvicorn + JSON against a live server.
 
-Metrics
--------
-Latency is measured from just before scheduler.submit() / client.post() to
-just after the result is returned.  Reported percentiles: p50, p75, p90,
-p95, p99, max.
-
-Throughput = successes / total_wall_clock_time.
+Methodology
+-----------
+* `--warmup-requests` requests are sent through the measured path first and
+  discarded, so one-time costs (allocator growth, cuDNN/Triton autotune, lazy
+  CUDA init) do not land in the percentiles.  The previous version of this
+  script reported a 261 ms p99 that was entirely a first-batch JIT spike.
+* Every request has a hard timeout; a stall shows up as a failure count, not a
+  hung benchmark.
+* The scheduler run records the real batch-size distribution from the worker,
+  so "batches contain N requests" is measured, not assumed.
+* Weights are random unless --checkpoint is given.  Latency does not depend on
+  weight values, but the report says which was used.
 
 Usage
 -----
-  # In-process (default):
-  PYTHONPATH=. .venv/bin/python scripts/load_test.py \\
-      --concurrency 16 --requests 200 --events 256
-
-  # Against a live server:
-  PYTHONPATH=. .venv/bin/python scripts/load_test.py \\
-      --url http://localhost:8080 --concurrency 32 --requests 500
-
-  # Write results:
-  PYTHONPATH=. .venv/bin/python scripts/load_test.py \\
-      --output benchmarks/serving/results.md
+  python scripts/load_test.py --compare --concurrency 8 --requests 500
+  python scripts/load_test.py --model s --concurrency 32 --requests 2000
+  python scripts/load_test.py --url http://localhost:8080 --concurrency 32
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
+import json
 import math
+import platform
 import random
 import time
 from pathlib import Path
-
+from typing import Any
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def _make_payload(request_id: str, n_events: int, seed: int | None = None) -> dict:
+def _make_payload(request_id: str, n_events: int, seed: int) -> dict[str, Any]:
+    """Synthetic window: MC_Maze-like ranges (137 neurons, 120 bins of 5 ms)."""
     rng = random.Random(seed)
     return {
         "request_id": request_id,
         "session_id": "load_test",
         "events": [
             {
-                "neuron_id": rng.randint(0, 511),
-                "time_bin":  rng.randint(0, 1023),
-                "value":     rng.randint(0, 7),
+                "neuron_id": rng.randint(0, 136),
+                "time_bin": rng.randint(0, 119),
+                "value": rng.randint(1, 3),
             }
             for _ in range(n_events)
         ],
@@ -75,163 +79,187 @@ def percentile(values: list[float], p: float) -> float:
     return sv[lo] + (sv[hi] - sv[lo]) * (idx - lo)
 
 
-def compute_stats(latencies: list[float]) -> dict:
+def compute_stats(latencies: list[float]) -> dict[str, float]:
     if not latencies:
         return {}
-    return {
+    out: dict[str, float] = {
         "count": len(latencies),
-        "mean":  round(sum(latencies) / len(latencies), 2),
-        "min":   round(min(latencies), 2),
-        "p50":   round(percentile(latencies, 50), 2),
-        "p75":   round(percentile(latencies, 75), 2),
-        "p90":   round(percentile(latencies, 90), 2),
-        "p95":   round(percentile(latencies, 95), 2),
-        "p99":   round(percentile(latencies, 99), 2),
-        "max":   round(max(latencies), 2),
+        "mean": round(sum(latencies) / len(latencies), 2),
+        "min": round(min(latencies), 2),
+    }
+    for p in (50, 75, 90, 95, 99):
+        out[f"p{p}"] = round(percentile(latencies, p), 2)
+    out["max"] = round(max(latencies), 2)
+    return out
+
+
+def _hardware_label(device: Any) -> str:
+    import torch
+
+    if device.type == "cuda":
+        return f"cuda ({torch.cuda.get_device_name(device)})"
+    if device.type == "mps":
+        return f"mps ({platform.machine()})"
+    return f"cpu ({platform.processor() or platform.machine()}, {torch.get_num_threads()} threads)"
+
+
+def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tuple[Any, Any]:
+    from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
+    from cortex.serve.worker import InferenceWorker, _detect_device, load_model
+
+    config = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}[model_name]
+    device = _detect_device()
+    model = load_model(config, checkpoint_path=checkpoint, device=device)
+    worker = InferenceWorker(model=model, config=config, device=device, max_batch_size=max_batch)
+    worker.warmup(3)
+    return worker, device
+
+
+# ── Naive baseline: sequential, batch=1, no scheduler ─────────────────────────
+
+
+def run_naive(worker: Any, n_requests: int, n_events: int, warmup: int) -> dict[str, Any]:
+    for i in range(warmup):
+        worker._run_batch_sync([_make_payload(f"w{i}", n_events, seed=10_000 + i)])
+    latencies: list[float] = []
+    t_wall = time.perf_counter()
+    for i in range(n_requests):
+        payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
+        t0 = time.perf_counter()
+        worker._run_batch_sync([payload])
+        latencies.append((time.perf_counter() - t0) * 1000)
+    total_s = time.perf_counter() - t_wall
+    return {
+        "mode": "naive_sequential_batch1",
+        "concurrency": 1,
+        "successes": len(latencies),
+        "failures": 0,
+        "throughput_rps": round(len(latencies) / total_s, 1),
+        "total_s": round(total_s, 2),
+        "latency_ms": compute_stats(latencies),
+        "batch_sizes": {1: n_requests},
     }
 
 
-# ── In-process runner (scheduler + worker, no HTTP) ───────────────────────────
+# ── Scheduler path ────────────────────────────────────────────────────────────
 
 
-class _ThreadedWorker:
-    """Adapter that runs InferenceWorker batches in asyncio's default thread pool.
-
-    The production InferenceWorker.run_batch() calls
-    loop.run_in_executor(self._executor, ...) where _executor is a dedicated
-    ThreadPoolExecutor created at __init__ time.  On CUDA the stream objects
-    (_compute_stream, _copy_stream) are created on whichever thread first calls
-    InferenceWorker.__init__, but synchronize() in the executor thread can stall
-    waiting for ops that the CUDA driver associates with a different thread
-    context — causing an unresolvable hang in the in-process test.
-
-    This adapter side-steps the issue by running _run_batch_sync via
-    asyncio.to_thread (the loop's default executor, a fresh thread each call),
-    which is exactly what the FastAPI lifespan does for warmup and matches
-    CUDA's expectation that stream ops and synchronize() share a thread context.
-    """
-
-    def __init__(self, inner: "InferenceWorker") -> None:
-        self._inner = inner
-
-    async def run_batch(self, payloads: list[dict]) -> list[dict]:
-        return await asyncio.to_thread(self._inner._run_batch_sync, payloads)
-
-
-async def run_inprocess(
+async def run_scheduler(
+    worker: Any,
     n_requests: int,
     concurrency: int,
     n_events: int,
-    max_batch: int = 32,
-    batch_timeout_ms: float = 5.0,
-) -> dict:
-    """Benchmark InferenceWorker directly, bypassing the scheduler.
+    warmup: int,
+    max_batch: int,
+    batch_timeout_ms: float,
+    request_timeout_ms: float,
+) -> dict[str, Any]:
+    from cortex.serve.scheduler import Scheduler
 
-    Dispatches each request straight to worker.run_batch() via the worker's
-    dedicated single-thread ThreadPoolExecutor.  This avoids the
-    asyncio.PriorityQueue timing problem where scheduler.run() times out
-    waiting on queue.get() because the event loop never yields to let the
-    scheduler enter its wait before requests arrive.
-    """
-    from cortex.models.config import CORTEX_S
-    from cortex.serve.worker import InferenceWorker, _detect_device, load_model
+    batch_sizes: collections.Counter[int] = collections.Counter()
+    recording = False
+    inner_run_batch = worker.run_batch
 
-    device = _detect_device()
-    print(f"Device: {device}")
+    async def recording_run_batch(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if recording:
+            batch_sizes[len(payloads)] += 1
+        result: list[dict[str, Any]] = await inner_run_batch(payloads)
+        return result
 
-    print("Loading model and warming up (3 batches)…")
-    model = load_model(CORTEX_S, device=device)
-    worker = InferenceWorker(
-        model=model,
-        config=CORTEX_S,
-        device=device,
+    worker.run_batch = recording_run_batch
+    scheduler = Scheduler(
+        worker=worker,
         max_batch_size=max_batch,
+        batch_timeout_ms=batch_timeout_ms,
+        request_timeout_ms=request_timeout_ms,
     )
-    # Warmup in a thread matching the FastAPI lifespan pattern so CUDA stream
-    # context is consistent with the inference thread.
-    await asyncio.to_thread(worker.warmup, 3)
+    sched_task = asyncio.create_task(scheduler.run())
 
-    print(f"Running {n_requests} requests, concurrency={concurrency}, events={n_events}…")
-    semaphore = asyncio.Semaphore(concurrency)
     latencies: list[float] = []
-    errors: list[str] = []
+    errors: collections.Counter[str] = collections.Counter()
 
-    async def one_request(i: int) -> None:
-        payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
-        async with semaphore:
+    async def client(ids: list[int], record: bool) -> None:
+        for i in ids:
+            payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
             t0 = time.perf_counter()
             try:
-                # worker.run_batch routes through a ThreadPoolExecutor(max_workers=1)
-                # which serialises all inference calls without the scheduler queue.
-                await worker.run_batch([payload])
+                await scheduler.submit(payload)
+            except Exception as exc:  # benchmark harness: count every failure type
+                errors[type(exc).__name__] += 1
+                continue
+            if record:
                 latencies.append((time.perf_counter() - t0) * 1000)
-            except Exception as exc:
-                errors.append(str(exc))
 
-    t_wall_0 = time.perf_counter()
-    await asyncio.gather(*[one_request(i) for i in range(n_requests)])
-    total_s = time.perf_counter() - t_wall_0
+    def split(ids: list[int]) -> list[list[int]]:
+        return [ids[k::concurrency] for k in range(concurrency)]
 
-    worker.shutdown()
+    # Warmup through the same path, discarded
+    await asyncio.gather(*[client(c, False) for c in split(list(range(-warmup, 0)))])
+    errors.clear()
 
+    recording = True
+    t_wall = time.perf_counter()
+    await asyncio.gather(*[client(c, True) for c in split(list(range(n_requests)))])
+    total_s = time.perf_counter() - t_wall
+    recording = False
+
+    await scheduler.stop()
+    await sched_task
+    worker.run_batch = inner_run_batch
+
+    n_batches = sum(batch_sizes.values())
     return {
-        "mode": "in_process_direct",
-        "device": str(device),
-        "n_requests": n_requests,
+        "mode": "scheduler",
         "concurrency": concurrency,
-        "n_events": n_events,
         "max_batch": max_batch,
         "batch_timeout_ms": batch_timeout_ms,
         "successes": len(latencies),
-        "failures": len(errors),
+        "failures": sum(errors.values()),
+        "failure_types": dict(errors),
         "throughput_rps": round(len(latencies) / total_s, 1) if total_s > 0 else 0.0,
         "total_s": round(total_s, 2),
         "latency_ms": compute_stats(latencies),
+        "batch_sizes": dict(sorted(batch_sizes.items())),
+        "mean_batch_size": round(n_requests / n_batches, 2) if n_batches else 0.0,
     }
 
 
 # ── HTTP runner ───────────────────────────────────────────────────────────────
 
 
-async def run_http(
-    url: str,
-    n_requests: int,
-    concurrency: int,
-    n_events: int,
-) -> dict:
+async def run_http(url: str, n_requests: int, concurrency: int, n_events: int) -> dict[str, Any]:
     import httpx
 
     semaphore = asyncio.Semaphore(concurrency)
     latencies: list[float] = []
-    errors: list[str] = []
+    errors: collections.Counter[str] = collections.Counter()
 
-    async with httpx.AsyncClient(base_url=url, timeout=30.0) as client:
-        async def one_request(i: int) -> None:
+    async with httpx.AsyncClient(base_url=url, timeout=30.0) as http:
+
+        async def one(i: int) -> None:
             payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
             async with semaphore:
                 t0 = time.perf_counter()
                 try:
-                    r = await client.post("/decode", json=payload)
-                    elapsed = (time.perf_counter() - t0) * 1000
-                    if r.status_code == 200:
-                        latencies.append(elapsed)
-                    else:
-                        errors.append(f"HTTP {r.status_code}")
-                except Exception as exc:
-                    errors.append(str(exc))
+                    r = await http.post("/decode", json=payload)
+                except httpx.HTTPError as exc:
+                    errors[type(exc).__name__] += 1
+                    return
+                if r.status_code == 200:
+                    latencies.append((time.perf_counter() - t0) * 1000)
+                else:
+                    errors[f"HTTP {r.status_code}"] += 1
 
         t0 = time.perf_counter()
-        await asyncio.gather(*[one_request(i) for i in range(n_requests)])
+        await asyncio.gather(*[one(i) for i in range(n_requests)])
         total_s = time.perf_counter() - t0
 
     return {
         "mode": f"http:{url}",
-        "device": "remote",
-        "n_requests": n_requests,
         "concurrency": concurrency,
-        "n_events": n_events,
         "successes": len(latencies),
-        "failures": len(errors),
+        "failures": sum(errors.values()),
+        "failure_types": dict(errors),
         "throughput_rps": round(len(latencies) / total_s, 1),
         "total_s": round(total_s, 2),
         "latency_ms": compute_stats(latencies),
@@ -241,114 +269,145 @@ async def run_http(
 # ── Report writer ─────────────────────────────────────────────────────────────
 
 
-def write_report(r: dict, output: Path) -> None:
+def _row(r: dict[str, Any]) -> str:
     lat = r["latency_ms"]
-    report = f"""# Inference Engine Load Test — Phase 3
+    return (
+        f"| {r['mode']} | {r['concurrency']} | {r.get('mean_batch_size', 1)} | "
+        f"**{r['throughput_rps']}** | {lat.get('p50')} | {lat.get('p95')} | "
+        f"**{lat.get('p99')}** | {lat.get('max')} | {r['failures']} |"
+    )
 
-Measured: {time.strftime('%Y-%m-%d')}
-Hardware: {r.get('device', 'unknown')}
-Mode: {r['mode']}
-Requests: {r['n_requests']} total, {r['concurrency']} concurrent
-Events per request: {r['n_events']}
-Max batch size: {r.get('max_batch', '—')}
-Batch timeout: {r.get('batch_timeout_ms', '—')} ms
 
----
-
-## Summary
-
-| Metric | Value |
-|---|---|
-| Successes | {r['successes']} / {r['n_requests']} |
-| Failures | {r['failures']} |
-| Throughput | **{r['throughput_rps']} req/s** |
-| Total test time | {r['total_s']} s |
-
----
-
-## Latency Distribution (ms)
-
-*Measured from scheduler.submit() to result return (includes queue wait + inference).*
-
-| Percentile | ms |
-|---|---|
-| p50 | {lat.get('p50', '—')} |
-| p75 | {lat.get('p75', '—')} |
-| p90 | {lat.get('p90', '—')} |
-| p95 | {lat.get('p95', '—')} |
-| **p99** | **{lat.get('p99', '—')}** |
-| max | {lat.get('max', '—')} |
-| mean | {lat.get('mean', '—')} |
-| min | {lat.get('min', '—')} |
-
----
-
-## Notes
-
-- **SLO target:** p99 < 30 ms on CUDA A10.  Numbers above are on {r.get('device', 'unknown')}.
-- **Mode:** `{r['mode']}` — latency includes scheduler queue wait + inference only,
-  NOT HTTP serialization or TCP.
-- **Batch dynamics:** up to {r.get('max_batch', 32)} requests per batch, formed
-  within a {r.get('batch_timeout_ms', 5)} ms window.  At concurrency={r['concurrency']}
-  on {r.get('device', 'unknown')}, batches typically contain
-  {min(r['concurrency'], r.get('max_batch', 32))} requests.
-- The SLO target requires CUDA hardware; MPS/CPU numbers above are for
-  infrastructure correctness validation, not production benchmarking.
-
-## To Reproduce
-
-```bash
-PYTHONPATH=. .venv/bin/python scripts/load_test.py \\
-    --concurrency {r['concurrency']} \\
-    --requests {r['n_requests']} \\
-    --events {r['n_events']}
-```
-"""
+def write_report(meta: dict[str, Any], runs: list[dict[str, Any]], output: Path) -> None:
+    lines = [
+        "# Inference Engine Load Test",
+        "",
+        f"Measured: {meta['date']}  ",
+        f"Hardware: {meta['hardware']}  ",
+        f"Model: Cortex-{meta['model'].upper()} ({meta['weights']} weights)  ",
+        f"Events per request: {meta['n_events']}  ",
+        f"Measured requests per run: {meta['n_requests']} "
+        f"(after {meta['warmup']} discarded warmup requests)",
+        "",
+        "Latency is client-side: from `scheduler.submit()` (or the direct forward call",
+        "in naive mode) until the result is returned.  It includes queue wait and",
+        "inference, but not HTTP/JSON (use `--url` for that).",
+        "",
+        "| Mode | Concurrency | Mean batch | Throughput (req/s) | p50 ms | p95 ms "
+        "| p99 ms | max ms | Failures |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *[_row(r) for r in runs],
+        "",
+    ]
+    naive = next((r for r in runs if r["mode"].startswith("naive")), None)
+    sched = next((r for r in runs if r["mode"] == "scheduler"), None)
+    if naive and sched and naive["throughput_rps"] > 0:
+        ratio = sched["throughput_rps"] / naive["throughput_rps"]
+        lines += [
+            f"**Throughput vs naive baseline: {ratio:.2f}x** "
+            f"({sched['throughput_rps']} vs {naive['throughput_rps']} req/s).",
+            "",
+        ]
+    if sched:
+        lines += [
+            "## Batch-size distribution (scheduler run, measured)",
+            "",
+            "| Batch size | Batches |",
+            "|---|---|",
+            *[f"| {k} | {v} |" for k, v in sched["batch_sizes"].items()],
+            "",
+            f"Scheduler config: max_batch={sched['max_batch']}, "
+            f"batch_timeout={sched['batch_timeout_ms']} ms.",
+            "",
+        ]
+    lines += [
+        "## Reproduce",
+        "",
+        "```bash",
+        f"python scripts/load_test.py {meta['argv']}",
+        "```",
+        "",
+        "Raw numbers: the `.json` file next to this report.",
+        "",
+    ]
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(report)
-    print(f"Results written to {output}")
+    output.write_text("\n".join(lines))
+    output.with_suffix(".json").write_text(json.dumps({"meta": meta, "runs": runs}, indent=2))
+    print(f"Results written to {output} (+ .json)")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url",         default=None, help="HTTP server URL; omit for in-process")
-    parser.add_argument("--requests",    type=int,   default=200)
-    parser.add_argument("--concurrency", type=int,   default=16)
-    parser.add_argument("--events",      type=int,   default=256)
-    parser.add_argument("--max-batch",   type=int,   default=32)
+    import sys
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument("--url", default=None, help="HTTP server URL; omit for in-process")
+    parser.add_argument("--mode", choices=["scheduler", "naive"], default="scheduler")
+    parser.add_argument("--compare", action="store_true", help="run naive then scheduler")
+    parser.add_argument("--model", choices=["xs", "s", "m"], default="s")
+    parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--requests", type=int, default=500)
+    parser.add_argument("--warmup-requests", type=int, default=64)
+    parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--events", type=int, default=256)
+    parser.add_argument("--max-batch", type=int, default=32)
     parser.add_argument("--batch-timeout-ms", type=float, default=5.0)
-    parser.add_argument("--output", type=Path, default=Path("benchmarks/serving/results.md"))
+    parser.add_argument("--request-timeout-ms", type=float, default=10_000.0)
+    parser.add_argument("--output", type=Path, default=None, help="write markdown + json report")
     args = parser.parse_args()
 
+    from cortex.utils.logging import configure_logging
+
+    configure_logging(level="WARNING")
+    runs: list[dict[str, Any]] = []
     if args.url:
-        results = asyncio.run(run_http(
-            url=args.url,
-            n_requests=args.requests,
-            concurrency=args.concurrency,
-            n_events=args.events,
-        ))
+        runs.append(asyncio.run(run_http(args.url, args.requests, args.concurrency, args.events)))
+        hardware = "remote"
     else:
-        results = asyncio.run(run_inprocess(
-            n_requests=args.requests,
-            concurrency=args.concurrency,
-            n_events=args.events,
-            max_batch=args.max_batch,
-            batch_timeout_ms=args.batch_timeout_ms,
-        ))
+        worker, device = _build_worker(args.model, args.checkpoint, args.max_batch)
+        hardware = _hardware_label(device)
+        print(f"Hardware: {hardware}")
+        if args.compare or args.mode == "naive":
+            runs.append(run_naive(worker, args.requests, args.events, args.warmup_requests))
+        if args.compare or args.mode == "scheduler":
+            runs.append(
+                asyncio.run(
+                    run_scheduler(
+                        worker,
+                        args.requests,
+                        args.concurrency,
+                        args.events,
+                        args.warmup_requests,
+                        args.max_batch,
+                        args.batch_timeout_ms,
+                        args.request_timeout_ms,
+                    )
+                )
+            )
+        worker.shutdown()
 
-    lat = results["latency_ms"]
-    print("\n=== Latency (ms) ===")
-    print(f"  Throughput : {results['throughput_rps']} req/s")
-    print(f"  p50  : {lat.get('p50')} ms")
-    print(f"  p95  : {lat.get('p95')} ms")
-    print(f"  p99  : {lat.get('p99')} ms")
-    print(f"  max  : {lat.get('max')} ms")
-    print(f"  Failures : {results['failures']} / {results['n_requests']}")
+    for r in runs:
+        lat = r["latency_ms"]
+        print(
+            f"{r['mode']:>24}: {r['throughput_rps']:>8} req/s  p50={lat.get('p50')}  "
+            f"p99={lat.get('p99')}  max={lat.get('max')}  failures={r['failures']}  "
+            f"batches={r.get('batch_sizes')}"
+        )
 
-    write_report(results, args.output)
+    if args.output:
+        meta = {
+            "date": time.strftime("%Y-%m-%d"),
+            "hardware": hardware,
+            "model": args.model,
+            "weights": "checkpoint" if args.checkpoint else "random",
+            "n_events": args.events,
+            "n_requests": args.requests,
+            "warmup": args.warmup_requests,
+            "argv": " ".join(sys.argv[1:]),
+        }
+        write_report(meta, runs, args.output)
 
 
 if __name__ == "__main__":
