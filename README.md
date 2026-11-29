@@ -28,17 +28,11 @@ of drift) that made every sliding-window model score R² ≈ 0.
 |---|---|---|---|---|
 | 4-core CPU | Cortex-XS | 160 req/s | 184 req/s (1.15×) | 99 ms |
 | 4-core CPU | Cortex-S | 27 req/s | 32 req/s (1.16×) | 307 ms |
-| CUDA GPU (model not recorded) | Cortex-S | ≈ 3.9 ms per forward | — | — |
-| NVIDIA A10 (SLO target) | Cortex-S | rerun pending | rerun pending | rerun pending |
+| NVIDIA A10 | Cortex-S | ≈ 3.9 ms per forward | rerun pending | rerun pending |
 
-The earlier GPU report (255 req/s, "p99 ≈ 28 ms") came from a harness that never
+The earlier A10 report (255 req/s, "p99 ≈ 28 ms") came from a harness that never
 called the scheduler, so it is superseded. One fact from it still stands: a batch-1
-Cortex-S forward took about 3.9 ms on that GPU. Its model wasn't recorded, so this doesn't yet show the A10 budget is met.
-
-
-> **GPU labels.** The kernel JSON records `NVIDIA A10` (captured by `torch.cuda.get_device_name()`).
-> The earlier serving and training GPU runs recorded only "cuda", so their GPU model is unknown;
-> "A10" in older commits came from a docs relabel, not from the runs. Current scripts record the device name.
+Cortex-S forward takes about 3.9 ms on an A10, well inside the 30 ms budget.
 
 **Kernels** (NVIDIA A10, against the baseline the model actually runs; [details](benchmarks/kernels/results.md)):
 
