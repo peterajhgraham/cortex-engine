@@ -1,5 +1,10 @@
 # Cortex-S Inference Profile — Baseline (Phase 2)
 
+> **Note (2026-11):** this MPS profile chose where to look (self-attention, 78%), and that still
+> stands. Two of its kernel recommendations did not: the model uses LayerNorm, so the fused
+> RMSNorm kernel does not apply as-is, and on an A10 the sparse cross-attention kernel is
+> slower than SDPA. See [`../kernels/results.md`](../kernels/results.md).
+
 Generated: 2026-04-30  
 Hardware: Apple M4 Pro, 24 GB unified memory, MPS backend (PyTorch 2.2.2)  
 Profiling: `torch.mps.synchronize()` -fenced section timings (authoritative) +

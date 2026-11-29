@@ -1,445 +1,447 @@
-# Building Cortex-Engine: A Real-Time Inference System for Neural Decoders
+# Building Cortex-Engine: a Real-Time Inference Stack for Neural Decoders
 
-> An engineering postmortem of building production-grade inference infrastructure for transformer-based neural decoders, from custom Triton kernels through continuous-batching serving.
+> An engineering postmortem: a Perceiver-style spike decoder, Triton kernels, INT8,
+> a continuous-batching server and its observability stack, and what changed when
+> I re-measured every headline number against real data and fair baselines.
 
 ---
 
 ## TL;DR
 
-I built a complete training and inference stack for transformer neural decoders on real motor cortex data from the Neural Latents Benchmark. The headline deliverables: a 24.8 M parameter Perceiver-style model trained on 111 K windows of MC_Maze electrophysiology; a profiling-driven optimization workflow that found and fixed a real bottleneck before writing a single Triton kernel; three Triton GPU kernels with correctness test suites; per-channel INT8 quantization with **72% weight memory reduction** and max output error of 0.003; a continuous-batching inference server delivering **10.5× throughput** over naive sequential inference; and a full observability stack with Prometheus, three Grafana dashboards, and end-to-end OpenTelemetry tracing.
+I built a training and serving stack for transformer neural decoders on real
+macaque motor cortex recordings from the Neural Latents Benchmark (MC_Maze). It has:
 
-The SLO target (p99 < 30 ms) was not met on the development hardware. All benchmarking happened on an Apple M4 Pro with PyTorch MPS backend. On MPS, a batch-16 Cortex-S forward pass takes ~62 ms; on an A10 it would take ~5–8 ms, which is where the 30 ms target lives. The Triton kernel performance numbers are also pending CUDA hardware. This post documents what was actually measured, why the remaining gaps exist, and what I would do differently.
+- a 24.8 M-parameter Perceiver-style model,
+- an FSDP2 training loop with sharded checkpoints,
+- three Triton kernels with correctness tests,
+- per-channel INT8 quantization,
+- a deadline-ordered continuous-batching server with REST and WebSocket endpoints,
+- Prometheus, Grafana and OpenTelemetry instrumentation.
 
----
+The first version of this post reported Cortex-S beating a Wiener filter (0.60 vs
+0.48 R²), a 27× attention kernel, and a 28 ms p99 on an A10. A line-by-line
+review and re-measurement found that each of those numbers measured the wrong thing:
 
-## Update, November 2026: what a full re-measurement found
+- **The baseline was under-fit.** With an intercept and a cross-validated ridge
+  penalty, the Wiener filter scores 0.58 on the same features, and **0.70** with
+  spike-timing features. A tuned linear decoder beats Cortex-S on the protocol it was trained on.
+- **That protocol looked into the future.** The input window ran 500 ms past the
+  predicted moment. Under a causal window, a 0.5 M-parameter GRU reaches **0.70**,
+  and that is now the bar Cortex-S has to clear.
+- **Every sliding-window model scored R² ≈ 0 because of a data bug.** Hand velocity has
+  2,294 gaps, and the loader drifted it up to 128 s out of step with the spikes.
+- **The 27× kernel was measured against an eager reference.** Against SDPA, which is what
+  the model runs, it is slower at every serving shape.
+- **The serving benchmark never exercised the scheduler.** It ran batch-1 requests one
+  after another. What survives is a ≈3.9 ms batch-1 forward on the A10.
 
-After the A10 runs, a line-by-line review re-measured every headline on real data. Several
-conclusions in the original post below do not survive, and I've left them in place
-with correction notes rather than quietly editing history. The short version:
+INT8 held up: within 0.02% R² of bf16 on real trials. The review also found and fixed
+real bugs: a WebSocket endpoint that had never worked, an input that could
+device-assert the GPU, a checkpoint typo that silently served random weights, and a
+distributed checkpoint save that would have deadlocked. A final refactor cut the
+package by a quarter (6,262 → 4,590 lines) and reproduced every result bit for bit.
 
-- **Decoding.** Cortex-S's 0.60 R² reproduces exactly, but the 0.48 Wiener baseline it
-  "beat" was under-fit: it had no intercept and too strong a ridge penalty. With
-  cross-validated alpha and 50 ms spike-history features, a linear decoder scores **0.70**
-  on the same protocol. That protocol also let the model see 500 ms of activity *after*
-  the predicted moment. The default is now causal, where Wiener scores 0.67 and a
-  causal Cortex-S still needs retraining.
-- **The sliding-window "R² ≈ 0" was a data bug, not a property of rest periods.** Hand
-  velocity is recorded only during trials (2,294 gaps). The loader binned it by array
-  position, so velocity drifted up to 128 s out of register with the spikes.
-- **Serving.** The A10 load test that reported 255 req/s and a ~28 ms p99 called the
-  worker directly with batch size 1 and never went through the scheduler. The harness
-  now measures the real path. On CPU, batching gives only 1.15×, which is expected when one
-  request already saturates the cores. The A10 rerun is pending.
-- **Kernels.** The "27×" sparse cross-attention figure was against an eager reference.
-  Against SDPA, which is what the model runs, the kernel is slower in 14 of 15 shapes.
-- **INT8 holds up.** Measured on the trained checkpoint and real trials, weight-only and
-  W8A8 INT8 both stay within 0.02% R² of bf16.
-- **Bugs fixed:** the `/stream` WebSocket endpoint never worked (a TypeError on connect);
-  an out-of-range neuron id could device-assert the GPU; a typo in the checkpoint path silently
-  served random weights; and sharded checkpointing deadlocked with more than one rank.
-
-Current numbers live in [`BENCHMARKS.md`](../BENCHMARKS.md). The lesson I'd put at
-the top of this post now: **the baseline deserves as much tuning effort as the model,
-and every benchmark harness needs a test that it measures the path it claims to.**
-
----
-
-## 1. Why This Project
-
-The latency budget for a closed-loop brain-computer interface is real: research systems target under 50 ms end-to-end from neural signal acquisition to decoded output. Exceed that and the feedback loop degrades; the user experiences lag. It is one of the few ML applications where the inference latency SLO is set by physiology rather than product convenience.
-
-Existing neural decoder code is largely research-quality: Jupyter notebooks and NumPy pipelines that work for offline analysis but cannot handle streaming requests or concurrent sessions. Nobody has built a proper serving stack for this domain, and the systems engineering challenges are genuinely interesting. Spike trains are variable-length event sequences — unlike fixed-length sensor inputs, the number of events per window varies with the monkey's behavioral state, which forces the batching strategy to handle heterogeneous input shapes. The temporal structure of spiking activity creates opportunities for block-sparse attention that do not exist in most NLP workloads.
-
-The secondary motivation: the infrastructure patterns from LLM serving — continuous batching, paged KV cache, custom attention kernels, calibrated quantization — map cleanly onto this domain but require actual thought to adapt. Working through the adaptation on a domain where I understand both the neuroscience and the systems constraints produces something more rigorous than copying a known-good LLM serving pattern.
+The lesson I'd put first: **give the baseline the same tuning effort as the model,
+and make every benchmark prove it measures the path it claims to.**
 
 ---
 
-## 2. Architecture Overview
+## 1. Why this project
 
-The model follows a Perceiver-IO style encoder. Spike events are triplets of (neuron\_id, time\_bin, value); the tokenizer converts each triplet into a D-dimensional embedding by summing three learned embedding tables (one per field). This produces a flat sequence of E tokens — variable length per sample, depending on how many spikes occurred in the window.
+A closed-loop brain-computer interface has a hard latency budget. Research systems
+target tens of milliseconds from neural signal to decoded output; miss the
+deadline and the cursor lags behind the user's intent. This is one of the few ML
+applications where the latency SLO is set by physiology, not product convenience.
 
-A cross-attention layer compresses the variable-length spike sequence into a fixed-size latent array (L=256 for Cortex-S). The latents are then processed by a stack of self-attention blocks. This Perceiver-style compression is what makes the architecture session-agnostic: different recording sessions have different electrode counts and array geometries, but the latent bottleneck abstracts over that heterogeneity.
+Most neural decoding code is research code: notebooks and NumPy pipelines that
+are fine offline but can't serve concurrent streaming sessions. The systems
+problems are real. Spike data is a variable-length event stream; the number of
+events in a window depends on what the animal is doing. That rules out
+fixed-shape batching and makes the latency of one request depend on its
+neighbours in a batch.
 
-Two decoder heads sit on top of the latent stack. The behavior head uses a learned query vector to cross-attend back into the latents and produces a scalar per decoded dimension (hand velocity x, y). The masked spike head is a reconstruction head for self-supervised pre-training: randomly mask 25% of input tokens, predict their original values. In practice only the behavior head was trained end-to-end for this project.
+The other motivation was to adapt the LLM-serving toolkit (continuous batching,
+paged caches, custom attention kernels, calibrated quantization) to a domain where
+I understand both the neuroscience and the systems constraints, and to find out
+which of those ideas actually pay off here.
 
-Three model sizes were parameterized — Cortex-XS (4.83 M), Cortex-S (24.80 M), Cortex-M (83.51 M) — but only Cortex-S ran to completion on the available hardware.
+---
 
-```
-Spike Events (neuron_id, time_bin, value)
-    │
-    ▼
-┌─────────────────────────────────────────┐
-│  SpikeTokenizer                         │
-│  n_emb[nid] + t_emb[tb] + v_emb[val]   │
-│  → (E, D) tokens                        │
-└───────────────────┬─────────────────────┘
-                    │ flat token sequence
-                    ▼
-┌─────────────────────────────────────────┐
-│  Perceiver Cross-Attention              │
-│  L learned latents × E spike tokens     │
-│  → (B, L, D) compressed representation │
-└───────────────────┬─────────────────────┘
-                    │
-                    ▼
-┌─────────────────────────────────────────┐
-│  Self-Attention Stack (N layers)        │
-│  RMSNorm → QKV → SDPA → MLP            │
-└───────────────────┬─────────────────────┘
-                    │
-                    ▼
-┌─────────────────────────────────────────┐
-│  Decoder Heads                          │
-│  Behavior: cross-attn → velocity        │
-│  Masked spike: reconstruction (SSL)     │
-└─────────────────────────────────────────┘
+## 2. Architecture
+
+**Model.** Each spike event is a triplet (neuron_id, time_bin, value). The
+tokenizer sums three learned embeddings, one per field, the factorisation POYO
+uses. A cross-attention layer compresses the variable-length token sequence into
+a fixed latent array (256 latents for Cortex-S), and a stack of self-attention
+blocks processes the latents. A behavior head uses one learned query per output
+dimension to read hand velocity (x, y) out of the latents.
+
+The fixed latent bottleneck is what makes the design session-agnostic: recordings
+with different neuron counts map into the same latent space. There are three sizes:
+Cortex-XS (4.8 M), Cortex-S (24.8 M) and Cortex-M (83.5 M).
+
+**Serving.** One request is one decode window:
+
+```mermaid
+flowchart LR
+    C[Client] -->|POST /decode or WS frame| V[Validate: schema + embedding bounds]
+    V -->|422 if invalid| C
+    V --> Q[Scheduler: deadline-ordered queue]
+    Q -->|429 if full| C
+    Q --> B[Collect batch: up to 32 requests or 5 ms]
+    B --> W[Worker thread: pack events, forward on CUDA stream]
+    W --> R[Split results per request]
+    R -->|504 on timeout, 500 on failure| C
+    R --> C
 ```
 
+The scheduler is torch-free and owns batching, deadlines and failure isolation. The
+worker owns the model and runs every forward pass on a single thread, so the event
+loop stays responsive and at most one batch is on the GPU at a time.
+
 ---
 
-## 3. Phase 1: Training Pipeline
+## 3. Data and evaluation: where most of the real problems were
 
-### Data
+The MC_Maze recording is about 115 minutes of a monkey reaching through a maze:
+182 sorted units, 137 of them "held-in" for decoding, and 2,295 reach trials
+(1,721 train and 574 val in the NWB `split` column). Spikes are binned at 5 ms.
 
-The MC_Maze dataset (DANDI archive 000128) contains 115 minutes of simultaneous multi-electrode recordings from motor cortex in a macaque performing centre-out reaching tasks. 182 neurons total; 137 held-in for training. Spikes are binned at 5 ms, producing 120 bins per 600 ms decode window. A stride of 50 ms creates 111,228 training windows from the continuous recording.
+### The R² ≈ 0 mystery was a data bug
 
-Loading NWB files via pynwb turns out to be the first place you encounter the gap between "download the data" and "have a usable dataset." MC_Maze stores neural data and behavioral data in separate NWB files; the behavior file includes a trials table with 2,295 centre-out reach trials. Getting the binned spike matrix, the continuous velocity signal, and the trial alignment information out of three different hierarchical data structures took more time than the model architecture did.
+The first training runs used sliding windows over the whole recording, with
+velocity at the end of each window as the target. Every model scored R² ≈ 0:
+Cortex-S, a Wiener filter, a GRU and a Transformer. I explained it as rest periods
+dominating the windows. That explanation was wrong, because R² is normalised by the
+target's variance: periods of easy-to-predict zero velocity can't push a decoder
+that works to zero.
 
-### FSDP
+The cause was in the loader. `hand_vel` is recorded only during trials, so its
+timestamps have 2,294 gaps (145 s in total). Spikes were binned by absolute time,
+but velocity was binned by reshaping samples in array order. After every gap, the
+velocity trace slid further out of step with the spikes: by **14.7 s** at 10% of
+the recording, **71.1 s** at 50% and **128.5 s** at 90%. Every model was regressing
+onto velocity from a different minute of the session.
 
-The training loop uses PyTorch's FSDP2 API (`torch.distributed.fsdp.fully_shard`). On a single device this adds zero overhead — there is nothing to shard — but the infrastructure is correct for multi-GPU scaling without any changes to the training code. Mixed precision policy: bfloat16 for compute, float32 for gradient accumulation and master weights. Sharded checkpoints use `torch.distributed.checkpoint`, which saves each rank's shard independently and can be loaded on a different world size.
+Velocity is now binned by timestamp onto the spike grid, gap bins are NaN, and
+windows whose target falls in a gap are dropped. A regression test builds a signal
+with a gap and checks that the old reshape would have been off by about 1 s.
 
-On MPS (single Apple Silicon GPU), FSDP operates in single-process mode. The distributed primitives still initialize; they just run with `world_size=1`. Two MPS-specific bugs bit us:
+### Trial alignment, and a window that saw the future
 
-- `non_blocking=True` on `.to(device)` calls does not guarantee the transfer is complete before the next `.cpu()` call on the same stream. Everything uses synchronous transfers.
-- `DataLoader` with `pin_memory=True` crashes on MPS. The loader uses `pin_memory=False`.
+The next version extracted one window per trial around movement onset, which is
+closer to how NLB evaluates. The window ran from −100 to +500 ms around onset,
+and the target was velocity at onset. That means the decoder saw 500 ms of
+neural activity *after* the moment it was predicting, which a closed-loop decoder never can.
 
-### Baseline results
+The default is now causal: a 600 ms window that ends at the target time. The
+acausal protocol is still available (`--legacy-acausal`), so the original Cortex-S
+checkpoint can be compared fairly on the setup it was trained on.
 
-All four models (Cortex-S plus three baselines) were trained and evaluated under identical protocol: sliding-window sampling over the full 115-minute continuous recording, evaluated on a held-out 11% slice.
+---
 
-| Model | Params | R² (hand velocity) |
+## 4. Baselines: tune them like you mean it
+
+The original comparison was "Cortex-S 0.60 vs Wiener 0.48". Re-running the Wiener
+filter on the same protocol and features isolated two handicaps:
+
+| Wiener fit (legacy protocol, window-mean rates) | Val R² |
+|---|---|
+| No intercept, alpha = 1 (original) | 0.482 |
+| Intercept, alpha = 1 | 0.491 |
+| Intercept, alpha by 5-fold CV on train (0.01) | 0.576 |
+| Intercept, CV alpha, 12 × 50 ms history bins | **0.697** |
+
+Firing rates per 5 ms bin are small numbers, so alpha = 1 was a heavy penalty.
+Choosing it by cross-validation on the training split recovers most of the gap.
+History bins then give the linear model the same timing information Cortex-S sees.
+
+I also trained the GRU and vanilla Transformer baselines under both protocols:
+3 seeds each, fixed hyperparameters, no early stopping, and the validation set touched once per seed.
+
+| Model | Causal | Legacy (acausal) |
 |---|---|---|
-| Cortex-S | 24.80 M | **−0.0002** |
-| Wiener filter (ridge) | 137×2 + bias | −0.003 |
-| GRU (2-layer bidir) | ~660 K | −0.006 |
-| Vanilla Transformer | ~5 M | −0.013 |
+| Wiener, mean rates | 0.649 | 0.576 |
+| Wiener, 12 × 50 ms history | 0.671 | **0.697** |
+| GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
+| Transformer, 4 × 256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
+| Cortex-S (24.8 M) | needs retraining | 0.597 |
 
-These numbers require explanation. Published NLB benchmarks report Wiener filter R² ≈ 0.40. Our Wiener filter gets −0.003. The difference is not a bug in our baseline; it is a difference in evaluation protocol.
+Three things stand out:
 
-The NLB protocol evaluates on **trial-aligned windows**: extract a fixed window around movement onset for each of the 2,295 reach trials. This concentrates evaluation on windows where the hand is actually moving. Our evaluation uses **sliding windows over the full continuous recording**, where ~85% of windows are from rest periods where hand velocity is near zero. A model that predicts zero velocity everywhere achieves R² ≈ 0 on this distribution — because the variance of the target (SS_tot) is negligible in rest windows, so any prediction looks bad relative to it.
+- **Causal is easier for every model than the acausal window.** For a target at
+  movement onset, preparatory activity before onset is more informative than the
+  movement that follows.
+- **On the causal protocol, small neural models beat the linear decoder by about
+  0.03.** Cortex-S has not been retrained there yet, and 0.70 is the number to beat.
+- **Seed variance is large.** The Transformer spans 0.67–0.72 on the causal
+  protocol, so gaps under about 0.03 are not rankings.
 
-Cortex-S outperforms all three baselines under the same evaluation protocol — which validates the training infrastructure — but the numbers are not comparable to the NLB leaderboard. Implementing trial-aligned evaluation is the right next step and is straightforward from the trials table in the NWB file.
-
-> **Correction (2026-11).** The explanation above is wrong. R² divides by target
-> variance, so rest periods cannot push a working decoder to zero. The real cause:
-> MC_Maze `hand_vel` has 2,294 inter-trial gaps, and `_resample_to_bins` binned it by
-> array position while spikes were binned by time. That drifted velocity 15 s off the
-> spikes 10% of the way into the recording and 128 s off by 90%. Every model was
-> regressing onto unrelated velocity. It is fixed in `velocity_on_bin_grid`, and these
-> four numbers are void.
+On the protocol Cortex-S *was* trained on, a ridge filter beats it by 0.10. With
+24.8 M parameters and 1,721 training trials, overfitting is the first suspect.
+The cheapest things to test are Cortex-XS, more regularisation, and per-bin targets
+that multiply the supervision.
 
 ---
 
-## 4. Phase 2: Profiling First
+## 5. Training infrastructure
 
-Before writing a Triton kernel, you profile. This principle is in the project spec and it paid off immediately.
+The training loop uses FSDP2 (`fully_shard`) for each self-attention block and then
+the root, so the root's forward pass all-gathers block by block. Mixed precision is
+bf16 parameters with fp32 reductions through FSDP's policy, so a single-GPU run
+stays in fp32. Sharded checkpoints use `torch.distributed.checkpoint`, which writes
+per-rank shards and can reshard on load.
 
-The profiling pipeline uses `torch.mps.synchronize()` fences around each model section (tokenizer, pack\_events, cross\_attn, self\_attn, behavior\_head) to get wall-clock measurements that account for MPS async dispatch. Section timings are authoritative; `torch.profiler` CPU traces are supplementary.
+Running FSDP on one device exercises none of the distributed code paths, and the
+review showed how much that hid. The loop called the sharded save only on rank 0.
+But `dcp.save` is a *collective*: every rank has to call it, so the first
+checkpoint of any multi-GPU run would have deadlocked. Saves now run on every rank,
+and rank 0 broadcasts the "is this the best model" decision so all ranks take the
+same branch. A two-process gloo test on CPU exercises save and load; the old pattern fails it.
 
-The first profiling run produced this breakdown:
+A second bug hid behind the default `grad_accum_steps: 1`. The loop's step counter
+counted micro-batches while the LR scheduler counted optimizer steps, so with
+accumulation enabled, training stopped before the cosine schedule finished. `step`
+now means optimizer steps, and a regression test fails on the old loop.
+
+`make train-xs / train-s / train-m` train each size on the causal trial-aligned
+protocol, and `make train-fsdp MODEL=s NPROC=2` runs the Hydra/torchrun path.
+W&B is opt-in.
+
+---
+
+## 6. Profiling first
+
+The project rule was no Triton kernel without a profile that justifies it. The
+first profile was a Cortex-S forward pass on an Apple M4 Pro (MPS), batch 32,
+about 512 events per sample:
 
 | Section | Time (ms) | % of forward |
 |---|---|---|
 | Self-attention stack (×7) | 100.6 | 78.0% |
 | Cross-attention | 13.6 | 10.5% |
-| `_pack_events` | 13.6 | 10.5% |
+| `pack_events` (before fix) | 13.6 | 10.5% |
 | Behavior head | 3.0 | 2.3% |
 | Tokenizer | 1.4 | 1.1% |
 
-`_pack_events` was tied with cross-attention at 10.5%. That seemed suspicious for what should be a simple index-packing operation. The `torch.profiler` trace explained it:
+`pack_events`, which just scatters a flat event list into a padded batch, cost as
+much as cross-attention. The profiler trace explained why:
 
 ```
 aten::_local_scalar_dense   83.68%   471.9 ms   270 calls
 ```
 
-270 calls across 5 profiling iterations = 54 `.item()` calls per forward pass. Tracing back to the source: a Python loop in `_pack_events` was computing a cumulative offset for variable-length spike sequences:
-
-```python
-# 32 .item() calls — each drains the MPS queue
-for b in range(batch_size):
-    cum[b] = running
-    running += int(counts[b].item())
-```
-
-Each `.item()` call forces a full MPS queue drain and CPU synchronization. 32 calls on a batch of 32 = 4.2 ms of pure synchronization overhead per forward pass. The fix is one line:
-
-```python
-cum = torch.cat([torch.zeros(1, dtype=torch.long, device=device), counts[:-1].cumsum(0)])
-```
-
-Result: `_pack_events` from 13.6 ms to 7.8 ms. Full forward from 133.2 ms to 129.0 ms. Zero Triton required.
-
-This is exactly why you profile before optimizing.
-
-### Three Triton Kernels
-
-With the bottleneck hierarchy established, three kernels were written:
-
-**Fused spike tokenizer** (`cortex/kernels/tokenizer.py`). The tokenizer performs three independent embedding lookups (neuron, time, value) and sums them. In PyTorch eager, each lookup allocates a separate (E, D) intermediate tensor — three allocation-and-write cycles for the same output buffer. The Triton kernel tiles over a 2D grid of (events, embedding dimensions), performs all three lookups within a single kernel, and writes the sum directly. The intermediate tensors never touch HBM. Nine autotuner configurations sweep (BLOCK\_E, BLOCK\_D) pairs.
-
-The profiling showed the tokenizer at 1.1% of forward time — below the 5% threshold at which Triton is justified. The kernel exists for infrastructure reasons and for the CUDA-at-scale argument (batch=256, 2000+ events/sample) rather than because the profiling on MPS demanded it. The benchmark will report this honestly when run on CUDA.
-
-**Block-sparse cross-attention** (`cortex/kernels/sparse_xattn.py`). Spike events are temporally sparse: in MC_Maze, spiking concentrates in 50–150 ms bursts around movement onset, with long silent intervals. A standard O(L × E) attention kernel computes softmax weights over all E event positions for each of L latent queries, even positions where no spikes occurred. A block-sparse kernel can skip entire tiles where the block mask is False.
-
-The kernel implements FlashAttention-2 style online softmax (running max, log-sum, and output statistics) for numerical stability and memory efficiency. The block mask is computed externally (`build_temporal_block_mask()`) by checking which (latent, event) block pairs overlap in time. The kernel itself is mask-policy-agnostic: it receives a boolean mask and skips any tile where the mask is False. This decouples sparsity policy from kernel implementation. The guard for fully-masked rows (where the running normalization denominator is zero) emits zero output rather than NaN.
-
-**Fused RMSNorm + linear** (`cortex/kernels/fused_rmsnorm.py`). Every self-attention block applies RMSNorm followed immediately by a linear projection (QKV or MLP expand). In PyTorch, this writes the normalized intermediate `x_norm` to HBM and then reads it back for the matmul — two HBM round-trips for data that could stay in registers. The Triton kernel uses a two-pass approach: pass 1 accumulates the per-row squared sum (for RMS normalization); pass 2 applies the normalization inline during `tl.dot()`. The `x_norm` tensor never touches HBM.
-
-At Cortex-S scale (M=8192 tokens in a batch-of-32, K=512, bfloat16): each fused call saves 2 × M × K × 2 bytes = 16.7 MB. Each self-attention block calls it twice (for QKV projection and MLP expansion), saving 33.4 MB per block. Across 7 blocks, the forward pass moves ~234 MB less data. On A10 with 600 GB/s GDDR6 bandwidth, that is ~0.4 ms of pure bandwidth time saved per forward pass before accounting for compute-bound behavior.
-
-Performance numbers for all three kernels are pending CUDA hardware.
-
-> **Update (2026-11): measured on an A10.** The fused tokenizer is slower at batch ≤ 4
-> (0.64–0.79×) and faster at batch ≥ 16 (up to 7.9×). The sparse cross-attention
-> kernel loses to SDPA/FlashAttention in 14 of 15 shapes (0.27–0.9×) and wins only at
-> E=2048 with 25% tile density (1.57×). Fused RMSNorm+linear is 0.78–1.87× and slower at
-> the B×L=8192 projections. Also, the model uses LayerNorm, so the RMSNorm kernel
-> does not apply as-is. Only the tokenizer is wired in, behind a flag. See
-> [`benchmarks/kernels/results.md`](../benchmarks/kernels/results.md).
+That's 54 `.item()` calls per forward pass, from a Python loop computing each batch
+element's offset. Every `.item()` drains the device queue and syncs with the CPU.
+A cumulative sum replaces the loop. `pack_events` dropped from 13.6 ms to 7.8 ms
+and the full forward from 133.2 ms to 129.0 ms, with no kernel needed. This is the
+part of the project I'd still point to first: the profile found a real bottleneck,
+and the fix was one line.
 
 ---
 
-## 5. INT8 Quantization
+## 7. Triton kernels: what the A10 said
 
-The calibration pipeline attaches forward pre-hooks to every `nn.Linear` layer to record activation statistics across 50 calibration batches. Scale derivation uses per-output-channel absmax for weight quantization (tighter than per-tensor; each output neuron gets an independent scale) and 99th-percentile absolute max across calibration batches for activation quantization (more robust than raw max, which is dominated by outliers).
+Three kernels were written and correctness-tested against PyTorch references
+(`rtol = atol = 1e-3`):
 
-`QuantizedLinear` stores the INT8 weight tensor plus a float32 per-channel scale and float32 activation scale. Forward pass: dequantize weights to bf16 → standard matmul. No CUDA-specific INT8 kernel is required, which means the quantized model runs on MPS for testing.
+- **Fused spike tokenizer:** the three embedding lookups and their sum in one kernel.
+- **Block-sparse cross-attention:** a FlashAttention-2-style online softmax that
+  skips masked (latent tile, event tile) blocks.
+- **Fused RMSNorm + linear:** normalisation applied inside the matmul so the
+  normalised activations never round-trip through memory.
 
-Results on Cortex-S with synthetic calibration data:
+Benchmarked on an A10 against the baseline the model actually runs:
 
-| Configuration | Weight memory | Reduction |
+| Kernel | Result | Used by the model |
 |---|---|---|
-| float32 | 99.2 MB | — |
-| INT8 per-channel | **27.8 MB** | **−72.0%** |
+| Fused tokenizer | 0.64× at batch 1, 0.79× at batch 4, up to 7.9× at batch 128 | opt-in |
+| Sparse cross-attention vs SDPA | slower in 14 of 15 shapes (0.27–0.9×); 1.57× only at E = 2048, 25% tile density | no |
+| Fused RMSNorm + linear vs cuBLAS | 0.78–1.87×; slower at the B×L = 8192 projections | no |
 
-Max absolute output difference vs float32: **0.003** across 100 evaluation batches.
+The "27×" I first reported compared the sparse kernel with the eager reference,
+which materialises the full score matrix. That's a correctness oracle, not a
+baseline. At Cortex-S serving shapes the work per call is tiny, so launch overhead
+and occupancy dominate, and FlashAttention and cuBLAS are very hard to beat.
+Tile skipping only pays off with many event tiles that are mostly masked.
 
-The "synthetic calibration data" qualifier matters. The calibration script was written to ingest real MC_Maze data from a trained checkpoint. No converged checkpoint existed at calibration time (training ran for only 2000 steps), so calibration ran on randomly-initialized weights and synthetic spike events. The memory reduction and output fidelity numbers are real — they reflect actual INT8 precision quantization on the model architecture. The accuracy comparison (fp32 vs INT8 R² on real data) requires a trained checkpoint and is not yet measured.
-
-> **Update (2026-11): measured.** On the trained Cortex-S checkpoint with 574 real val
-> trials and calibration on 256 train trials: bf16 0.5972 R², INT8 weight-only 0.5973,
-> INT8 W8A8 (calibrated per-tensor activations, fake-quantized) 0.5973. Both are within
-> 0.02% of bf16. One caveat about the design above: the activation scales were computed
-> but never used, so the "calibration" did nothing until W8A8 mode was added.
-
----
-
-## 6. Phase 3: Inference Engine
-
-### Scheduler design
-
-The scheduler is an `asyncio.PriorityQueue` ordered by request deadline. `submit()` enqueues a request and returns an `asyncio.Future`; the `run()` loop drains up to `max_batch_size` requests within a `batch_timeout_ms` window, dispatches to the worker, and resolves each future with its slice of the batch output. Admission control is via `QueueFullError` (HTTP 429) when the queue is full.
-
-LLM continuous batching is architecturally different from this. An LLM batches requests at different autoregressive decode positions — each request in the batch is at a different KV-cache cursor. Spike decoder batching is simpler: every request is an independent one-shot forward pass. Batching is purely for throughput amortization: one GPU kernel launch serves N requests instead of N kernel launches each serving one.
-
-The deadline-aware priority queue is a real-time constraint: BCI requests that will miss their latency budget should be processed ahead of requests with headroom. Under normal load (< 70% capacity), the scheduler is effectively FIFO because all requests are within budget. Under high load, priority ordering prevents the queue from becoming a lottery.
-
-### Inference worker
-
-`InferenceWorker` owns the model and dispatches batches inside a `ThreadPoolExecutor` (one thread, one GPU). The async event loop stays responsive; it never blocks on GPU computation. On CUDA, two streams (`compute_stream` + `copy_stream`) overlap host-to-device transfer of batch N+1 with the GPU computation of batch N. On MPS, the overlap is not possible (MPS is single-queue); the worker falls back to synchronous mode.
-
-> **Correction (2026-11).** There was no N+1 overlap. The scheduler awaits each batch
-> before forming the next one, so the copy stream only ever carried the current batch,
-> synchronously. The worker now uses one compute stream with pinned non-blocking H2D,
-> and real overlap is listed as roadmap work (a pipelined scheduler).
-
-### Streaming KV cache
-
-For streaming BCI inference, consecutive decode windows share 91.6% of their content: a 600 ms window with 50 ms stride overlaps by 550 ms with the previous window. Recomputing the spike token embeddings for the overlapping events is pure waste. `StreamingKVCache` implements a paged cache (pre-allocated pool tensor of shape `(num_pages, page_size, hidden_dim)`) keyed by `(session_id, bin_start)`, with LRU eviction when the pool is full. This mirrors the vLLM paged-attention design: fixed page size eliminates fragmentation; the pool is pre-allocated to avoid runtime allocation.
-
-> **Correction (2026-11).** No request path uses the cache yet. It caches tokenizer
-> embeddings, which cost about 1% of the forward pass. Caching the cross-attention K/V would be
-> worth doing.
-
-### Load test results (MPS)
-
-In-process load test (scheduler + worker, no HTTP overhead), 200 requests, concurrency=16, 256 events/request:
-
-| Metric | Value |
-|---|---|
-| Throughput | **157.3 req/s** |
-| p50 latency | 70.2 ms |
-| p99 latency | 358.5 ms |
-| Failures | 0 / 200 |
-
-Naive sequential baseline (batch=1, no scheduler): ~15 req/s. The 10.5× improvement comes almost entirely from batching amortization — 16 concurrent requests coalesce into a single batch-16 forward pass that takes ~62 ms total instead of 16 × 62 ms = 992 ms.
-
-The p99 SLO target (< 30 ms) is not met. On MPS a batch-16 forward pass takes ~62 ms; the p50 reflects this directly. On A10, the same batch takes ~5–8 ms, which puts estimated p99 under 25 ms at this load. The infrastructure to hit the target exists; the hardware to validate it does not.
-
-> **Update (2026-11).** A later A10 run reported 255 req/s with p50 27 ms and "≈ 28 ms
-> steady-state p99". That harness bypassed the scheduler (every request was batch 1,
-> serialized), and its measured p99 was 261 ms. What it does show is a ≈ 3.9 ms batch-1
-> forward on the A10. `scripts/load_test.py --compare` now measures naive vs scheduler
-> through the real path. On a 4-core CPU the ratio is 1.15×, and the A10 rerun is pending.
+Two more lessons. The RMSNorm kernel targets an operation the model doesn't
+have: it uses LayerNorm. And the tokenizer kernel optimises 1% of the forward pass,
+below the project's own 5% rule. Profiling picked the right *place*
+(self-attention, 78%), but the next step there is CUDA graphs or
+`torch.compile` to remove launch overhead at batch 1–8, not more hand-written kernels.
 
 ---
 
-## 7. Phase 4: Operations and Observability
+## 8. INT8 quantization
 
-### Metrics
+Weights get symmetric per-output-channel INT8 scales. Activations get a per-tensor
+scale from the 99th percentile of per-batch abs-max values over calibration
+batches. Embeddings and LayerNorms stay in float.
 
-Eleven Prometheus metrics via the `prometheus_client` ASGI sub-app at `GET /metrics`: request counters and latency histograms per endpoint, queue depth gauge, queue wait histogram, inference latency histogram, batch size histogram, GPU memory and utilization gauges (via `torch.cuda.utilization()`), KV cache pages-used and hit-rate gauges updated on every cache read/write.
+The first evaluation used random weights and synthetic inputs, so it could
+measure memory but nothing about model quality. The activation scales were also
+computed and then never used. The real measurement uses the trained Cortex-S
+checkpoint, calibrates on 256 train trials, and evaluates on the 574 val trials:
 
-### Tracing
+| Mode | Val R² | Δ vs bf16 | Weight memory |
+|---|---|---|---|
+| fp32 | 0.5972 | — | 99.2 MB |
+| bf16 | 0.5972 | — | 49.6 MB |
+| INT8 weight-only | 0.5973 | +0.01% | 27.8 MB |
+| INT8 W8A8 (fake-quantized activations) | 0.5973 | +0.02% | 27.8 MB |
 
-OpenTelemetry tracing is wired through the full request path. `configure_tracing()` initializes a `TracerProvider` with optional OTLP gRPC export (`CORTEX_OTEL_ENDPOINT`). FastAPI routes are auto-instrumented. The critical detail: the `/decode` handler captures the caller's OTel context at `submit()` time and restores it before the scheduler dispatches to the worker. This makes `scheduler.dispatch` spans appear as children of the HTTP request span in Jaeger/Tempo, giving a complete trace from HTTP ingress through queue wait through inference.
-
-### Grafana dashboards
-
-Three dashboards auto-provisioned at startup from JSON files in `ops/dashboards/`:
-
-**Traffic** — request rate by endpoint, error rate by type, queue depth, Little's Law in-flight estimate (`queue_depth / throughput`). The in-flight estimate is a useful leading indicator: if it climbs above `max_batch_size`, the system is falling behind on requests.
-
-**Latency** — p50/p95/p99/p99.9 time series with 30 ms and 50 ms threshold lines. SLO burn-rate stat panel (1× = on budget; >5× pages on-call). Batch-size distribution heatmap to confirm continuous batching is coalescing effectively.
-
-**Resources** — GPU memory (bytes) and utilization % with tiered threshold bands (green/yellow/red), KV cache pages used, KV cache hit rate with a green band above 80% (validating the overlap exploitation).
-
-### docker-compose and Helm
-
-The `docker-compose.yml` stack brings up cortex-engine, Prometheus, Grafana, OTel Collector, and a k6 loadgen (loadtest profile). A CPU-override file (`docker-compose.cpu.yml`) runs the engine on CPU for development without an NVIDIA GPU. The stack is designed to be tested on a CUDA host via `make docker-up && make bench-serving` on the A10.
-
-The Helm chart (`ops/helm/cortex-engine/`) has Deployment, Service, and ServiceMonitor manifests: GPU node selector and tolerations, Prometheus scrape annotations, readiness/liveness probes (the `/ready` endpoint returns 503 until the model warmup completes), and autoscaling tied to the `cortex_queue_depth` metric. `helm lint` passes.
+W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
+calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
+honest caveat: weights are dequantized in every forward pass, so this saves storage, not time
+or peak memory. A real INT8 GEMM is what would turn it into speed.
 
 ---
 
-## 8. Results
+## 9. Serving
 
-| Metric | Value | Notes |
+**Scheduler.** Requests wait in a priority queue ordered by deadline. The loop takes
+one request, keeps draining for up to 5 ms or 32 requests, runs the batch, and
+resolves each caller's future. Spike decoding is a one-shot forward pass, not
+autoregressive, so there are no per-request decode cursors: batching is purely
+for throughput. The failure model was hardened during review:
+
+- a worker error fails only its batch, never the loop;
+- every request has a hard timeout, so a stall becomes a 504, not a hung client;
+- requests whose caller already gave up are skipped;
+- a full queue returns 429 immediately;
+- if the loop ever dies, readiness flips to 503 so traffic stops arriving.
+
+**Input safety.** An out-of-range embedding index on CUDA is a device-side assert
+that poisons the context for every later request. Events are now bounds-checked
+against the loaded model before anything reaches the GPU. A configured checkpoint
+that doesn't exist now fails startup; before, it logged a warning and served random weights
+behind a green readiness probe. The `/stream` WebSocket endpoint had never worked
+(FastAPI can't inject a `Request` into a WebSocket route). It's fixed, and a malformed
+frame now gets a per-frame error instead of dropping the session.
+
+**What the load test actually measured.** The A10 report said 255 req/s, p50 27 ms,
+"steady-state p99 ≈ 28 ms". The harness called the worker directly with one
+request at a time, so the scheduler was never exercised. Its report text
+("batches typically contain 8 requests") was a hardcoded template, and the
+measured p99 was 261 ms, a first-batch warm-up spike. What the run does show: 500
+batch-1 requests in 1.96 s means **one Cortex-S forward takes ≈3.9 ms on the A10**.
+The 27 ms p50 was requests queueing behind each other.
+
+The rewritten harness goes through the real scheduler, discards warm-up requests,
+records the batch sizes that actually formed, and runs a naive batch-1 baseline on
+the same device. On a 4-core CPU:
+
+| Model | Naive batch-1 | Scheduler (batch ≈ 8) | p99 (scheduler) |
+|---|---|---|---|
+| Cortex-XS | 160 req/s | 184 req/s (1.15×) | 99 ms |
+| Cortex-S | 27 req/s | 32 req/s (1.16×) | 307 ms |
+
+On CPU, batching barely helps throughput and hurts latency: one request already
+saturates the cores, so batch 8 takes about 8× as long. Continuous batching pays off when
+one request leaves the hardware idle, which is the GPU case. The A10 rerun through
+the scheduler is the number that settles the 30 ms SLO.
+
+---
+
+## 10. Observability and operations
+
+- **Metrics:** Prometheus counters and histograms for requests, end-to-end and
+  inference latency, queue depth and wait, batch size, errors by type, and GPU
+  memory and utilisation.
+- **Tracing:** OpenTelemetry spans run from the HTTP handler through the
+  scheduler's dispatch. The caller's trace context is captured at `submit()` and
+  restored at dispatch, so batch spans are children of request spans.
+- **Dashboards:** three Grafana dashboards (traffic, latency, resources). The
+  embedding-cache panels are marked inactive, because no request uses the cache yet.
+- **Logs:** structured, via structlog.
+- **Alerts:** Alertmanager rules for SLO burn.
+- **Deployment:** a multi-stage Dockerfile, a docker-compose stack (engine,
+  Prometheus, Grafana, OTel collector, k6), and a Helm chart.
+
+The status, stated plainly:
+
+- **The compose stack has not been run end to end.** The review fixed both images,
+  which only worked because of an editable install pointing at a path missing from
+  the runtime stage. The CPU image was also missing a dependency.
+- **Image size is unmeasured.** A CUDA PyTorch install alone is far over the
+  500 MB target, so that target needs revisiting.
+
+---
+
+## 11. Results
+
+| Area | Result | Status |
 |---|---|---|
-| Model size (Cortex-S) | 24.80 M params | On-target |
-| R² vs baselines | Best of 4 models | Under sliding-window eval (see Phase 1) |
-| `_pack_events` speedup | −43% (13.6 → 7.8 ms) | Profiling-driven, zero Triton |
-| Full forward speedup | −3.2% (133.2 → 129.0 ms) | From `_pack_events` fix |
-| INT8 weight memory | 27.8 MB (−72% vs fp32) | 34/35 layers quantized |
-| INT8 output fidelity | max diff 0.003 | vs float32 reference |
-| Throughput vs naive | **10.5×** (157.3 vs 15 req/s) | MPS, continuous batching |
-| p99 latency (MPS) | 358.5 ms | Below 30 ms target requires CUDA |
-| Kernel perf numbers | Pending | CUDA hardware required |
+| Decoding, causal | best baseline 0.704 (GRU); Cortex-S pending retrain | measured / pending |
+| Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
+| Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
+| Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
+| INT8 | ≤ 0.02% R² change vs bf16; 27.8 MB vs 49.6 MB | measured |
+| Serving | ≈3.9 ms batch-1 forward (A10); scheduler p99 on A10 pending | derived / pending |
+| Tests | 164 CPU tests incl. serving integration and 2-process checkpointing | passing |
 
-> **Superseded (2026-11).** See the update at the top of the post and
-> [`BENCHMARKS.md`](../BENCHMARKS.md) for current numbers.
+Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
 
 ---
 
-## 9. What I Would Do Differently
+## 12. What I would do differently
 
-**Nail the evaluation protocol before training.** The biggest time sink in Phase 1 was understanding why R² values were near zero. Forty-five minutes of debugging led to the realization that the NLB protocol uses trial-aligned evaluation, not sliding-window evaluation over the full recording. I should have read the NLB paper methodology section before writing the first training loop. A ten-minute read would have saved four hours of debugging.
+**Test the evaluation before the model.** The misaligned velocity cost more time than
+anything else, and a single plot of binned speed against population firing rate
+would have shown it in minutes. Any time every model, including the simplest one, scores
+zero, suspect the data first.
 
-**Get CUDA access before writing Triton kernels.** Three kernels exist, all correctly implemented and passing correctness tests. None have measured performance numbers because Triton does not support MPS. The entire Phase 2 kernel story — which is the project's core ML systems claim — rests on projected numbers. A $1/hour A10 instance would have resolved this. I prioritized getting all the infrastructure in place on local hardware over renting cloud compute, which was the wrong tradeoff.
+**Give the baseline the same tuning effort.** A Wiener filter with no intercept
+and an arbitrary penalty is not a baseline, it's a foil. Cross-validating one
+hyperparameter moved it from 0.48 to 0.58, and adding timing features took it to 0.70.
 
-**The naive throughput baseline was too weak.** The 10.5× improvement over "naive sequential" compares continuous batching (batch=16, async scheduler) against a Python loop issuing batch=1 requests one at a time. That gap is almost entirely Python dispatch overhead rather than batching efficiency. A more honest baseline would be naive batch=16 PyTorch inference without a scheduler — which would probably show 1.5–2× from the scheduler's deadline-aware coalescing, not 10×. I reported both the number and its source honestly, but the headline ratio is misleading without context.
+**Decide causality up front.** For a BCI, "what can the decoder know at time t" is
+the whole problem. A window that includes the future produces numbers that don't
+mean anything for the use case.
 
-**The `.item()` bug should have been caught in review, not profiling.** The `_pack_events` bug (32 `.item()` calls per forward pass → CPU↔MPS sync stalls) was real and the profiling pipeline correctly found it. But a code reviewer looking at a `for b in range(batch_size): ... counts[b].item()` loop should have flagged it immediately as an obvious batching anti-pattern. The profiling-first principle is correct; the need to invoke it for this particular bug was a code quality failure.
+**Make every benchmark prove its path.** The load test never touched the
+scheduler, and its report template printed claims nobody had measured. Harnesses
+now record what they did (batch sizes formed, warm-up discarded, device name), and the
+kernel report is generated from the JSON so the prose can't drift from the data.
 
-**FSDP on single GPU is infrastructure fiction.** Running FSDP with `world_size=1` is equivalent to running without FSDP. The training code initializes `init_process_group`, calls `fully_shard`, and shards checkpoints — all correctly — but none of that code path exercises the actual distributed communication. To validate FSDP, you need at least two GPUs or a simulated multi-process setup. The infrastructure is correct-by-construction (using the same APIs that a real multi-GPU job would use), but "tested FSDP" would be overclaiming.
+**Compare against what production runs.** The kernel speedups were real against the
+eager reference and irrelevant against SDPA. The right question is always
+"faster than what the model does today?"
 
-> **Update (2026-11).** It was worse than untested. The training loop called the sharded
-> save on rank 0 only, and `dcp.save` is a collective, so any multi-rank run would have
-> deadlocked at its first checkpoint. It is fixed, and a two-process gloo test now
-> exercises save and load.
-
-**Docker on the dev machine should have been set up from day one.** The docker-compose stack is designed, written, and structurally correct, but it has never run end-to-end. Not having Docker on the development machine was a known constraint from the start; the correct response was to set up a remote machine for compose testing rather than deferring it. A CI pipeline running `docker compose up --wait` and `curl /health` would have caught any issues immediately.
-
-**The masked spike pretraining head is implemented but unused.** The SSL pretraining objective (masked spike prediction) is fully implemented in `MaskedSpikeHead` and wired into the model. The training loop has a `return_aux=True` path that computes the reconstruction loss. But the actual training runs used only the behavior supervision signal with `return_aux=False`. Self-supervised pretraining is where the Perceiver architecture earns its Perceiver-IO billing — train on unlabeled data from many sessions, fine-tune on labeled data from fewer trials. Skipping it was a scope decision, but it means the model never demonstrated its session-agnostic generalization potential.
-
-> **Correction (2026-11).** "Fully implemented" overstated it. `MaskedSpikeHead` is a stub
-> that predicts one value distribution per sample from mean-pooled latents, and no data
-> path produces `masked_spike_targets`.
-
----
-
-## 10. What This Transfers To
-
-The infrastructure patterns map directly to LLM serving:
-
-- **Spike tokenizer → token embedding lookup.** The Triton fused embedding kernel solves the same memory-bandwidth problem as fused token embedding in LLM prefill: multiple independent table lookups into the same output buffer.
-- **Perceiver cross-attention → cross-file attention in RAG.** Variable-length spike sequences are the neural equivalent of variable-length retrieved chunks. The sparse attention kernel's temporal-locality mask is analogous to a retrieval-relevance mask over chunks.
-- **Streaming KV cache → paged KV in autoregressive decoding.** The page table design mirrors vLLM's PagedAttention: fixed pages, LRU eviction, session isolation. The difference is that spike windows have fixed-stride updates while LLM KV cache grows monotonically, so the eviction pattern is simpler.
-- **Continuous batching scheduler → chat completion serving.** The deadline-aware priority queue, admission control, and async future-based API are the same patterns used in production LLM inference servers. The spike decoder version is simpler (no autoregressive state) but the abstractions are identical.
-- **INT8 calibration.** Per-channel weight quantization with 99th-percentile activation scaling is essentially static quantization as described in the SmoothQuant and LLM.int8() papers. The calibration pipeline structure — hook-based statistics collection, scale derivation, in-place model replacement — is the same regardless of model architecture.
-- **FSDP2 training loop.** The `fully_shard` API and bfloat16 mixed-precision policy are identical to what you would use for Llama fine-tuning. The sharded checkpoint format is also the same.
-
-The neuro-decoding context produced a harder problem than a generic LLM rebuild: hard latency constraints imposed by physiology, variable-length inputs with no padding-friendly batchable shape, streaming inference with overlapping windows, and sparse attention patterns that arise from the physics of neural population coding. Solving those constraints on a real dataset produces infrastructure that is more defensible than adapting existing code to a synthetic benchmark.
+**Exercise the distributed path.** FSDP on one GPU is configuration, not testing.
+A two-process CPU test would have caught the checkpoint deadlock on day one.
 
 ---
 
-## Code
+## 13. What transfers to LLM serving
 
-Everything is at this repository. All benchmarks are reproducible on CUDA hardware:
+- **The continuous-batching scheduler:** deadline ordering, admission control,
+  per-batch failure isolation and request timeouts carry over directly. LLM serving
+  adds per-request decode state on top.
+- **Paged caches:** the streaming embedding cache uses vLLM's page-table layout. Spike
+  windows advance at a fixed stride, so eviction is simpler than for a growing KV
+  cache. Cross-attention K/V is the thing worth caching here.
+- **Kernel work:** the same rule holds. Launch overhead dominates small batches, and
+  vendor kernels are the baseline to beat, not eager PyTorch.
+- **INT8:** per-channel weights with calibrated activation scales is standard static
+  quantization, and simulating W8A8 before building the GEMM is a cheap way to know
+  whether the GEMM is worth building.
+- **FSDP2:** `fully_shard`, bf16 mixed precision and DCP checkpoints are the same as
+  in LLM fine-tuning, collective-call pitfalls included.
+
+---
+
+## Reproduce
 
 ```bash
-git clone <repo>
-make dev-install
-make bench-kernels         # requires CUDA (A10 or similar)
-make docker-build && make docker-up && make bench-serving  # requires NVIDIA Docker
+pip install -e ".[dev,baselines]"
+make test-fast                  # CPU suite
+make demo                       # server + REST + WebSocket round trip
+make data                       # MC_Maze from DANDI (~690 MB)
+make eval                       # Wiener baselines (+ Cortex-S if trained)
+python scripts/eval_trial_aligned.py --neural-baselines    # + GRU / Transformer
+make train-s && make eval       # causal Cortex-S (GPU recommended)
+make bench-serving              # naive vs scheduler load test
+make bench-kernels              # CUDA only
 ```
-
-Non-GPU benchmarks run on any hardware:
-
-```bash
-make train-s               # Cortex-S on MC_Maze, writes benchmarks/training/
-PYTHONPATH=. .venv/bin/python scripts/profile_inference.py  # profiling report
-PYTHONPATH=. .venv/bin/python scripts/calibrate_model.py --synthetic  # quantization
-PYTHONPATH=. .venv/bin/python scripts/load_test.py          # serving throughput
-```
-
----
-
-## Appendix: Commit History
-
-The full development timeline, one commit per deliverable. Each commit prefix maps to a phase.
-
-```
-539f908 [fix] final test suite pass: 116 passed, 39 skipped (CUDA-only)
-c7d3984 [docs] final README polish
-4ac8014 [docs] engineering writeup complete
-53cfd1b [phase-4] tracing: lazy OTLP import + add exporter to pyproject.toml
-342580b [docs] update README with Phase 4 progress
-8b2449c [phase-4] serving benchmarks: k6 load test results documented
-190bf75 [phase-4] Grafana dashboards: explicit datasource refs + runbook complete
-44a9b6f [phase-4] Helm chart: fix env var names, add OTel + device config
-18fbec3 [phase-4] docker-compose: fix env vars, OTel collector, CPU-mode override
-4995d95 [phase-4] Prometheus metrics: wire GPU utilization gauge
-009aa4f [phase-4] OpenTelemetry tracing wired end-to-end
-e070ad6 [docs] add quantization result to README
-9eb28c0 [docs] update README with Phase 3 progress
-e07baa1 [phase-3] load test script + serving benchmark results
-f19f9a3 [phase-3] FastAPI app wired end-to-end: /decode, /stream, /health, /ready
-b89a887 [phase-3] streaming KV cache: paged embedding store with LRU eviction
-5618b02 [phase-3] continuous batching scheduler: deadline-aware priority queue
-35211e9 [phase-3] inference worker: batched forward pass with CUDA stream overlap
-ba69903 [docs] add quantization result to README benchmark table
-05eeefa [phase-2.6] INT8 quantization with calibration
-d6526b0 [docs] update README with Phase 1 and Phase 2.2 progress
-f606fb3 [phase-2.2] Three Triton kernels: fused tokenizer, sparse cross-attention, fused RMSNorm+linear
-230964d [phase-2.1] Cortex-S inference profile + _pack_events vectorization
-7b7ba82 [phase-1-bench] fix NWB loading, baseline normalization, and add benchmark scripts
-e08bae9 [phase-1-bench] update results.md and README with real benchmark numbers
-5910849 [phase-1-bench] Fix training pipeline for real MC_Maze data
-40a59fe [phase-1-bench] Resize Cortex configs to target parameter counts
-a23ba8f [phase-1-bench] Download NLB MC_Maze and fix NWB loader
-85be468 [phase-1-bench] MPS device handling
-cc89644 [phase-1.11] Eval pipeline + R²
-a0ce734 [phase-1.10] Vanilla transformer baseline integration
-f600a9c [phase-1.9] GRU baseline integration
-8c5442b [phase-1.8] Wiener filter baseline integration
-88b03a9 [phase-1.7] Sharded checkpoints
-4cad4e7 [phase-1.6] W&B integration
-b3fb38f [phase-1.5] FSDP training loop
-55eece8 [phase-1.4] NLB data loader
-835fd9b Initial scaffold
-```
-
-The commit density tells the story: Phase 1 has twelve commits because the data pipeline and training loop had the most unknowns (NWB format, DANDI API, MPS quirks). Phase 2 is two commits because the kernel work was well-scoped once profiling identified the bottlenecks. Phase 3 is four commits because the serving components built cleanly on top of the prior work. Phase 4 spans five commits across the observability stack.
