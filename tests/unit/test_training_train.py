@@ -125,15 +125,12 @@ def _make_loop_dataset(seed: int = 0) -> NLBDataset:
         neuron_id_offset=0,
     )
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split="train",
         bin_size_ms=5,
         window_ms=100,
         stride_ms=50,
         max_neurons=CORTEX_XS.max_neurons,
         spike_value_buckets=CORTEX_XS.spike_value_buckets,
-        download=False,
         sessions=[session],
     )
 

@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from cortex.data.nlb import NLBDataset
+from cortex.data.nlb import NLBDataset, load_sessions
 from cortex.models.config import CORTEX_S
 from cortex.training.baselines import (
     DenseWindowDataset,
@@ -40,12 +40,11 @@ log = get_logger(__name__)
 
 
 def build_datasets(data_root: str) -> tuple[NLBDataset, NLBDataset]:
-    kw = dict(
-        data_root=data_root, dandiset_id="000128",
-        bin_size_ms=5, window_ms=600, stride_ms=50,
-        max_neurons=CORTEX_S.max_neurons, download=False,
+    sessions = load_sessions(Path(data_root), "000128", 5, CORTEX_S.max_neurons, download=False)
+    train, val = (
+        NLBDataset(sessions, split, 5, 600, 50, CORTEX_S.max_neurons) for split in ("train", "val")
     )
-    return NLBDataset(split="train", **kw), NLBDataset(split="val", **kw)  # type: ignore[arg-type]
+    return train, val
 
 
 def _sub_loader(

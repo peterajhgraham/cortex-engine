@@ -24,15 +24,12 @@ def _linear_session(n_bins: int = 2400, n_units: int = 16, seed: int = 0) -> Ses
 
 def _make_split(split: str, sessions: list[SessionData]) -> NLBDataset:
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split=split,
         bin_size_ms=5,
         window_ms=50,
         stride_ms=25,
         max_neurons=64,
         spike_value_buckets=8,
-        download=False,
         sessions=sessions,
     )
 
