@@ -1,0 +1,106 @@
+"""End-to-end tests of the FastAPI app (REST + WebSocket) on CPU with Cortex-XS."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cortex.models.config import CORTEX_XS
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("CORTEX_DEVICE", "cpu")
+    monkeypatch.setenv("CORTEX_MODEL", "xs")
+    monkeypatch.setenv("CORTEX_WARMUP_ITERS", "1")
+    monkeypatch.delenv("CORTEX_CHECKPOINT", raising=False)
+    from cortex.serve.app import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def _events(n: int = 8) -> list[dict[str, int]]:
+    return [{"neuron_id": i, "time_bin": i, "value": 1} for i in range(n)]
+
+
+def test_health_and_ready_report_random_weights(client: TestClient) -> None:
+    for path in ("/health", "/ready"):
+        body = client.get(path).json()
+        assert body["weights_source"] == "random"
+        assert body["model_loaded"] is False
+
+
+def test_decode_roundtrip(client: TestClient) -> None:
+    r = client.post("/decode", json={"request_id": "r1", "session_id": "s", "events": _events()})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["request_id"] == "r1"
+    assert len(body["behavior"]) == CORTEX_XS.behavior_dim
+    assert body["latency_ms"] >= body["inference_ms"] > 0
+
+
+def test_decode_out_of_range_neuron_is_422(client: TestClient) -> None:
+    bad = [{"neuron_id": CORTEX_XS.max_neurons, "time_bin": 0, "value": 1}]
+    r = client.post("/decode", json={"request_id": "r", "session_id": "s", "events": bad})
+    assert r.status_code == 422
+    assert "neuron_id" in r.json()["detail"]
+    # Server still healthy afterwards
+    ok = client.post("/decode", json={"request_id": "r2", "session_id": "s", "events": _events()})
+    assert ok.status_code == 200
+
+
+def test_decode_schema_violation_is_422(client: TestClient) -> None:
+    r = client.post("/decode", json={"request_id": "r", "session_id": "s", "events": [{"x": 1}]})
+    assert r.status_code == 422
+
+
+def test_stream_roundtrip_multiple_frames(client: TestClient) -> None:
+    with client.websocket_connect("/stream") as ws:
+        for seq in range(3):
+            ws.send_json({"sequence_number": seq, "events": _events()})
+            msg = ws.receive_json()
+            assert msg["sequence_number"] == seq
+            assert len(msg["behavior"]) == CORTEX_XS.behavior_dim
+
+
+def test_stream_bad_frame_reports_error_and_session_survives(client: TestClient) -> None:
+    with client.websocket_connect("/stream") as ws:
+        ws.send_json({"sequence_number": 0, "events": "not a list"})
+        err = ws.receive_json()
+        assert err["status"] == 422 and err["sequence_number"] == 0
+
+        oob = [{"neuron_id": 0, "time_bin": CORTEX_XS.max_time_bins, "value": 1}]
+        ws.send_json({"sequence_number": 1, "events": oob})
+        err = ws.receive_json()
+        assert err["status"] == 422 and "time_bin" in err["error"]
+
+        ws.send_json({"sequence_number": 2, "events": _events()})
+        assert ws.receive_json()["sequence_number"] == 2
+
+
+def test_metrics_endpoint_counts_each_batch_once(client: TestClient) -> None:
+    def batch_count() -> float:
+        for line in client.get("/metrics/").text.splitlines():
+            if line.startswith("cortex_batch_size_count"):
+                return float(line.split()[-1])
+        raise AssertionError("cortex_batch_size_count not exported")
+
+    before = batch_count()
+    client.post("/decode", json={"request_id": "m", "session_id": "s", "events": _events()})
+    assert batch_count() - before == 1
+
+
+def test_missing_checkpoint_fails_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CORTEX_DEVICE", "cpu")
+    monkeypatch.setenv("CORTEX_MODEL", "xs")
+    monkeypatch.setenv("CORTEX_CHECKPOINT", str(tmp_path / "typo.pt"))
+    from cortex.serve.app import app
+
+    with pytest.raises(FileNotFoundError), TestClient(app):
+        pass
