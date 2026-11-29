@@ -188,7 +188,6 @@ class TestSpikeTokenizerDispatch:
             hidden_dim=64,
             num_layers=2,
             num_heads=4,
-            head_dim=16,
             num_latents=32,
             latent_dim=64,
             cross_attn_heads=4,

@@ -200,7 +200,6 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
         hidden_dim=64,
         num_layers=2,
         num_heads=2,
-        head_dim=32,
         num_latents=16,
         latent_dim=64,
         cross_attn_heads=2,
