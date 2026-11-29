@@ -26,8 +26,9 @@ review and re-measurement found that each of those numbers measured the wrong th
   penalty, the Wiener filter scores 0.58 on the same features, and **0.70** with
   spike-timing features. A tuned linear decoder beats Cortex-S on the protocol it was trained on.
 - **That protocol looked into the future.** The input window ran 500 ms past the
-  predicted moment. Under a causal window, a 0.5 M-parameter GRU reaches **0.70**,
-  and that is now the bar Cortex-S has to clear.
+  predicted moment. Under a causal window, a 0.5 M-parameter GRU reaches **0.70**.
+  Retrained causally, Cortex-S scores **0.623** and Cortex-XS 0.617: below every
+  baseline, the linear one included. Cortex-S memorises its 1,721 training trials.
 - **Every sliding-window model scored R² ≈ 0 because of a data bug.** Hand velocity has
   2,294 gaps, and the loader drifted it up to 128 s out of step with the spikes.
 - **The 27× kernel was measured against an eager reference.** Against SDPA, which is what
@@ -165,7 +166,8 @@ I also trained the GRU and vanilla Transformer baselines under both protocols:
 | Wiener, 12 × 50 ms history | 0.671 | **0.697** |
 | GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
 | Transformer, 4 × 256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-S (24.8 M) | needs retraining | 0.597 |
+| Cortex-XS (4.8 M) | 0.617 | — |
+| Cortex-S (24.8 M) | 0.623 | 0.597 |
 
 Three things stand out:
 
@@ -173,14 +175,22 @@ Three things stand out:
   movement onset, preparatory activity before onset is more informative than the
   movement that follows.
 - **On the causal protocol, small neural models beat the linear decoder by about
-  0.03.** Cortex-S has not been retrained there yet, and 0.70 is the number to beat.
+  0.03, and both Cortex sizes trail all of them** (0.623 and 0.617).
 - **Seed variance is large.** The Transformer spans 0.67–0.72 on the causal
   protocol, so gaps under about 0.03 are not rankings.
 
-On the protocol Cortex-S *was* trained on, a ridge filter beats it by 0.10. With
-24.8 M parameters and 1,721 training trials, overfitting is the first suspect.
-The cheapest things to test are Cortex-XS, more regularisation, and per-bin targets
-that multiply the supervision.
+The training curves show why. Cortex-S's single-batch training loss falls from 0.60
+to 0.016 over 2,000 steps, while its validation MSE stops improving at step 1,000
+(0.37) and ends at 0.38. With 1,721 trials and one target each, 24.8 M parameters
+memorise the training set. Cortex-XS, 5× smaller, overfits less but ends at
+the same place (0.617). Each Cortex run is a single seed, and the baselines' seed
+spread is ±0.02, but the gap to the GRU (0.08) is well outside that.
+
+So capacity isn't the fix. The levers that should help are more supervision
+per trial (predicting velocity at every bin, as NLB does, which multiplies the
+targets about 100×), pretraining on the roughly 100 K sliding windows the
+alignment fix made usable, and regularisation. Training both sizes on a
+4-core CPU took 12 minutes and 1 h 50 min, so none of this needs a GPU cluster.
 
 ---
 
@@ -291,6 +301,9 @@ checkpoint, calibrates on 256 train trials, and evaluates on the 574 val trials:
 | INT8 weight-only | 0.5973 | +0.01% | 27.8 MB |
 | INT8 W8A8 (fake-quantized activations) | 0.5973 | +0.02% | 27.8 MB |
 
+On the causally retrained Cortex-S the picture is the same: weight-only 0.6230 and
+W8A8 0.6225 against bf16 0.6231 (−0.02% and −0.09%).
+
 W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
 calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
 honest caveat: weights are dequantized in every forward pass, so this saves storage, not time
@@ -373,11 +386,11 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal | best baseline 0.704 (GRU); Cortex-S pending retrain | measured / pending |
+| Decoding, causal | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
-| INT8 | ≤ 0.02% R² change vs bf16; 27.8 MB vs 49.6 MB | measured |
+| INT8 | ≤ 0.1% R² change vs bf16 on both checkpoints; 27.8 MB vs 49.6 MB | measured |
 | Serving | ≈3.9 ms batch-1 forward (A10); scheduler p99 on A10 pending | derived / pending |
 | Tests | 164 CPU tests incl. serving integration and 2-process checkpointing | passing |
 
@@ -441,7 +454,7 @@ make demo                       # server + REST + WebSocket round trip
 make data                       # MC_Maze from DANDI (~690 MB)
 make eval                       # Wiener baselines (+ Cortex-S if trained)
 python scripts/eval_trial_aligned.py --neural-baselines    # + GRU / Transformer
-make train-s && make eval       # causal Cortex-S (GPU recommended)
+make train-s && make eval       # causal Cortex-S (1 h 50 min on a 4-core CPU)
 make bench-serving              # naive vs scheduler load test
 make bench-kernels              # CUDA only
 ```

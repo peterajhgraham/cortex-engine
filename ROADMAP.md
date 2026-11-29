@@ -8,7 +8,6 @@ questions. These are ordered by how much they change what the project can claim.
 
 About 30 minutes on one A10. No code changes needed.
 
-- `make train-s && make eval`: causal Cortex-S against the Wiener baselines.
 - `make bench-serving`, then the same at concurrency 32: real p99 through the scheduler.
   This settles whether the 30 ms SLO holds with batching.
 - `make bench-kernels`: fills the new `sdpa_masked_ms` column.
@@ -17,11 +16,14 @@ About 30 minutes on one A10. No code changes needed.
 
 Under the legacy (acausal) protocol a ridge filter on spike-count history scores
 0.70 R² against Cortex-S's 0.60. Under the causal protocol the bar is a 0.5 M-parameter
-GRU at 0.704 (Transformer 0.700, Wiener 0.671), and Cortex-S has not been retrained
-on it yet. Likely causes of the gap, cheapest to test first:
+GRU at 0.704 (Transformer 0.700, Wiener 0.671), while Cortex-S scores 0.623 and
+Cortex-XS 0.617. Cortex-S's training loss reaches ~0.02 while val MSE plateaus from
+step 1,000, so it is overfitting. Cheapest levers first:
 
-- **Too many parameters for the data.** 24.8 M parameters, 1,721 training trials, 2,000 steps. Try
-  Cortex-XS, dropout and weight decay sweeps, and early stopping on a held-out slice of train.
+- **Too many parameters for the data.** 24.8 M parameters, 1,721 training trials, 2,000 steps.
+  Cortex-XS (tested) overfits less but scores no better (0.617). Next: weight decay and
+  dropout sweeps (dropout needs wiring back into the model; the old config knob was never
+  read), and early stopping on a held-out slice of train.
 - **Single-point target.** Training on every bin of the trial (per-bin velocity, the
   NLB protocol) multiplies the supervision about 100×.
 - **The sliding-window pipeline can now be used.** Its velocity labels were misaligned by

@@ -17,11 +17,15 @@ Every number below links to a script that reproduces it. Where a result is negat
 | Wiener filter, 12×50 ms spike history | 0.671 | **0.697** |
 | GRU (0.5 M params, 3 seeds) | **0.704 ± 0.006** | 0.542 ± 0.017 |
 | Vanilla Transformer (3.2 M params, 3 seeds) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-S (24.8 M params) | pending A10 retrain | 0.597 |
+| Cortex-XS (4.8 M params) | 0.617 | — |
+| Cortex-S (24.8 M params) | 0.623 | 0.597 |
 
-On the causal protocol, both neural baselines beat the linear decoder by about 0.03;
-whether Cortex-S does is the open question. On the legacy protocol, the one Cortex-S
-was trained on, a well-tuned linear decoder beats every neural model, Cortex-S included. The earlier "0.60 vs 0.48" came
+**Cortex does not beat the baselines yet.** On the causal protocol both Cortex sizes
+score below every baseline, the linear decoder included, while a 0.5 M-parameter GRU
+leads at 0.704. Cortex-S's single-batch training loss falls to 0.016 while validation
+MSE flattens at 0.37 from step 1,000: it memorises 1,721 training trials, and the 5×
+smaller XS does no better. That points to more supervision per trial (per-bin targets,
+sliding-window pretraining) rather than capacity as the next lever ([roadmap](ROADMAP.md)). The earlier "0.60 vs 0.48" came
 from a Wiener filter with no intercept and an over-strong ridge penalty, scored on a
 window that included post-target activity. The [training results](benchmarks/training/results.md)
 break this down step by step, including a velocity/spike misalignment bug (up to 128 s

@@ -19,7 +19,7 @@ or mis-measured, kept for the record.
 | Decoding | Wiener (history bins), causal | **0.671** R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Wiener (mean rate), causal | 0.649 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | GRU / vanilla Transformer, causal (3 seeds) | **0.704** / 0.700 R² | CPU | measured | [training](benchmarks/training/results.md) |
-| Decoding | Cortex-S, causal | — | A10 | pending (retrain) | [training](benchmarks/training/results.md) |
+| Decoding | Cortex-S / Cortex-XS, causal (seed 0) | 0.623 / 0.617 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Wiener (history bins), legacy acausal | **0.697** R² | CPU | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | GRU / vanilla Transformer, legacy acausal (3 seeds) | 0.542 / 0.646 R² | CPU | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | Cortex-S, legacy acausal | 0.597 R² | CPU eval of A10-trained ckpt | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
@@ -35,7 +35,8 @@ or mis-measured, kept for the record.
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused RMSNorm+linear vs eager | 0.78–1.87× | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | "Sparse cross-attn up to 27×" | — | A10 | superseded: vs eager reference | [kernels](benchmarks/kernels/results.md) |
-| Quantization | INT8 R² vs bf16 (weight-only / W8A8), trained Cortex-S | +0.01% / +0.02% (0.5973 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-S | 0.6230 / 0.6225 vs 0.6231 (−0.02% / −0.09%) | CPU | measured | [quantization](benchmarks/quantization/results_causal.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / +0.02% (0.5973 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
@@ -45,7 +46,6 @@ or mis-measured, kept for the record.
 All of these need an NVIDIA GPU. Nothing in the table above is estimated.
 
 ```bash
-make train-s && make eval                       # causal Cortex-S vs Wiener
 make bench-serving                              # A10 naive vs scheduler, c=8
 python scripts/load_test.py --compare --concurrency 32 --requests 2000 \
     --output benchmarks/serving/a10/cortex_s_c32.md

@@ -22,7 +22,10 @@ Raw numbers: `trial_aligned_causal.json`.
 | Wiener, 12×50 ms history bins | 0.6707 | 1644 features, CV alpha = 10 |
 | GRU (2-layer bidirectional, 128 hidden, lr 1e-3) | 0.7038 ± 0.0055 | 502 K params, 20 epochs, mean ± std over 3 seeds |
 | Vanilla Transformer (4 layers, 256 dim, lr 3e-4) | 0.7003 ± 0.0215 | 3226 K params, 20 epochs, mean ± std over 3 seeds |
-| Cortex | not evaluated | pass `--checkpoint` |
+| Cortex-S (24.8 M params) | 0.6230 | checkpoint `benchmarks/training/cortex_s_final.pt` |
+| Cortex-XS (4.83 M params) | 0.6170 | checkpoint `benchmarks/training/cortex_xs_final.pt` |
+
+GRU / Transformer rows were carried over from the run on 2026-11-29 (same protocol); see `--keep-neural-baselines`.
 
 Ridge alpha is chosen by 5-fold CV on the train split; val is used only once.
 All Wiener fits include an intercept.

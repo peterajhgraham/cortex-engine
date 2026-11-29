@@ -183,4 +183,4 @@ If any of those four checkpoints fails, the corresponding artifact (README, writ
 
 ## Current State
 
-All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. The open headline is whether Cortex-S beats the causal-protocol baselines (GRU 0.704, Transformer 0.700, Wiener 0.671 val R²). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
+All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol Cortex-S (0.623) and Cortex-XS (0.617) score below every baseline (GRU 0.704, Transformer 0.700, Wiener 0.671 val R²) and overfit; closing that gap is the open problem (ROADMAP.md item 2). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
