@@ -1,9 +1,11 @@
-"""Train Cortex-S on MC_Maze trial-aligned windows (no Hydra), as `make train-s` does.
+"""Train a Cortex model on MC_Maze trial-aligned windows (single process, no Hydra).
 
-Writes a JSON summary (loss/eval curves, step timing, protocol, hardware) and
-the final checkpoint next to it. Causal protocol by default.
+This is what `make train-xs / train-s / train-m` run. Writes
+benchmarks/training/cortex_<model>_train.json (loss/eval curves, step timing,
+protocol, hardware) and cortex_<model>_final.pt. Causal protocol by default.
+For multi-GPU FSDP training use `make train-fsdp`.
 
-    python scripts/train_benchmark.py [--max-steps 2000] [--legacy-acausal]
+    python scripts/train_benchmark.py --model s [--max-steps 2000] [--legacy-acausal]
 """
 
 from __future__ import annotations
@@ -20,30 +22,33 @@ from torch.utils.data import DataLoader
 
 from cortex.data.nlb import build_trial_aligned_datasets, collate_events
 from cortex.models import CortexModel
-from cortex.models.config import CORTEX_S
+from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
 from cortex.training.eval import evaluate
 from cortex.training.train import build_optimizer, build_scheduler, compute_loss
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
+MODELS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
 NWB = "./data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 log = get_logger(__name__)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model", choices=MODELS, default="s")
     p.add_argument("--max-steps", type=int, default=2000)
     p.add_argument("--device", default="auto")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--warmup-steps", type=int, default=200)
     p.add_argument("--nwb-path", default=NWB)
-    p.add_argument("--out", type=Path, default=Path("benchmarks/training/results_raw.json"))
+    p.add_argument("--out-dir", type=Path, default=Path("benchmarks/training"))
     p.add_argument("--window-ms", type=int, default=600)
     p.add_argument("--target-offset-ms", type=int, default=0)
     p.add_argument("--legacy-acausal", action="store_true", help="window -100..+500 ms (sees the future)")
     args = p.parse_args()
     configure_logging(level="INFO")
+    config = MODELS[args.model]
 
     protocol: dict[str, Any] = {
         "window_ms": 600 if args.legacy_acausal else args.window_ms,
@@ -58,13 +63,13 @@ def main() -> None:
         window_ms=protocol["window_ms"],
         target_offset_ms=protocol["target_offset_ms"],
         post_target_ms=protocol["post_target_ms"],
-        max_neurons=CORTEX_S.max_neurons,
-        spike_value_buckets=CORTEX_S.spike_value_buckets,
+        max_neurons=config.max_neurons,
+        spike_value_buckets=config.spike_value_buckets,
     )
     train_loader = DataLoader(train_ds, args.batch_size, shuffle=True, collate_fn=collate_events)
     val_loader = DataLoader(val_ds, args.batch_size, shuffle=False, collate_fn=collate_events)
 
-    model = CortexModel(CORTEX_S).to(device)
+    model = CortexModel(config).to(device)
     optim_cfg = OmegaConf.create({"lr": args.lr, "weight_decay": 0.01, "betas": [0.9, 0.95]})
     optimizer = build_optimizer(model, optim_cfg)
     scheduler = build_scheduler(optimizer, args.warmup_steps, args.max_steps)
@@ -98,7 +103,7 @@ def main() -> None:
 
     step_ms.sort()
     summary = {
-        "model": "Cortex-S",
+        "model": f"Cortex-{args.model.upper()}",
         "params_M": round(n_params / 1e6, 2),
         "device": str(device),
         "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
@@ -114,10 +119,10 @@ def main() -> None:
         "loss_log": loss_log,
         "eval_log": eval_log,
     }
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(summary, indent=2))
-    ckpt = args.out.parent / "cortex_s_final.pt"
-    torch.save({"model_state_dict": model.state_dict(), "config": CORTEX_S, "protocol": protocol}, ckpt)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / f"cortex_{args.model}_train.json").write_text(json.dumps(summary, indent=2))
+    ckpt = args.out_dir / f"cortex_{args.model}_final.pt"
+    torch.save({"model_state_dict": model.state_dict(), "config": config, "protocol": protocol}, ckpt)
     log.info("train_done", final_r2=summary["final_r2_velocity"], checkpoint=str(ckpt))
 
 

@@ -93,7 +93,8 @@ make test-fast                      # CPU test suite
 make demo                           # start the server, send REST + WebSocket requests
 make data                           # download MC_Maze (~690 MB)
 make eval                           # Wiener baselines (+ Cortex-S if trained)
-make train-s                        # train Cortex-S (causal protocol)
+make train-s                        # train Cortex-S (also train-xs, train-m)
+make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
 make bench-serving                  # naive vs scheduler load test
 make docker-up                      # engine + Prometheus + Grafana
 ```

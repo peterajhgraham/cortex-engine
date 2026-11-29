@@ -88,7 +88,7 @@ def main() -> None:
     calib = DataLoader(Subset(train_ds, calib_idx), batch_size=32, collate_fn=collate_events)
     val = DataLoader(val_ds, batch_size=64, collate_fn=collate_events)
 
-    fp32 = CortexModel(CORTEX_S)
+    fp32 = CortexModel(state.get("config", CORTEX_S))  # architecture saved with the weights
     fp32.load_state_dict(state.get("model_state_dict", state), strict=True)
     fp32.eval()
 
