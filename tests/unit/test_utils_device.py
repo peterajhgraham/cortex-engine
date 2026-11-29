@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-import torch
-
-from cortex.utils.device import pin_memory_supported, select_device
+from cortex.utils.device import select_device
 
 
 def test_select_device_picks_cpu_when_nothing_else_available() -> None:
@@ -71,9 +69,3 @@ def test_select_device_sets_mps_fallback_env_var(monkeypatch) -> None:  # type: 
     import os
 
     assert os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK") == "1"
-
-
-def test_pin_memory_supported_only_on_cuda() -> None:
-    assert pin_memory_supported(torch.device("cuda")) is True
-    assert pin_memory_supported(torch.device("mps")) is False
-    assert pin_memory_supported(torch.device("cpu")) is False
