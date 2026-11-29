@@ -17,8 +17,9 @@
       "ref_ms": 2.015,
       "sdpa_ms": 0.0333,
       "triton_ms": 0.1073,
-      "speedup": 18.78,
-      "triton_bw_gbs": 14.7
+      "triton_bw_gbs": 14.7,
+      "speedup_vs_ref": 18.78,
+      "speedup_vs_sdpa": 0.31
     },
     {
       "B": 1,
@@ -32,8 +33,9 @@
       "ref_ms": 1.3019,
       "sdpa_ms": 0.0328,
       "triton_ms": 0.0979,
-      "speedup": 13.3,
-      "triton_bw_gbs": 10.7
+      "triton_bw_gbs": 10.7,
+      "speedup_vs_ref": 13.3,
+      "speedup_vs_sdpa": 0.34
     },
     {
       "B": 1,
@@ -47,8 +49,9 @@
       "ref_ms": 0.9522,
       "sdpa_ms": 0.0325,
       "triton_ms": 0.0958,
-      "speedup": 9.94,
-      "triton_bw_gbs": 8.2
+      "triton_bw_gbs": 8.2,
+      "speedup_vs_ref": 9.94,
+      "speedup_vs_sdpa": 0.34
     },
     {
       "B": 8,
@@ -62,8 +65,9 @@
       "ref_ms": 2.5279,
       "sdpa_ms": 0.0593,
       "triton_ms": 0.1684,
-      "speedup": 15.02,
-      "triton_bw_gbs": 74.7
+      "triton_bw_gbs": 74.7,
+      "speedup_vs_ref": 15.02,
+      "speedup_vs_sdpa": 0.35
     },
     {
       "B": 8,
@@ -77,8 +81,9 @@
       "ref_ms": 1.8245,
       "sdpa_ms": 0.0588,
       "triton_ms": 0.1305,
-      "speedup": 13.98,
-      "triton_bw_gbs": 64.3
+      "triton_bw_gbs": 64.3,
+      "speedup_vs_ref": 13.98,
+      "speedup_vs_sdpa": 0.45
     },
     {
       "B": 8,
@@ -92,8 +97,9 @@
       "ref_ms": 1.4757,
       "sdpa_ms": 0.0589,
       "triton_ms": 0.1105,
-      "speedup": 13.35,
-      "triton_bw_gbs": 56.9
+      "triton_bw_gbs": 56.9,
+      "speedup_vs_ref": 13.35,
+      "speedup_vs_sdpa": 0.53
     },
     {
       "B": 32,
@@ -107,8 +113,9 @@
       "ref_ms": 4.2753,
       "sdpa_ms": 0.1657,
       "triton_ms": 0.3496,
-      "speedup": 12.23,
-      "triton_bw_gbs": 144.0
+      "triton_bw_gbs": 144.0,
+      "speedup_vs_ref": 12.23,
+      "speedup_vs_sdpa": 0.47
     },
     {
       "B": 32,
@@ -122,8 +129,9 @@
       "ref_ms": 3.5881,
       "sdpa_ms": 0.1658,
       "triton_ms": 0.2289,
-      "speedup": 15.68,
-      "triton_bw_gbs": 146.6
+      "triton_bw_gbs": 146.6,
+      "speedup_vs_ref": 15.68,
+      "speedup_vs_sdpa": 0.72
     },
     {
       "B": 32,
@@ -137,8 +145,9 @@
       "ref_ms": 3.2364,
       "sdpa_ms": 0.1662,
       "triton_ms": 0.1842,
-      "speedup": 17.57,
-      "triton_bw_gbs": 136.6
+      "triton_bw_gbs": 136.6,
+      "speedup_vs_ref": 17.57,
+      "speedup_vs_sdpa": 0.9
     },
     {
       "B": 1,
@@ -152,8 +161,9 @@
       "ref_ms": 0.6353,
       "sdpa_ms": 0.0266,
       "triton_ms": 0.0954,
-      "speedup": 6.66,
-      "triton_bw_gbs": 2.1
+      "triton_bw_gbs": 2.1,
+      "speedup_vs_ref": 6.66,
+      "speedup_vs_sdpa": 0.28
     },
     {
       "B": 1,
@@ -167,8 +177,9 @@
       "ref_ms": 0.4647,
       "sdpa_ms": 0.0259,
       "triton_ms": 0.0947,
-      "speedup": 4.91,
-      "triton_bw_gbs": 1.4
+      "triton_bw_gbs": 1.4,
+      "speedup_vs_ref": 4.91,
+      "speedup_vs_sdpa": 0.27
     },
     {
       "B": 1,
@@ -182,8 +193,9 @@
       "ref_ms": 0.3694,
       "sdpa_ms": 0.026,
       "triton_ms": 0.0953,
-      "speedup": 3.87,
-      "triton_bw_gbs": 1.0
+      "triton_bw_gbs": 1.0,
+      "speedup_vs_ref": 3.87,
+      "speedup_vs_sdpa": 0.27
     },
     {
       "B": 32,
@@ -197,8 +209,9 @@
       "ref_ms": 16.7373,
       "sdpa_ms": 0.6688,
       "triton_ms": 1.3264,
-      "speedup": 12.62,
-      "triton_bw_gbs": 113.8
+      "triton_bw_gbs": 113.8,
+      "speedup_vs_ref": 12.62,
+      "speedup_vs_sdpa": 0.5
     },
     {
       "B": 32,
@@ -212,8 +225,9 @@
       "ref_ms": 13.9428,
       "sdpa_ms": 0.669,
       "triton_ms": 0.7468,
-      "speedup": 18.67,
-      "triton_bw_gbs": 112.3
+      "triton_bw_gbs": 112.3,
+      "speedup_vs_ref": 18.67,
+      "speedup_vs_sdpa": 0.9
     },
     {
       "B": 32,
@@ -227,8 +241,10 @@
       "ref_ms": 12.5388,
       "sdpa_ms": 0.7082,
       "triton_ms": 0.4509,
-      "speedup": 27.81,
-      "triton_bw_gbs": 111.6
+      "triton_bw_gbs": 111.6,
+      "speedup_vs_ref": 27.81,
+      "speedup_vs_sdpa": 1.57
     }
-  ]
+  ],
+  "note": "speedup_vs_sdpa was derived after the run from the recorded sdpa_ms/triton_ms; the original 'speedup' field (vs the eager reference) is now speedup_vs_ref. sdpa_masked_ms was not measured in this run."
 }

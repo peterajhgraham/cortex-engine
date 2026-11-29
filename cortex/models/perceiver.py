@@ -5,12 +5,14 @@ self-attention within the latent array. This is the architectural core of POYO
 and what makes the model scale gracefully across sessions with different
 neuron counts.
 
-Implementation notes for Claude Code:
-    - Use einops throughout (`einops.einsum`, `rearrange`).
-    - Use `torch.nn.functional.scaled_dot_product_attention` (SDPA) for the inner
+Implementation notes:
+    - einops throughout (`einops.einsum`, `rearrange`).
+    - `torch.nn.functional.scaled_dot_product_attention` (SDPA) for every
       attention; it dispatches to FlashAttention 2 when supported.
-    - In Phase 2, the cross-attention will be replaced with a custom Triton kernel
-      that exploits the temporal sparsity of spike events.
+    - The block-sparse Triton cross-attention kernel in cortex.kernels is NOT
+      used here: on an A10 it is slower than SDPA at every Cortex-S serving
+      shape (benchmarks/kernels/results.md).  Normalisation is LayerNorm, so
+      the fused RMSNorm+linear kernel does not apply either.
 
 Shapes:
     spike_tokens: (B, E, D)  variable E per batch element, padded with mask
