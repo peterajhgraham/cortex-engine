@@ -1,83 +1,56 @@
-"""Top-level Cortex model: tokenizer + Perceiver encoder + decoder heads."""
+"""Cortex: spike tokenizer -> Perceiver encoder -> decoder heads."""
 
 from __future__ import annotations
 
-from typing import cast
-
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from cortex.models.config import CortexConfig
-from cortex.models.perceiver import PerceiverEncoder
+from cortex.models.perceiver import PerceiverEncoder, attend
 from cortex.models.tokenizer import SpikeTokenizer
 
 
 class BehaviorDecoder(nn.Module):
-    """Decode behavioral output (e.g., hand velocity) from latent array."""
+    """One learned query per behavioral dimension attends to the latents and
+    is projected to a scalar."""
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
-        # Query token learned per behavioral dimension
-        self.query = nn.Parameter(torch.randn(config.behavior_dim, config.latent_dim) * 0.02)
-        self.q_proj = nn.Linear(config.latent_dim, config.latent_dim, bias=False)
-        self.kv_proj = nn.Linear(config.latent_dim, 2 * config.latent_dim, bias=False)
-        self.out_proj = nn.Linear(config.latent_dim, 1, bias=False)
-        self.norm = nn.LayerNorm(config.latent_dim)
-        self.num_heads = config.num_heads
-        self.head_dim = config.head_dim
+        d = config.latent_dim
+        self.heads = config.num_heads
+        self.query = nn.Parameter(torch.randn(config.behavior_dim, d) * 0.02)
+        self.norm = nn.LayerNorm(d)
+        self.q_proj = nn.Linear(d, d, bias=False)
+        self.kv_proj = nn.Linear(d, 2 * d, bias=False)
+        self.out_proj = nn.Linear(d, 1, bias=False)
 
-    def forward(self, latents: torch.Tensor) -> torch.Tensor:
-        """Args:
-            latents: (B, L, D)
-        Returns:
-            behavior: (B, behavior_dim)
-        """
-        from einops import rearrange
-
-        latents = self.norm(latents)
-        batch_size = latents.shape[0]
-        query = self.query.unsqueeze(0).expand(batch_size, -1, -1)
-
-        q = self.q_proj(query)
-        kv = self.kv_proj(latents)
-        k, v = kv.chunk(2, dim=-1)
-
-        q = rearrange(q, "b l (h d) -> b h l d", h=self.num_heads)
-        k = rearrange(k, "b l (h d) -> b h l d", h=self.num_heads)
-        v = rearrange(v, "b l (h d) -> b h l d", h=self.num_heads)
-
-        attn = torch.nn.functional.scaled_dot_product_attention(q, k, v)
-        attn = rearrange(attn, "b h l d -> b l (h d)")
-
-        # Project each behavioral query to a scalar output
-        return cast(torch.Tensor, self.out_proj(attn).squeeze(-1))
+    def forward(self, latents: Tensor) -> Tensor:
+        """(B, L, D) -> (B, behavior_dim)"""
+        k, v = self.kv_proj(self.norm(latents)).chunk(2, dim=-1)
+        q = self.q_proj(self.query).expand(latents.shape[0], -1, -1)
+        out: Tensor = self.out_proj(attend(q, k, v, self.heads)).squeeze(-1)
+        return out
 
 
 class MaskedSpikeHead(nn.Module):
-    """Self-supervised head: predict masked spike values from latent array.
+    """Placeholder self-supervised head: mean-pooled latents -> spike-value logits.
 
-    Used during pretraining alongside the supervised behavior loss.
+    Not yet a real masked-spike objective (see ROADMAP.md): no data path
+    produces `masked_spike_targets`, so its loss never runs in training.
     """
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
         self.proj = nn.Linear(config.latent_dim, config.spike_value_buckets)
 
-    def forward(self, latents: torch.Tensor) -> torch.Tensor:
-        # Pool over latents and predict spike-value distribution
-        # In a fuller impl this would be query-conditioned; this is a simple stub
-        return cast(torch.Tensor, self.proj(latents.mean(dim=1)))
+    def forward(self, latents: Tensor) -> Tensor:
+        """(B, L, D) -> (B, spike_value_buckets)"""
+        out: Tensor = self.proj(latents.mean(dim=1))
+        return out
 
 
 class CortexModel(nn.Module):
-    """Cortex: a Perceiver-style neural decoder.
-
-    Forward pass:
-        spike events -> tokenizer -> tokens
-        tokens -> Perceiver encoder (cross-attn -> N self-attn) -> latents
-        latents -> behavior head (always)
-                -> masked spike head (during training only, optional)
-    """
+    """Perceiver-style neural decoder over variable-length spike events."""
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
@@ -89,77 +62,53 @@ class CortexModel(nn.Module):
 
     def forward(
         self,
-        neuron_ids: torch.Tensor,
-        time_bins: torch.Tensor,
-        values: torch.Tensor,
-        batch_indices: torch.Tensor,
+        neuron_ids: Tensor,
+        time_bins: Tensor,
+        values: Tensor,
+        batch_indices: Tensor,
         return_aux: bool = False,
-    ) -> dict[str, torch.Tensor]:
-        """Args:
-            neuron_ids:    (E,) int64
-            time_bins:     (E,) int64
-            values:        (E,) int64
-            batch_indices: (E,) int64 mapping each event to its batch element
-            return_aux:    if True, include masked spike head output
+    ) -> dict[str, Tensor]:
+        """Decode a flat batch of spike events.
 
+        Args:
+            neuron_ids, time_bins, values: (E,) int64 event fields
+            batch_indices: (E,) int64, which batch element each event belongs to
+            return_aux: also return masked-spike logits (if the head exists)
         Returns:
-            dict with:
-                behavior: (B, behavior_dim)
-                masked_spike_logits: (B, spike_value_buckets)  if return_aux and head exists
+            {"behavior": (B, behavior_dim)} plus "masked_spike_logits":
+            (B, spike_value_buckets) when return_aux
         """
-        # Tokenize all events
-        flat_tokens = self.tokenizer(neuron_ids, time_bins, values)  # (E, D_hid)
-
-        # Pack into batched form (B, E_max, D_hid) with padding mask
-        tokens, mask = _pack_events(flat_tokens, batch_indices)
-
+        tokens, mask = pack_events(self.tokenizer(neuron_ids, time_bins, values), batch_indices)
         latents = self.encoder(tokens, mask)
-        out: dict[str, torch.Tensor] = {"behavior": self.behavior_head(latents)}
-
+        out = {"behavior": self.behavior_head(latents)}
         if return_aux and self.masked_spike_head is not None:
             out["masked_spike_logits"] = self.masked_spike_head(latents)
-
         return out
 
 
-def _pack_events(
-    flat_tokens: torch.Tensor,
-    batch_indices: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pack flat (E, D) tokens into (B, E_max, D) with a (B, E_max) bool mask.
+def pack_events(flat: Tensor, batch_indices: Tensor) -> tuple[Tensor, Tensor]:
+    """Scatter flat (E, D) tokens into a padded (B, E_max, D) batch.
 
-    Used so the encoder sees a regular batched tensor while the input remains
-    variable-length per batch element. In Phase 2 this is replaced with a
-    fused Triton kernel.
+    Vectorised: each event's slot is its rank within its batch element,
+    computed with a stable sort and a cumulative count, so there is no Python
+    loop and only the two .item() syncs needed to size the output.
 
-    Profiling note (2026-04-30): the original implementation had a Python loop
-    calling counts[b].item() once per batch element, producing batch_size
-    CPU↔GPU synchronization stalls. Replaced with cumsum — zero .item() calls,
-    ~10x faster on MPS at batch=32, scales correctly for continuous batching.
+    Returns:
+        tokens (B, E_max, D) and mask (B, E_max), True at real events
     """
-    batch_size = int(batch_indices.max().item()) + 1 if batch_indices.numel() > 0 else 1
-    counts = torch.bincount(batch_indices, minlength=batch_size)
-    max_events = int(counts.max().item()) if counts.numel() > 0 else 0
-    hidden = flat_tokens.shape[-1]
-    device = flat_tokens.device
+    if batch_indices.numel() == 0:
+        return flat.new_zeros(1, 0, flat.shape[-1]), flat.new_zeros(1, 0, dtype=torch.bool)
 
-    out = torch.zeros(batch_size, max_events, hidden, dtype=flat_tokens.dtype, device=device)
-    mask = torch.zeros(batch_size, max_events, dtype=torch.bool, device=device)
+    counts = torch.bincount(batch_indices)
+    batch_size, max_events = counts.numel(), int(counts.max().item())
 
-    sort_idx = torch.argsort(batch_indices, stable=True)
-    sorted_batch = batch_indices[sort_idx]
-    sorted_tokens = flat_tokens[sort_idx]
+    order = torch.argsort(batch_indices, stable=True)
+    rows = batch_indices[order]
+    starts = torch.cumsum(counts, 0) - counts
+    cols = torch.arange(rows.numel(), device=flat.device) - starts[rows]
 
-    # Vectorized: cumsum replaces the former Python loop (which called .item() per
-    # batch element, stalling the MPS/CUDA queue batch_size times per forward pass).
-    cum = torch.cat(
-        [
-            torch.zeros(1, dtype=torch.long, device=device),
-            counts[:-1].cumsum(0),
-        ]
-    )
-    pos_within = torch.arange(sorted_batch.numel(), device=device) - cum[sorted_batch]
-
-    out[sorted_batch, pos_within] = sorted_tokens
-    mask[sorted_batch, pos_within] = True
-    return out, mask
+    tokens = flat.new_zeros(batch_size, max_events, flat.shape[-1])
+    mask = torch.zeros(batch_size, max_events, dtype=torch.bool, device=flat.device)
+    tokens[rows, cols] = flat[order]
+    mask[rows, cols] = True
+    return tokens, mask
