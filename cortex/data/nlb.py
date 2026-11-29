@@ -13,13 +13,22 @@ Data flow:
 
 Two evaluation modes
 --------------------
-- Sliding window (NLBDataset): samples uniformly from the full continuous
-  recording. ~85% of windows are rest periods where velocity ≈ 0. Produces
-  R² ≈ 0 because the dominant class is "no movement".
-- Trial-aligned (TrialAlignedDataset): extracts a fixed window around each
-  trial's move_onset_time using the NWB trials table. Every sample contains
-  actual movement. This reproduces the published NLB evaluation protocol and
-  yields R² in the 0.3-0.6 range for the Wiener filter baseline.
+- Sliding window (NLBDataset): windows over the continuous recording; target
+  is velocity in the last bin of the window (causal).  Windows whose target
+  falls in an inter-trial gap (no velocity recorded) are dropped.
+- Trial-aligned (TrialAlignedDataset): one window per reach trial, aligned to
+  move_onset_time via the NWB trials table and split by its `split` column.
+  Causal by default: the window ends at the target time.
+
+Alignment note
+--------------
+MC_Maze hand velocity is recorded only during trials.  Earlier versions of
+this loader binned velocity by array position rather than timestamp, which
+shifted the velocity trace relative to the spikes after every inter-trial gap.
+That is the most likely reason every sliding-window model (including a lagged
+Wiener filter) scored R² ≈ 0; the "85% rest periods" explanation does not
+hold, because R² is normalised by target variance.  velocity_on_bin_grid now
+bins by timestamp.
 
 References:
     Pei et al. 2021, "Neural Latents Benchmark '21"
@@ -131,6 +140,55 @@ def build_window_index(
     return [(s, s + window_bins) for s in starts]
 
 
+def velocity_on_bin_grid(
+    values: np.ndarray,
+    timestamps_s: np.ndarray,
+    t0_s: float,
+    n_bins: int,
+    bin_size_s: float,
+) -> np.ndarray:
+    """Average a timestamped signal into the same absolute time bins as the spikes.
+
+    Each sample is assigned to bin floor((t - t0) / bin_size) by its *timestamp*,
+    not by its position in the array.  This matters for MC_Maze: hand velocity
+    is only recorded during trials, so the series has gaps between trials.
+    Reshaping samples sequentially into bins (the previous approach) silently
+    shifts every bin after the first gap, by an amount that accumulates over the
+    recording, so spikes and velocity drift out of register.
+
+    Args:
+        values:       (M, D) samples.
+        timestamps_s: (M,) sample times in seconds, monotonically increasing.
+        t0_s:         Left edge of bin 0 (same clock as the spike times).
+        n_bins:       Number of output bins.
+        bin_size_s:   Bin width in seconds.
+
+    Returns:
+        (n_bins, D) float32.  Bins that contain no samples (e.g. inter-trial
+        gaps) are NaN, so callers can exclude them rather than train on
+        fabricated zeros.
+    """
+    if values.ndim != 2 or values.shape[0] != timestamps_s.shape[0]:
+        raise ValueError(
+            f"values {values.shape} and timestamps {timestamps_s.shape} must be (M, D) and (M,)"
+        )
+    if bin_size_s <= 0 or n_bins <= 0:
+        raise ValueError("bin_size_s and n_bins must be positive")
+
+    idx = np.floor((timestamps_s - t0_s) / bin_size_s).astype(np.int64)
+    keep = (idx >= 0) & (idx < n_bins) & np.all(np.isfinite(values), axis=1)
+    idx, vals = idx[keep], values[keep].astype(np.float64)
+
+    sums = np.zeros((n_bins, values.shape[1]), dtype=np.float64)
+    np.add.at(sums, idx, vals)
+    counts = np.bincount(idx, minlength=n_bins).astype(np.float64)
+
+    out = np.full((n_bins, values.shape[1]), np.nan, dtype=np.float32)
+    has = counts > 0
+    out[has] = (sums[has] / counts[has, None]).astype(np.float32)
+    return out
+
+
 # ── Per-session record ─────────────────────────────────────────────────────────
 
 
@@ -212,20 +270,30 @@ class NLBDataset(Dataset[dict[str, torch.Tensor]]):
         self.sessions = sessions
 
         all_windows: list[tuple[int, int, int]] = []
+        n_dropped = 0
         for session_idx, session in enumerate(sessions):
             n_bins = session.bin_counts.shape[0]
+            target_ok = np.all(np.isfinite(session.behavior), axis=1)
             for start, end in build_window_index(n_bins, self.window_bins, self.stride_bins):
-                all_windows.append((session_idx, start, end))
+                # Skip windows whose target bin has no recorded behavior (gaps).
+                if target_ok[end - 1]:
+                    all_windows.append((session_idx, start, end))
+                else:
+                    n_dropped += 1
 
         self._windows = _split_windows(all_windows, split, split_seed, split_fractions)
 
-        # Compute z-score normalization from sessions that have real behavior.
-        # Test-only NWB files have all-zero velocity; exclude them so they don't
-        # bias the statistics. Fall back to identity (mean=0, std=1) when no
-        # session has real behavior (e.g. synthetic unit tests).
-        heldin_behavior = [s.behavior for s in sessions if s.behavior.any()]
-        if heldin_behavior:
-            all_behavior = np.concatenate(heldin_behavior, axis=0)
+        # z-score statistics over bins that actually have behavior.  Gap bins are
+        # NaN (see velocity_on_bin_grid) and all-zero sessions carry no labels;
+        # both are excluded.  Falls back to identity when nothing is labelled
+        # (e.g. synthetic unit tests).
+        labelled = [
+            b[np.all(np.isfinite(b), axis=1)]
+            for b in (s.behavior for s in sessions)
+            if np.nan_to_num(b).any()
+        ]
+        if labelled:
+            all_behavior = np.concatenate(labelled, axis=0)
             self._behavior_mean = all_behavior.mean(axis=0).astype(np.float32)
             self._behavior_std = all_behavior.std(axis=0).clip(min=1e-6).astype(np.float32)
         else:
@@ -238,6 +306,7 @@ class NLBDataset(Dataset[dict[str, torch.Tensor]]):
             split=split,
             n_sessions=len(sessions),
             n_windows=len(self._windows),
+            n_dropped_unlabelled=n_dropped,
             window_bins=self.window_bins,
             stride_bins=self.stride_bins,
             behavior_std=self._behavior_std.tolist(),
@@ -279,132 +348,146 @@ class NLBDataset(Dataset[dict[str, torch.Tensor]]):
 # ── Trial-aligned dataset ─────────────────────────────────────────────────────
 
 
+@dataclass
+class TrialAlignedSource:
+    """Arrays needed to build trial-aligned samples; produced by load_trial_aligned_source."""
+
+    bin_counts: np.ndarray  # (T, N) int32 spike counts on an absolute grid
+    t0_s: float  # left edge of bin 0
+    vel_data: np.ndarray  # (M, 2) raw hand velocity samples
+    vel_timestamps: np.ndarray  # (M,) their timestamps
+    trial_onsets_s: np.ndarray  # (K,) move_onset_time per trial
+    trial_splits: np.ndarray  # (K,) "train" | "val" | "test" per trial
+
+
+def load_trial_aligned_source(nwb_path: Path, bin_size_ms: int) -> TrialAlignedSource:
+    """Read one MC_Maze NWB file once (heldin units, velocity, trials table)."""
+    try:
+        from pynwb import NWBHDF5IO
+    except ImportError as e:
+        raise ImportError("pynwb is required. Install with `pip install pynwb`.") from e
+
+    with NWBHDF5IO(str(nwb_path), mode="r", load_namespaces=True) as io:
+        nwb = io.read()
+        if nwb.trials is None:
+            raise ValueError(f"NWB file {nwb_path} has no trials table")
+        trials_df = nwb.trials.to_dataframe()
+        bin_counts, _vel_binned, t0_s, vel_timestamps = _extract_session_arrays_with_t0(
+            nwb, bin_size_ms
+        )
+        if len(vel_timestamps) > 0:
+            vel_data = np.asarray(nwb.processing["behavior"]["hand_vel"].data, dtype=np.float32)
+        else:
+            vel_data = np.zeros((0, 2), dtype=np.float32)
+
+    return TrialAlignedSource(
+        bin_counts=bin_counts,
+        t0_s=t0_s,
+        vel_data=vel_data,
+        vel_timestamps=vel_timestamps,
+        trial_onsets_s=trials_df["move_onset_time"].to_numpy(dtype=np.float64),
+        trial_splits=trials_df["split"].to_numpy(dtype=str),
+    )
+
+
 class TrialAlignedDataset(Dataset[dict[str, torch.Tensor]]):
-    """Trial-aligned dataset: one sample per NLB trial around move_onset_time.
+    """One sample per NLB reach trial, aligned to move_onset_time.
 
-    Extracts a fixed window [-pre_onset_ms, +post_onset_ms] relative to each
-    trial's move_onset_time. Uses the NWB trials table `split` column for
-    train/val partitioning, matching the published NLB evaluation protocol.
+    Target: hand velocity at ``t_target = move_onset_time + target_offset_ms``.
 
-    Behavior target: hand velocity AT move_onset_time (+0 ms relative to
-    onset). This is the velocity the monkey achieves at the instant movement
-    begins, which encodes both reach direction and initial speed. Predicting
-    it requires the model to decode motor intent from peri-onset neural
-    activity. Z-scored using statistics computed from the training split.
+    Input window (causal by default):
+        [t_target - (window_ms - post_target_ms),  t_target + post_target_ms)
 
-    Wiener filter R² on this target: ~0.49 (see benchmarks/training/).
-    Published NLB Wiener R² (~0.33) uses time-lag features and per-bin
-    prediction averaged across the full trial; our per-trial single-point
-    evaluation is slightly easier, hence the higher number.
+    With the default ``post_target_ms=0`` the window ends exactly at the target
+    time and only contains bins that finish at or before it, i.e. the decoder
+    uses only past neural activity, as a closed-loop BCI must.
+
+    The original protocol in this repo used a window of -100..+500 ms around
+    onset with the target AT onset, so 500 ms of post-target activity was
+    visible to the model.  That is reproducible with ``window_ms=600,
+    post_target_ms=500`` but it is not a valid real-time decoding setup and
+    its numbers should not be compared with causal decoders.
+
+    Z-scoring uses statistics from the train split (pass them to the val split).
 
     Args:
-        nwb_path:        Path to the NWB file (train+behavior variant).
-        split:           "train" or "val" (from trials table `split` column).
-        bin_size_ms:     Bin width in milliseconds.
-        pre_onset_ms:    Window extent before move_onset (default 100 ms).
-        post_onset_ms:   Window extent after move_onset (default 500 ms).
-        max_neurons:     Max neuron index for embedding table bounds check.
-        spike_value_buckets: Quantization levels for spike counts.
-        behavior_mean:   Pre-computed mean for z-scoring (shape (2,)). When
-                         None the mean is estimated from this split.
-        behavior_std:    Pre-computed std for z-scoring (shape (2,)). When
-                         None the std is estimated from this split.
+        source:          Arrays from load_trial_aligned_source.
+        split:           "train" or "val" (NWB trials table `split` column).
+        bin_size_ms:     Bin width.
+        window_ms:       Total input window length.
+        target_offset_ms: Target time relative to move onset.
+        post_target_ms:  How much of the window lies after the target (0 = causal).
+        max_neurons, spike_value_buckets: tokenizer bounds.
+        behavior_mean, behavior_std: precomputed z-score stats; estimated when None.
+        max_target_gap_ms: skip a trial if the nearest velocity sample is further
+                         than this from t_target (velocity is not recorded in gaps).
     """
 
     def __init__(
         self,
-        nwb_path: Path,
+        source: TrialAlignedSource,
         split: str,
         bin_size_ms: int = 5,
-        pre_onset_ms: int = 100,
-        post_onset_ms: int = 500,
+        window_ms: int = 600,
+        target_offset_ms: int = 0,
+        post_target_ms: int = 0,
         max_neurons: int = 512,
         spike_value_buckets: int = 8,
         behavior_mean: np.ndarray | None = None,
         behavior_std: np.ndarray | None = None,
+        max_target_gap_ms: float = 10.0,
     ) -> None:
         if split not in ("train", "val"):
             raise ValueError(f"split must be 'train' or 'val', got {split!r}")
-        if (pre_onset_ms + post_onset_ms) % bin_size_ms != 0:
-            raise ValueError(
-                f"(pre_onset_ms + post_onset_ms) must be a multiple of bin_size_ms, "
-                f"got {pre_onset_ms + post_onset_ms} % {bin_size_ms} != 0"
-            )
+        for name, v in (("window_ms", window_ms), ("post_target_ms", post_target_ms)):
+            if v % bin_size_ms != 0:
+                raise ValueError(f"{name} ({v}) must be a multiple of bin_size_ms ({bin_size_ms})")
+        if not 0 <= post_target_ms < window_ms:
+            raise ValueError(f"post_target_ms must be in [0, window_ms), got {post_target_ms}")
 
         self.split = split
         self.bin_size_ms = bin_size_ms
-        self.pre_onset_bins = pre_onset_ms // bin_size_ms
-        self.post_onset_bins = post_onset_ms // bin_size_ms
-        self.window_bins = self.pre_onset_bins + self.post_onset_bins
+        self.window_bins = window_ms // bin_size_ms
+        self.post_target_bins = post_target_ms // bin_size_ms
+        self.causal = post_target_ms == 0
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
-
-        try:
-            from pynwb import NWBHDF5IO
-        except ImportError as e:
-            raise ImportError("pynwb is required. Install with `pip install pynwb`.") from e
-
-        with NWBHDF5IO(str(nwb_path), mode="r", load_namespaces=True) as io:
-            nwb = io.read()
-            if nwb.trials is None:
-                raise ValueError(f"NWB file {nwb_path} has no trials table")
-            trials_df = nwb.trials.to_dataframe()
-            bin_counts, _behavior_binned, t0_s, vel_timestamps = _extract_session_arrays_with_t0(
-                nwb, bin_size_ms
-            )
-            if len(vel_timestamps) > 0:
-                vel_data = np.asarray(nwb.processing["behavior"]["hand_vel"].data, dtype=np.float32)
-            else:
-                vel_data = np.zeros((0, 2), dtype=np.float32)
-            units_df = nwb.units.to_dataframe()
-
-        heldin_mask = ~units_df["heldout"].values
-        n_units = int(heldin_mask.sum())
-        self._neuron_id_offset = 0  # single-session: global == local
+        self._neuron_id_offset = 0  # single session: global == local
 
         bin_size_s = bin_size_ms / 1000.0
-        split_trials = trials_df[trials_df["split"] == split]
-
+        bin_counts = source.bin_counts
         windows: list[tuple[int, int]] = []
-        behavior_targets: list[np.ndarray] = []
+        targets: list[np.ndarray] = []
+        n_skipped = 0
 
-        for _, row in split_trials.iterrows():
-            onset_s = float(row["move_onset_time"])
-            onset_bin = int((onset_s - t0_s) / bin_size_s)
-            start_bin = onset_bin - self.pre_onset_bins
-            end_bin = onset_bin + self.post_onset_bins
-
+        for onset_s, trial_split in zip(source.trial_onsets_s, source.trial_splits, strict=True):
+            if trial_split != split or not np.isfinite(onset_s):
+                continue
+            t_target = float(onset_s) + target_offset_ms / 1000.0
+            # Bins strictly before the one containing t_target end at or before it.
+            target_edge = int(np.floor((t_target - source.t0_s) / bin_size_s))
+            end_bin = target_edge + self.post_target_bins
+            start_bin = end_bin - self.window_bins
             if start_bin < 0 or end_bin > bin_counts.shape[0]:
-                log.debug(
-                    "trial_window_out_of_bounds",
-                    onset_s=onset_s,
-                    start_bin=start_bin,
-                    end_bin=end_bin,
-                    total_bins=bin_counts.shape[0],
-                )
+                n_skipped += 1
                 continue
 
-            # Behavior target: velocity AT move_onset_time.
-            # Use raw timestamps (searchsorted) rather than bin indices because
-            # the velocity timeseries has inter-trial gaps that cause bin-index
-            # drift across the ~115-minute recording.
-            if len(vel_timestamps) > 0:
-                i_onset = int(np.searchsorted(vel_timestamps, onset_s))
-                i_onset = min(i_onset, len(vel_data) - 1)
-                target = vel_data[i_onset].astype(np.float32)
-            else:
-                target = np.zeros(2, dtype=np.float32)
-
+            target = _nearest_sample(
+                source.vel_data, source.vel_timestamps, t_target, max_target_gap_ms / 1000.0
+            )
+            if target is None:
+                n_skipped += 1
+                continue
             windows.append((start_bin, end_bin))
-            behavior_targets.append(target)
+            targets.append(target)
 
         if not windows:
             raise ValueError(f"No valid trial windows found for split={split!r}")
 
         self._windows = windows
         self._bin_counts = bin_counts
-        self._n_units = n_units
-        raw_targets = np.stack(behavior_targets)
+        self._n_units = int(bin_counts.shape[1])
+        raw_targets = np.stack(targets)
 
         if behavior_mean is not None and behavior_std is not None:
             self._behavior_mean = behavior_mean.astype(np.float32)
@@ -421,67 +504,80 @@ class TrialAlignedDataset(Dataset[dict[str, torch.Tensor]]):
             "trial_aligned_dataset_built",
             split=split,
             n_trials=len(windows),
+            n_skipped=n_skipped,
             window_bins=self.window_bins,
-            behavior_mean=self._behavior_mean.tolist(),
-            behavior_std=self._behavior_std.tolist(),
+            post_target_bins=self.post_target_bins,
+            causal=self.causal,
         )
 
     def __len__(self) -> int:
         return len(self._windows)
 
-    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+    def window_counts(self, idx: int) -> np.ndarray:
+        """(window_bins, N) spike counts for trial idx (used by dense baselines)."""
         start_bin, end_bin = self._windows[idx]
-        window_counts = self._bin_counts[start_bin:end_bin]
+        return self._bin_counts[start_bin:end_bin]
 
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
         neuron_ids, time_bins, values = events_from_bin_matrix(
-            window_counts, self.spike_value_buckets
+            self.window_counts(idx), self.spike_value_buckets
         )
         if neuron_ids.size > 0 and int(neuron_ids.max()) >= self.max_neurons:
             raise ValueError(
                 f"neuron_id {int(neuron_ids.max())} exceeds max_neurons={self.max_neurons}"
             )
-
-        behavior = self._targets_normalized[idx]
         return {
             "neuron_ids": torch.from_numpy(neuron_ids),
             "time_bins": torch.from_numpy(time_bins),
             "values": torch.from_numpy(values),
-            "behavior": torch.from_numpy(behavior),
+            "behavior": torch.from_numpy(self._targets_normalized[idx]),
         }
+
+
+def _nearest_sample(
+    values: np.ndarray, timestamps_s: np.ndarray, t_s: float, max_gap_s: float
+) -> np.ndarray | None:
+    """Value of the sample nearest t_s, or None if none lies within max_gap_s."""
+    if len(timestamps_s) == 0:
+        return None
+    i = int(np.searchsorted(timestamps_s, t_s))
+    candidates = [j for j in (i - 1, i) if 0 <= j < len(timestamps_s)]
+    j = min(candidates, key=lambda c: abs(timestamps_s[c] - t_s))
+    if abs(timestamps_s[j] - t_s) > max_gap_s or not np.all(np.isfinite(values[j])):
+        return None
+    return cast(np.ndarray, values[j].astype(np.float32))
 
 
 def build_trial_aligned_datasets(
     nwb_path: Path,
     bin_size_ms: int = 5,
-    pre_onset_ms: int = 100,
-    post_onset_ms: int = 500,
+    window_ms: int = 600,
+    target_offset_ms: int = 0,
+    post_target_ms: int = 0,
     max_neurons: int = 512,
     spike_value_buckets: int = 8,
 ) -> tuple[TrialAlignedDataset, TrialAlignedDataset]:
-    """Build train and val TrialAlignedDatasets from one NWB file.
+    """Build train and val TrialAlignedDatasets from one NWB file (read once).
 
-    Computes z-score statistics from the train split and applies them to both
-    splits so val targets live in the same normalized space.
+    z-score statistics come from the train split and are applied to both.
+    Defaults are causal (post_target_ms=0); see TrialAlignedDataset.
     """
-    train_ds = TrialAlignedDataset(
-        nwb_path=nwb_path,
-        split="train",
-        bin_size_ms=bin_size_ms,
-        pre_onset_ms=pre_onset_ms,
-        post_onset_ms=post_onset_ms,
-        max_neurons=max_neurons,
-        spike_value_buckets=spike_value_buckets,
-    )
+    source = load_trial_aligned_source(nwb_path, bin_size_ms)
+    kw: dict[str, Any] = {
+        "bin_size_ms": bin_size_ms,
+        "window_ms": window_ms,
+        "target_offset_ms": target_offset_ms,
+        "post_target_ms": post_target_ms,
+        "max_neurons": max_neurons,
+        "spike_value_buckets": spike_value_buckets,
+    }
+    train_ds = TrialAlignedDataset(source, "train", **kw)
     val_ds = TrialAlignedDataset(
-        nwb_path=nwb_path,
-        split="val",
-        bin_size_ms=bin_size_ms,
-        pre_onset_ms=pre_onset_ms,
-        post_onset_ms=post_onset_ms,
-        max_neurons=max_neurons,
-        spike_value_buckets=spike_value_buckets,
+        source,
+        "val",
         behavior_mean=train_ds._behavior_mean,
         behavior_std=train_ds._behavior_std,
+        **kw,
     )
     return train_ds, val_ds
 
@@ -572,6 +668,16 @@ def build_dataloaders(
 # ── DANDI download + NWB loading (I/O, hard to unit-test) ──────────────────────
 
 
+def download_mc_maze(data_root: str | Path = "./data") -> Path:
+    """Download MC_Maze (DANDI 000128) into data_root if not already present.
+
+    Returns the dandiset directory, e.g. ./data/000128.
+    """
+    root = Path(data_root)
+    _ensure_dandiset(root, "000128")
+    return root / "000128"
+
+
 def _ensure_dandiset(data_root: Path, dandiset_id: str) -> None:
     """Download a dandiset if its directory is missing or empty.
 
@@ -660,57 +766,16 @@ def _load_sessions_from_directory(
 
 
 def _extract_session_arrays(nwb: Any, bin_size_ms: int) -> tuple[np.ndarray, np.ndarray]:
-    """Extract (binned_spikes, hand_velocity) from an NLB MC_Maze NWB file.
+    """(binned_spikes, hand_velocity) on a common absolute time grid.
 
     MC_Maze NWB convention:
-        - Spikes are in nwb.units (DynamicTable, 'spike_times' column). We use
-          only heldin units (heldout==False) so the model sees the same feature
-          space for train and test splits.
-        - Hand velocity is pre-computed in nwb.processing['behavior']['hand_vel']
-          as a 1 kHz TimeSeries; we resample to bin_size_ms bins.
+        - Spikes are in nwb.units ('spike_times'); only heldin units
+          (heldout==False) are used so train and test share a feature space.
+        - Hand velocity is nwb.processing['behavior']['hand_vel'], a 1 kHz
+          TimeSeries recorded during trials only (gaps between trials).
+          It is binned by timestamp; gap bins are NaN.
     """
-    units = nwb.units
-    units_df = units.to_dataframe()
-    # Use heldin units only (consistent across train/test splits)
-    heldin_mask = ~units_df["heldout"].values
-    heldin_indices = np.where(heldin_mask)[0]
-
-    spike_times_per_unit: list[np.ndarray] = [
-        np.asarray(units["spike_times"][int(i)], dtype=np.float64) for i in heldin_indices
-    ]
-    n_units = len(spike_times_per_unit)
-
-    behavior_proc = nwb.processing.get("behavior", None)
-    if behavior_proc is not None and "hand_vel" in behavior_proc.data_interfaces:
-        vel_ts = behavior_proc["hand_vel"]
-        raw_vel = np.asarray(vel_ts.data, dtype=np.float32)
-        timestamps = np.asarray(vel_ts.timestamps, dtype=np.float64)
-        raw_rate_hz = 1.0 / float(np.median(np.diff(timestamps[:1000])))
-        t0_s = float(timestamps[0])
-        t_end = float(timestamps[-1])
-    else:
-        # Test split: no behavior. Synthesize zeros so the dataset can be
-        # built; behavior targets from the test split are never used.
-        raw_vel = None
-        t0_s = 0.0
-        t_end = 0.0
-        raw_rate_hz = 1000.0
-        for spikes in spike_times_per_unit:
-            if len(spikes):
-                t0_s = min(t0_s, float(spikes.min()))
-                t_end = max(t_end, float(spikes.max()))
-
-    bin_size_s = bin_size_ms / 1000.0
-    n_bins = max(int((t_end - t0_s) / bin_size_s), 1)
-
-    bin_counts = np.zeros((n_bins, n_units), dtype=np.int32)
-    for unit_idx, spikes in enumerate(spike_times_per_unit):
-        bin_counts[:, unit_idx] = bin_spikes(spikes, n_bins, bin_size_s, t0_s=t0_s)
-
-    if raw_vel is not None:
-        velocity = _resample_to_bins(raw_vel, raw_rate_hz, n_bins, bin_size_s)
-    else:
-        velocity = np.zeros((n_bins, 2), dtype=np.float32)
+    bin_counts, velocity, _t0, _ts = _extract_session_arrays_with_t0(nwb, bin_size_ms)
     return bin_counts, velocity
 
 
@@ -726,10 +791,12 @@ def _extract_session_arrays_with_t0(
 
     Returns:
         bin_counts:          (T, N) int32 — spikes on an absolute time grid
-        velocity:            (T, 2) float32 — velocity on an absolute time grid
+        velocity:            (T, 2) float32 — velocity binned by timestamp
         t0_s:                float — time of bin 0 left edge, in seconds
         vel_timestamps:      (M,) float64 — raw velocity sample timestamps;
                              empty array when no behavior is available
+
+    Velocity bins without samples (inter-trial gaps) are NaN.
     """
     units = nwb.units
     units_df = units.to_dataframe()
@@ -746,7 +813,6 @@ def _extract_session_arrays_with_t0(
         vel_ts = behavior_proc["hand_vel"]
         raw_vel = np.asarray(vel_ts.data, dtype=np.float32)
         vel_timestamps = np.asarray(vel_ts.timestamps, dtype=np.float64)
-        raw_rate_hz = 1.0 / float(np.median(np.diff(vel_timestamps[:1000])))
         t0_s = float(vel_timestamps[0])
         t_end = float(vel_timestamps[-1])
     else:
@@ -754,7 +820,6 @@ def _extract_session_arrays_with_t0(
         vel_timestamps = np.empty(0, dtype=np.float64)
         t0_s = 0.0
         t_end = 0.0
-        raw_rate_hz = 1000.0
         for spikes in spike_times_per_unit:
             if len(spikes):
                 t0_s = min(t0_s, float(spikes.min()))
@@ -768,31 +833,12 @@ def _extract_session_arrays_with_t0(
         bin_counts[:, unit_idx] = bin_spikes(spikes, n_bins, bin_size_s, t0_s=t0_s)
 
     if raw_vel is not None:
-        velocity = _resample_to_bins(raw_vel, raw_rate_hz, n_bins, bin_size_s)
+        velocity = velocity_on_bin_grid(raw_vel, vel_timestamps, t0_s, n_bins, bin_size_s)
     else:
-        velocity = np.zeros((n_bins, 2), dtype=np.float32)
+        # No behavior (test split): NaN marks every bin as unlabelled.
+        velocity = np.full((n_bins, 2), np.nan, dtype=np.float32)
 
     return bin_counts, velocity, t0_s, vel_timestamps
-
-
-def _resample_to_bins(
-    signal: np.ndarray,
-    src_rate_hz: float,
-    n_bins: int,
-    bin_size_s: float,
-) -> np.ndarray:
-    """Downsample a high-rate signal to one sample per time bin by averaging."""
-    samples_per_bin = max(round(bin_size_s * src_rate_hz), 1)
-
-    n_complete = (signal.shape[0] // samples_per_bin) * samples_per_bin
-    trimmed = signal[:n_complete]
-    reshaped = trimmed.reshape(-1, samples_per_bin, signal.shape[1])
-    binned = reshaped.mean(axis=1).astype(np.float32)
-
-    if binned.shape[0] >= n_bins:
-        return cast(np.ndarray, binned[:n_bins])
-    pad = np.zeros((n_bins - binned.shape[0], signal.shape[1]), dtype=np.float32)
-    return np.concatenate([binned, pad], axis=0)
 
 
 # ── Train/val/test split helper ────────────────────────────────────────────────

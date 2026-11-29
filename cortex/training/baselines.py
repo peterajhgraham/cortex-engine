@@ -56,9 +56,15 @@ class WienerFilter(nn.Module):
         return cast(torch.Tensor, self.linear(x))
 
     def fit_closed_form(self, X: torch.Tensor, Y: torch.Tensor) -> None:
-        """Solve the ridge regression in closed form.
+        """Solve ridge regression with an unpenalised intercept, in closed form.
 
-        W = (X^T X + alpha * I)^-1 X^T Y
+        Xc = X - mean(X),  Yc = Y - mean(Y)
+        W  = (Xc^T Xc + alpha * I)^-1 Xc^T Yc
+        b  = mean(Y) - mean(X) @ W
+
+        Centering matters: spike-rate features are all non-negative, so
+        without an intercept the weights are forced to model the target's
+        offset as well as its variation.  (An earlier version fixed b = 0.)
 
         Args:
             X: (N, n_features)
@@ -66,11 +72,13 @@ class WienerFilter(nn.Module):
         """
         with torch.no_grad():
             n_features = X.shape[1]
-            XtX = X.T @ X + self.alpha * torch.eye(n_features, device=X.device, dtype=X.dtype)
-            XtY = X.T @ Y
-            W = torch.linalg.solve(XtX, XtY)
+            x_mean = X.mean(dim=0, keepdim=True)
+            y_mean = Y.mean(dim=0, keepdim=True)
+            Xc, Yc = X - x_mean, Y - y_mean
+            XtX = Xc.T @ Xc + self.alpha * torch.eye(n_features, device=X.device, dtype=X.dtype)
+            W = torch.linalg.solve(XtX, Xc.T @ Yc)
             self.linear.weight.copy_(W.T)
-            self.linear.bias.zero_()
+            self.linear.bias.copy_((y_mean - x_mean @ W).squeeze(0))
 
 
 class GRUDecoder(nn.Module):
@@ -220,6 +228,62 @@ def make_dense_loader(
 
 
 # ── Baseline training entry points ─────────────────────────────────────────────
+
+
+def history_features(window_counts: np.ndarray, n_history_bins: int) -> np.ndarray:
+    """Wiener-filter features: mean firing rate per (history bin, neuron).
+
+    The window is split into n_history_bins equal chunks along time and each
+    chunk is averaged, so the decoder sees *when* each neuron fired, not just
+    how much.  n_history_bins=1 reduces to window-mean rates (no temporal
+    information), which is a much weaker baseline.
+
+    Args:
+        window_counts:  (T, N) spike counts.
+        n_history_bins: number of chunks; must divide T.
+
+    Returns:
+        (n_history_bins * N,) float32, chunk-major (all neurons for chunk 0 first).
+    """
+    T, N = window_counts.shape
+    if n_history_bins <= 0 or T % n_history_bins != 0:
+        raise ValueError(f"n_history_bins={n_history_bins} must be positive and divide T={T}")
+    chunked = window_counts.astype(np.float32).reshape(n_history_bins, T // n_history_bins, N)
+    return cast(np.ndarray, chunked.mean(axis=1).reshape(-1))
+
+
+def ridge_cv(
+    X: torch.Tensor,
+    Y: torch.Tensor,
+    alphas: Iterable[float],
+    n_folds: int = 5,
+    seed: int = 0,
+) -> tuple[float, dict[float, float]]:
+    """Pick the ridge penalty by k-fold cross-validated R² on the TRAIN set only.
+
+    Args:
+        X: (N, F) features.  Y: (N, D) targets.
+    Returns:
+        (best_alpha, {alpha: mean CV R²})
+    """
+    n = X.shape[0]
+    if n < n_folds:
+        raise ValueError(f"need at least n_folds={n_folds} samples, got {n}")
+    perm = torch.from_numpy(np.random.default_rng(seed).permutation(n))
+    folds = torch.chunk(perm, n_folds)
+    scores: dict[float, float] = {}
+    for alpha in alphas:
+        fold_r2 = []
+        for k in range(n_folds):
+            val_idx = folds[k]
+            train_idx = torch.cat([folds[j] for j in range(n_folds) if j != k])
+            model = WienerFilter(X.shape[1], Y.shape[1], alpha=alpha)
+            model.fit_closed_form(X[train_idx], Y[train_idx])
+            with torch.no_grad():
+                fold_r2.append(r2_score(Y[val_idx], model(X[val_idx])))
+        scores[float(alpha)] = float(np.mean(fold_r2))
+    best = max(scores, key=lambda a: scores[a])
+    return best, scores
 
 
 def _stack_loader(loader: Iterable[DenseBatch]) -> tuple[torch.Tensor, torch.Tensor]:

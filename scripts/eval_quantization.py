@@ -1,0 +1,161 @@
+"""INT8 accuracy on real data: R² of a trained Cortex-S, fp32 vs bf16 vs INT8.
+
+This is the measurement Phase 2 asks for ("INT8 loses < 1% R² vs fp16"), on a
+trained checkpoint and real MC_Maze trials, instead of random weights and
+synthetic inputs.
+
+  - Calibration: activation statistics from `--calib-trials` TRAIN trials
+    (never val), as the project plan prescribes.
+  - Modes: fp32, bf16 (autocast), INT8 weight-only (per-channel), INT8 W8A8
+    (weights + calibrated per-tensor activations, fake-quantized).
+  - Metric: R² on the val split, under the protocol the checkpoint was trained
+    with (read from the checkpoint; pass --legacy-acausal for older ones that
+    did not record it).
+
+Usage:
+    python scripts/eval_quantization.py --checkpoint PATH [--legacy-acausal]
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import platform
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch.utils.data import DataLoader, Subset
+
+from cortex.data.nlb import build_trial_aligned_datasets, collate_events
+from cortex.models import CortexModel
+from cortex.models.config import CORTEX_S
+from cortex.quantization.calibrate import (
+    attach_calibration_hooks,
+    convert_model,
+    count_quantized_linears,
+    derive_scales,
+    model_weight_bytes,
+    remove_calibration_hooks,
+)
+from cortex.training.eval import r2_score
+from cortex.utils.logging import configure_logging
+
+NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
+
+
+@torch.no_grad()
+def _r2(model: torch.nn.Module, loader: DataLoader, autocast_bf16: bool = False) -> float:
+    model.eval()
+    preds, trues = [], []
+    for b in loader:
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=autocast_bf16):
+            out = model(b["neuron_ids"], b["time_bins"], b["values"], b["batch_indices"])
+        preds.append(out["behavior"].float())
+        trues.append(b["behavior"].float())
+    return r2_score(torch.cat(trues), torch.cat(preds))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--data-root", default="./data")
+    p.add_argument("--legacy-acausal", action="store_true")
+    p.add_argument("--calib-trials", type=int, default=256)
+    p.add_argument("--out", type=Path, default=Path("benchmarks/quantization/results.md"))
+    args = p.parse_args()
+    configure_logging(level="WARNING")
+    torch.manual_seed(0)
+
+    state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    protocol = state.get("protocol") or (
+        {"window_ms": 600, "target_offset_ms": 0, "post_target_ms": 500}
+        if args.legacy_acausal
+        else None
+    )
+    if protocol is None:
+        raise ValueError("checkpoint has no protocol metadata; pass --legacy-acausal if it is old")
+
+    train_ds, val_ds = build_trial_aligned_datasets(
+        Path(args.data_root) / NWB_REL,
+        window_ms=protocol["window_ms"],
+        target_offset_ms=protocol["target_offset_ms"],
+        post_target_ms=protocol["post_target_ms"],
+    )
+    calib_idx = torch.randperm(len(train_ds))[: args.calib_trials].tolist()
+    calib = DataLoader(Subset(train_ds, calib_idx), batch_size=32, collate_fn=collate_events)
+    val = DataLoader(val_ds, batch_size=64, collate_fn=collate_events)
+
+    fp32 = CortexModel(CORTEX_S)
+    fp32.load_state_dict(state.get("model_state_dict", state), strict=True)
+    fp32.eval()
+
+    hooks = attach_calibration_hooks(fp32)
+    with torch.no_grad():
+        for b in calib:
+            fp32(b["neuron_ids"], b["time_bins"], b["values"], b["batch_indices"])
+    remove_calibration_hooks(hooks)
+    scales = derive_scales(fp32, hooks)
+
+    w8 = convert_model(copy.deepcopy(fp32), scales)
+    w8a8 = convert_model(copy.deepcopy(fp32), scales, quantize_activations=True)
+    n_q, n_lin = count_quantized_linears(w8)
+
+    fp32_bytes = model_weight_bytes(fp32)
+    rows: list[dict[str, Any]] = []
+    for name, model, bf16, nbytes in [
+        ("fp32", fp32, False, fp32_bytes),
+        ("bf16 (autocast)", fp32, True, fp32_bytes // 2),
+        ("INT8 weight-only", w8, False, model_weight_bytes(w8)),
+        ("INT8 W8A8 (fake-quant)", w8a8, False, model_weight_bytes(w8a8)),
+    ]:
+        t0 = time.perf_counter()
+        r2 = _r2(model, val, autocast_bf16=bf16)
+        rows.append({"mode": name, "r2": r2, "bytes": nbytes, "eval_s": time.perf_counter() - t0})
+        print(f"{name:>24}: R²={r2:.4f}  {nbytes / 1e6:.1f} MB")
+
+    ref = rows[1]["r2"]  # the plan's comparison point is fp16/bf16
+    md = [
+        "# INT8 Quantization: Cortex-S on real MC_Maze trials",
+        "",
+        f"Measured {time.strftime('%Y-%m-%d')} on {platform.machine()} CPU. Checkpoint "
+        f"`{args.checkpoint.name}`, protocol {protocol}.",
+        f"Calibration: {len(calib_idx)} train trials. Evaluation: {len(val_ds)} val trials.",
+        f"Quantized {n_q}/{n_lin} `nn.Linear` layers (embeddings and norms stay fp32).",
+        "",
+        "| Mode | Val R² | Δ R² vs bf16 | Relative Δ | Weight + buffer memory |",
+        "|---|---|---|---|---|",
+    ]
+    for r in rows:
+        d = r["r2"] - ref
+        md.append(
+            f"| {r['mode']} | {r['r2']:.4f} | {d:+.4f} | {100 * d / ref:+.2f}% "
+            f"| {r['bytes'] / 1e6:.1f} MB |"
+        )
+    md += [
+        "",
+        "bf16 memory is computed (half of fp32), not measured: autocast keeps fp32 master",
+        "weights. Weight-only INT8 dequantizes to fp32 on every forward pass, so it saves",
+        "storage but not peak memory or time. W8A8 is simulated (fake-quant) to measure the",
+        "accuracy a true INT8 GEMM would have; it gives no speedup on its own.",
+        "",
+        "Reproduce:",
+        "",
+        "```bash",
+        f"python scripts/eval_quantization.py --checkpoint {args.checkpoint.name}"
+        + (" --legacy-acausal" if args.legacy_acausal else ""),
+        "```",
+        "",
+    ]
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text("\n".join(md))
+    args.out.with_suffix(".json").write_text(
+        json.dumps({"protocol": protocol, "rows": rows, "quantized_layers": [n_q, n_lin]}, indent=2)
+    )
+    print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()

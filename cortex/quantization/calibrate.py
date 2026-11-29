@@ -16,7 +16,12 @@ Weights (per output channel):
 
 Activations (per tensor, tracked across calibration batches):
     scale_a = percentile_99(|x|) / 127.0
-    Stored for reference; used if hardware supports int8 matmul.
+    Used only in W8A8 mode (convert_model(..., quantize_activations=True)),
+    which fake-quantizes each linear's input to int8 with this scale before
+    the matmul.  That reproduces the numerics of a true int8 GEMM without
+    needing an int8 kernel, so it measures the accuracy cost of full INT8.
+    The default (weight-only, W8A16/W8A32) ignores it: weight-only
+    quantization needs no calibration data at all.
 
 Why per-channel weights?
     In transformer linear layers, weight rows (output neurons) span very
@@ -192,10 +197,13 @@ class QuantizedLinear(nn.Module):
         weight_int8: torch.Tensor,  # (out_features, in_features), int8
         weight_scale: torch.Tensor,  # (out_features,), float32
         bias: torch.Tensor | None,
+        act_scale: float | None = None,
     ) -> None:
         super().__init__()
         self.in_features = weight_int8.shape[1]
         self.out_features = weight_int8.shape[0]
+        # None = weight-only; float = fake-quantize inputs to int8 (W8A8)
+        self.act_scale = act_scale
 
         # Buffers participate in state_dict and device transfers; they are not
         # optimiser parameters.
@@ -211,8 +219,13 @@ class QuantizedLinear(nn.Module):
         cls,
         linear: nn.Linear,
         scales: LayerScales,
+        quantize_activations: bool = False,
     ) -> QuantizedLinear:
-        """Quantize a float nn.Linear using pre-computed scales."""
+        """Quantize a float nn.Linear using pre-computed scales.
+
+        Args:
+            quantize_activations: also fake-quantize inputs with scales.act_scale (W8A8).
+        """
         w = linear.weight.detach().float()
 
         # Per-channel quantization: divide each output row by its scale
@@ -220,17 +233,26 @@ class QuantizedLinear(nn.Module):
         w_int8 = w_scaled.round().clamp(-127, 127).to(torch.int8)
 
         bias = linear.bias.detach().clone() if linear.bias is not None else None
-        return cls(w_int8, scales.weight_scale.to(w.device), bias)
+        act_scale = scales.act_scale if quantize_activations else None
+        return cls(w_int8, scales.weight_scale.to(w.device), bias, act_scale=act_scale)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Dequantize: (out, in) int8 x (out, 1) float32 → compute dtype
+        """Args: x (..., in_features).  Returns (..., out_features) in x.dtype.
+
+        Note: the dequantized weight is materialised in fp32 on every call, so
+        weight-only INT8 saves *storage*, not peak memory or time.
+        """
+        if self.act_scale is not None:
+            s = self.act_scale
+            x = (x / s).round().clamp(-127, 127) * s
         w_dq = self.weight_int8.float() * self.weight_scale[:, None]
         return F.linear(x, w_dq.to(x.dtype), self.bias)
 
     def extra_repr(self) -> str:
+        mode = "INT8 W8A8" if self.act_scale is not None else "INT8 weight-only"
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
-            f"bias={self.bias is not None}, quantized=INT8"
+            f"bias={self.bias is not None}, quantized={mode}"
         )
 
 
@@ -241,6 +263,7 @@ def convert_model(
     model: nn.Module,
     scales: dict[str, LayerScales],
     inplace: bool = True,
+    quantize_activations: bool = False,
 ) -> nn.Module:
     """Replace nn.Linear layers with QuantizedLinear where scales exist.
 
@@ -251,6 +274,8 @@ def convert_model(
         model:   The model to quantize.
         scales:  Per-layer scales from derive_scales().
         inplace: If True, modify model in-place; if False, return a deep copy.
+        quantize_activations: W8A8 (use calibrated activation scales) instead of
+                 weight-only.
 
     Returns:
         Quantized model.
@@ -260,7 +285,7 @@ def convert_model(
     if not inplace:
         model = copy.deepcopy(model)
 
-    _replace_linears(model, scales, prefix="")
+    _replace_linears(model, scales, prefix="", quantize_activations=quantize_activations)
     return model
 
 
@@ -268,15 +293,17 @@ def _replace_linears(
     module: nn.Module,
     scales: dict[str, LayerScales],
     prefix: str,
+    quantize_activations: bool = False,
 ) -> None:
     """Recursively walk module tree, replacing nn.Linear where scales exist."""
     for name, child in list(module.named_children()):
         full_name = f"{prefix}.{name}".lstrip(".")
 
         if isinstance(child, nn.Linear) and full_name in scales:
-            setattr(module, name, QuantizedLinear.from_linear(child, scales[full_name]))
+            q = QuantizedLinear.from_linear(child, scales[full_name], quantize_activations)
+            setattr(module, name, q)
         else:
-            _replace_linears(child, scales, full_name)
+            _replace_linears(child, scales, full_name, quantize_activations)
 
 
 # ── Model size utilities ──────────────────────────────────────────────────────

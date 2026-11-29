@@ -1,31 +1,44 @@
-"""Trial-aligned evaluation: Wiener filter and Cortex-S on MC_Maze.
+"""Trial-aligned evaluation on MC_Maze: Wiener baselines and (optionally) Cortex-S.
 
-Uses the NWB trials table (split column + move_onset_time) to extract
-movement-period windows instead of sliding over the full recording.
-This reproduces the published NLB evaluation protocol and yields R² in
-the range expected for real neural decoding (~0.3–0.6 for Wiener).
+Protocol (default, causal)
+--------------------------
+One sample per reach trial.  Target = hand velocity at move_onset + target
+offset; input = the `--window-ms` of spikes ending at the target time.  The
+decoder never sees activity after the moment it predicts.
+
+`--legacy-acausal` reproduces the protocol this repo originally reported
+(window -100..+500 ms around onset, target at onset), for comparison only.
+
+Baselines
+---------
+Both Wiener variants use an intercept and a ridge penalty chosen by 5-fold CV
+on the train split (never on val):
+  - mean-rate:  one window-mean rate per neuron (no timing information)
+  - history:    mean rate per (50 ms history bin, neuron), the standard
+                lagged-Wiener feature set.  This is the fair linear baseline
+                for a model that sees spike timing.
 
 Usage:
-    .venv/bin/python scripts/eval_trial_aligned.py \\
-        [--data-root ./data] \\
-        [--checkpoint PATH] \\
-        [--out benchmarks/training/trial_aligned_results.md]
+    python scripts/eval_trial_aligned.py [--checkpoint PATH] [--legacy-acausal]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import platform
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from cortex.data.nlb import build_trial_aligned_datasets, collate_events
+from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events
 from cortex.models.config import CORTEX_S
-from cortex.training.eval import r2_score
+from cortex.training.baselines import WienerFilter, history_features, ridge_cv
+from cortex.training.eval import r2_score, r2_score_per_dim
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
@@ -33,251 +46,176 @@ configure_logging(level="INFO", json=False)
 log = get_logger(__name__)
 
 NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
+ALPHAS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0, 1e4]
+BIN_MS = 5
 
 
-def _mean_rate_features(
-    dataset: "object",  # TrialAlignedDataset
-    total_neurons: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Extract (X, Y) arrays from a TrialAlignedDataset for ridge regression.
-
-    X: (N, total_neurons) mean spike rates per window per neuron.
-    Y: (N, 2) normalized behavior targets.
-    """
-    from cortex.data.nlb import TrialAlignedDataset
-
-    ds: TrialAlignedDataset = dataset  # type: ignore[assignment]
-    X_list: list[np.ndarray] = []
-    Y_list: list[np.ndarray] = []
-
-    for start_bin, end_bin in ds._windows:
-        window = ds._bin_counts[start_bin:end_bin].astype(np.float32)  # (T, N)
-        mean_rates = window.mean(axis=0)  # (N,)
-        feat = np.zeros(total_neurons, dtype=np.float32)
-        off = ds._neuron_id_offset
-        feat[off : off + mean_rates.shape[0]] = mean_rates
-        X_list.append(feat)
-
-    Y_list = [ds._targets_normalized[i] for i in range(len(ds._windows))]
-    return np.stack(X_list), np.stack(Y_list)
+def _features(ds: TrialAlignedDataset, n_hist: int) -> tuple[torch.Tensor, torch.Tensor]:
+    X = np.stack([history_features(ds.window_counts(i), n_hist) for i in range(len(ds))])
+    Y = ds._targets_normalized
+    return torch.from_numpy(X), torch.from_numpy(Y)
 
 
 def run_wiener(
-    train_ds: "object",
-    val_ds: "object",
-    total_neurons: int,
-) -> float:
-    """Fit and evaluate the Wiener filter on trial-aligned data."""
-    from cortex.training.baselines import WienerFilter
-
-    log.info("wiener_trial_aligned_start")
-    t0 = time.time()
-
-    X_train, Y_train = _mean_rate_features(train_ds, total_neurons)
-    X_val, Y_val = _mean_rate_features(val_ds, total_neurons)
-
-    X_t = torch.from_numpy(X_train)
-    Y_t = torch.from_numpy(Y_train)
-    X_v = torch.from_numpy(X_val)
-    Y_v = torch.from_numpy(Y_val)
-
-    wiener = WienerFilter(n_features=total_neurons, behavior_dim=2, alpha=1.0)
-    wiener.fit_closed_form(X_t, Y_t)
-    Y_pred = wiener(X_v)
-    r2 = r2_score(Y_v, Y_pred)
-
-    elapsed = time.time() - t0
-    log.info("wiener_trial_aligned_done", r2=f"{r2:.4f}", elapsed_s=f"{elapsed:.1f}")
-    return r2
+    train_ds: TrialAlignedDataset, val_ds: TrialAlignedDataset, n_hist: int
+) -> dict[str, Any]:
+    X_tr, Y_tr = _features(train_ds, n_hist)
+    X_va, Y_va = _features(val_ds, n_hist)
+    alpha, cv = ridge_cv(X_tr, Y_tr, ALPHAS)
+    model = WienerFilter(X_tr.shape[1], Y_tr.shape[1], alpha=alpha)
+    model.fit_closed_form(X_tr, Y_tr)
+    with torch.no_grad():
+        pred = model(X_va)
+    r2 = r2_score(Y_va, pred)
+    per_dim = r2_score_per_dim(Y_va, pred).tolist()
+    log.info("wiener_done", n_hist=n_hist, alpha=alpha, r2=round(r2, 4))
+    return {
+        "r2": r2,
+        "r2_per_dim": per_dim,
+        "alpha": alpha,
+        "cv_r2": cv,
+        "n_features": int(X_tr.shape[1]),
+        "n_history_bins": n_hist,
+    }
 
 
-def run_cortex_s(
-    val_ds: "object",
-    checkpoint: Path,
-    device: torch.device,
-) -> float | None:
-    """Load a Cortex-S checkpoint and evaluate on trial-aligned val split."""
+def run_cortex_s(val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.device) -> float:
     from cortex.models import CortexModel
     from cortex.training.eval import evaluate
 
-    log.info("cortex_s_trial_aligned_start", checkpoint=str(checkpoint))
-    t0 = time.time()
-
     model = CortexModel(CORTEX_S).to(device)
-    state = torch.load(str(checkpoint), map_location=device)
-    if "model_state_dict" in state:
-        model.load_state_dict(state["model_state_dict"])
+    state = torch.load(str(checkpoint), map_location=device, weights_only=False)
+    meta = state.get("protocol") if isinstance(state, dict) else None
+    expected = _protocol_of(val_ds)
+    if meta is not None and {k: meta.get(k) for k in expected} != expected:
+        log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
+    model.load_state_dict(state.get("model_state_dict", state), strict=True)
+    loader = DataLoader(val_ds, batch_size=64, shuffle=False, collate_fn=collate_events)
+    return evaluate(model, loader, device).r2_velocity
+
+
+def _protocol_of(ds: TrialAlignedDataset) -> dict[str, Any]:
+    return {
+        "window_ms": ds.window_bins * ds.bin_size_ms,
+        "post_target_ms": ds.post_target_bins * ds.bin_size_ms,
+        "causal": ds.causal,
+    }
+
+
+def _hardware(device: torch.device) -> str:
+    if device.type == "cuda":
+        return torch.cuda.get_device_name(device)
+    return f"{device.type} ({platform.processor() or platform.machine()})"
+
+
+def write_results_md(out: Path, res: dict[str, Any]) -> None:
+    p = res["protocol"]
+    window = (
+        f"−{p['window_ms'] - p['post_target_ms']} ms to +{p['post_target_ms']} ms "
+        "relative to the target time"
+    )
+    rows = [
+        f"| Wiener, mean-rate features | {res['wiener_mean_rate']['r2']:.4f} "
+        f"| {res['wiener_mean_rate']['n_features']} features, CV alpha = "
+        f"{res['wiener_mean_rate']['alpha']:g} |",
+        f"| Wiener, {res['wiener_history']['n_history_bins']}×50 ms history bins "
+        f"| {res['wiener_history']['r2']:.4f} | {res['wiener_history']['n_features']} "
+        f"features, CV alpha = {res['wiener_history']['alpha']:g} |",
+    ]
+    if res["cortex_s_r2"] is not None:
+        rows.append(f"| Cortex-S | {res['cortex_s_r2']:.4f} | checkpoint `{res['checkpoint']}` |")
     else:
-        model.load_state_dict(state)
-    log.info("checkpoint_loaded")
+        rows.append("| Cortex-S | not evaluated | pass `--checkpoint` |")
+    md = f"""# Trial-Aligned Evaluation (MC_Maze)
 
-    loader = DataLoader(
-        val_ds,  # type: ignore[arg-type]
-        batch_size=64,
-        shuffle=False,
-        collate_fn=collate_events,
-        num_workers=0,
-    )
-    results = evaluate(model, loader, device)
-    elapsed = time.time() - t0
-    log.info(
-        "cortex_s_trial_aligned_done",
-        r2=f"{results.r2_velocity:.4f}",
-        elapsed_s=f"{elapsed:.1f}",
-    )
-    return results.r2_velocity
+Measured {res['date']} on **{res['hardware']}** (CPU is fine for the Wiener rows).
+Raw numbers: `{out.with_suffix('.json').name}`.
 
-
-def write_results_md(
-    out_path: Path,
-    wiener_r2: float,
-    cortex_s_r2: float | None,
-    n_train: int,
-    n_val: int,
-    pre_onset_ms: int,
-    post_onset_ms: int,
-) -> None:
-    cortex_row = (
-        f"| Cortex-S | {cortex_s_r2:.4f} | — |"
-        if cortex_s_r2 is not None
-        else "| Cortex-S | N/A — no checkpoint | Run `make train-s` to produce one |"
-    )
-    md = f"""\
-# Trial-Aligned Evaluation Results
-
-Measured on **Apple M4 Pro (24 GB unified memory)**, {
-        time.strftime("%Y-%m-%d")
-    }.
-
-## Setup
+## Protocol
 
 | Field | Value |
 |---|---|
-| NWB file | MC_Maze (DANDI 000128), train+behavior split |
-| Evaluation mode | Trial-aligned (NLB protocol) |
-| Window | −{pre_onset_ms} ms to +{post_onset_ms} ms relative to move_onset_time |
-| Bin size | 5 ms |
-| Train trials | {n_train} |
-| Val trials | {n_val} |
-| Behavior target | Hand velocity AT move_onset_time (+0 ms relative to onset) |
+| Data | MC_Maze (DANDI 000128), train+behavior file, NWB trials `split` column |
+| Train / val trials | {res['n_train']} / {res['n_val']} |
+| Target | hand velocity at move_onset + {p['target_offset_ms']} ms |
+| Input window | {window} |
+| Causal | **{'yes' if p['causal'] else 'NO: window includes post-target activity'}** |
+| Bin size | {BIN_MS} ms |
 
-## Results
+## Results (R², mean over x/y velocity, val split)
 
-| Model | R² (hand velocity) | Notes |
+| Model | R² | Notes |
 |---|---|---|
-| Wiener filter (ridge) | {wiener_r2:.4f} | Mean-rate features; alpha = 1.0 |
-{cortex_row}
+{chr(10).join(rows)}
 
-## Interpretation
-
-These numbers use **trial-aligned evaluation**, which matches the published NLB
-leaderboard protocol. Every sample is extracted from a centre-out reach trial.
-All targets have substantial hand movement, so R² measures genuine decoding
-performance rather than the ability to predict near-zero velocity.
-
-Contrast with the sliding-window results in `results.md` (R² ≈ 0 for all
-models) where ~85 % of windows sample rest periods.
-
-Published NLB leaderboard references for MC_Maze:
-- Wiener filter: R² ≈ 0.33–0.40 (Pei et al. 2021, NLB '21 paper)
-- Best NLB '21 entry: R² ≈ 0.62
-
-The behavior target here is **velocity AT move_onset_time** (a single
-time point per trial). This is slightly easier than the published NLB
-evaluation (which predicts per-bin velocity traces and averages R² across
-all bins), so our Wiener R² is somewhat higher than the ~0.33 reported in
-Pei et al. 2021. The evaluation still captures the core decoding challenge:
-predict movement onset direction and speed from neural activity.
+Ridge alpha is chosen by 5-fold CV on the train split; val is used only once.
+All Wiener fits include an intercept.
 """
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(md)
-    log.info("results_written", path=str(out_path))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(md)
+    out.with_suffix(".json").write_text(json.dumps(res, indent=2))
+    log.info("results_written", path=str(out))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Trial-aligned evaluation on MC_Maze"
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", default="./data")
-    parser.add_argument(
-        "--checkpoint",
-        default=None,
-        help="Path to a Cortex-S .pt checkpoint (optional).",
-    )
-    parser.add_argument(
-        "--out",
-        default="benchmarks/training/trial_aligned_results.md",
-    )
+    parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--pre-onset-ms", type=int, default=100)
-    parser.add_argument("--post-onset-ms", type=int, default=500)
+    parser.add_argument("--window-ms", type=int, default=600)
+    parser.add_argument("--target-offset-ms", type=int, default=0)
+    parser.add_argument("--legacy-acausal", action="store_true")
+    parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
+
+    post_target_ms = 500 if args.legacy_acausal else 0
+    window_ms = 600 if args.legacy_acausal else args.window_ms
+    if (window_ms // BIN_MS) % 12 != 0:
+        raise ValueError("window must split into 12 history bins")
+    out = args.out or Path(
+        "benchmarks/training/"
+        + ("trial_aligned_legacy_acausal.md" if args.legacy_acausal else "trial_aligned_causal.md")
+    )
 
     device = select_device(preference=args.device)
     nwb_path = Path(args.data_root) / NWB_REL
-
     if not nwb_path.exists():
         raise FileNotFoundError(
-            f"NWB file not found at {nwb_path}. "
-            "Run `python scripts/baseline_benchmark.py` first to ensure data is present, "
-            "or set --data-root to the directory containing the 000128/ dandiset folder."
+            f"NWB file not found at {nwb_path}. Download with "
+            "`python -c 'from cortex.data.nlb import download_mc_maze; download_mc_maze(\"data\")'`"
         )
 
-    log.info("building_trial_aligned_datasets", nwb_path=str(nwb_path))
     train_ds, val_ds = build_trial_aligned_datasets(
         nwb_path=nwb_path,
-        bin_size_ms=5,
-        pre_onset_ms=args.pre_onset_ms,
-        post_onset_ms=args.post_onset_ms,
+        bin_size_ms=BIN_MS,
+        window_ms=window_ms,
+        target_offset_ms=args.target_offset_ms,
+        post_target_ms=post_target_ms,
         max_neurons=CORTEX_S.max_neurons,
         spike_value_buckets=CORTEX_S.spike_value_buckets,
     )
-    log.info("datasets_ready", n_train=len(train_ds), n_val=len(val_ds))
 
-    from cortex.data.nlb import TrialAlignedDataset
-
-    total_neurons = train_ds._n_units  # type: ignore[attr-defined]
-
-    wiener_r2 = run_wiener(train_ds, val_ds, total_neurons)
-
-    cortex_s_r2: float | None = None
-    if args.checkpoint is not None:
-        ckpt_path = Path(args.checkpoint)
-        if ckpt_path.exists():
-            cortex_s_r2 = run_cortex_s(val_ds, ckpt_path, device)
-        else:
-            log.warning("checkpoint_not_found", path=str(ckpt_path))
-
-    print("\n" + "=" * 60)
-    print("TRIAL-ALIGNED EVALUATION RESULTS")
-    print("=" * 60)
-    print(f"  Wiener filter R²:  {wiener_r2:.4f}")
-    if cortex_s_r2 is not None:
-        print(f"  Cortex-S R²:       {cortex_s_r2:.4f}")
-    else:
-        print("  Cortex-S R²:       N/A (no checkpoint; run `make train-s`)")
-    print("=" * 60 + "\n")
-
-    raw_out = Path(args.out).with_suffix(".json")
-    raw: dict[str, object] = {
-        "n_train_trials": len(train_ds),
-        "n_val_trials": len(val_ds),
-        "pre_onset_ms": args.pre_onset_ms,
-        "post_onset_ms": args.post_onset_ms,
-        "wiener_r2": wiener_r2,
-        "cortex_s_r2": cortex_s_r2,
+    res: dict[str, Any] = {
+        "date": time.strftime("%Y-%m-%d"),
+        "hardware": _hardware(device),
+        "n_train": len(train_ds),
+        "n_val": len(val_ds),
+        "protocol": {**_protocol_of(train_ds), "target_offset_ms": args.target_offset_ms},
+        "wiener_mean_rate": run_wiener(train_ds, val_ds, n_hist=1),
+        "wiener_history": run_wiener(train_ds, val_ds, n_hist=12),
+        "checkpoint": args.checkpoint,
+        "cortex_s_r2": None,
     }
-    raw_out.parent.mkdir(parents=True, exist_ok=True)
-    raw_out.write_text(json.dumps(raw, indent=2))
+    if args.checkpoint is not None:
+        ckpt = Path(args.checkpoint)
+        if not ckpt.exists():
+            raise FileNotFoundError(f"checkpoint not found: {ckpt}")
+        res["cortex_s_r2"] = run_cortex_s(val_ds, ckpt, device)
 
-    write_results_md(
-        out_path=Path(args.out),
-        wiener_r2=wiener_r2,
-        cortex_s_r2=cortex_s_r2,
-        n_train=len(train_ds),
-        n_val=len(val_ds),
-        pre_onset_ms=args.pre_onset_ms,
-        post_onset_ms=args.post_onset_ms,
+    write_results_md(out, res)
+    print(
+        f"wiener(mean-rate)={res['wiener_mean_rate']['r2']:.4f}  "
+        f"wiener(history)={res['wiener_history']['r2']:.4f}  cortex_s={res['cortex_s_r2']}"
     )
 
 

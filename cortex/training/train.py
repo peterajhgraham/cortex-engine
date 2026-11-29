@@ -316,29 +316,48 @@ def run_training_loop(
                             {f"val/{k}": v for k, v in results.as_dict().items() if v is not None},
                             step=state.step,
                         )
-                if results.r2_velocity > state.best_val_metric:
+                # Rank 0 decides; every rank must agree because the sharded
+                # save below is a collective.
+                if _rank0_decides(results.r2_velocity > state.best_val_metric):
                     state.best_val_metric = results.r2_velocity
-                    if is_main_process():
-                        best_path = checkpoint_dir / "best"
-                        save_checkpoint(best_path, model, optimizer, asdict(state))
-                        _log_checkpoint_artifact(wandb_run, best_path, name="best")
+                    _checkpoint(checkpoint_dir / "best", "best", model, optimizer, state, wandb_run)
 
-            if (
-                is_main_process()
-                and state.step > 0
-                and state.step % cfg.training.checkpoint_every == 0
-            ):
-                step_path = checkpoint_dir / f"step-{state.step}"
-                save_checkpoint(step_path, model, optimizer, asdict(state))
-                _log_checkpoint_artifact(wandb_run, step_path, name=f"step-{state.step}")
+            if state.step > 0 and state.step % cfg.training.checkpoint_every == 0:
+                name = f"step-{state.step}"
+                _checkpoint(checkpoint_dir / name, name, model, optimizer, state, wandb_run)
 
         state.epoch += 1
 
-    # Final checkpoint
+    _checkpoint(checkpoint_dir / "final", "final", model, optimizer, state, wandb_run)
+
+
+def _rank0_decides(flag: bool) -> bool:
+    """Broadcast rank 0's boolean so all ranks take the same branch."""
+    if not dist.is_initialized():
+        return flag
+    obj: list[bool] = [flag]
+    dist.broadcast_object_list(obj, src=0)
+    return bool(obj[0])
+
+
+def _checkpoint(
+    path: Path,
+    name: str,
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    state: TrainState,
+    wandb_run: Any,
+) -> None:
+    """Save on ALL ranks (DCP is collective); upload the artifact from rank 0 only.
+
+    Gating save_checkpoint on is_main_process() deadlocks under world_size > 1:
+    rank 0 enters the dcp.save collective and waits forever for the others.
+    """
+    save_checkpoint(path, model, optimizer, asdict(state))
+    if dist.is_initialized():
+        dist.barrier()
     if is_main_process():
-        final_path = checkpoint_dir / "final"
-        save_checkpoint(final_path, model, optimizer, asdict(state))
-        _log_checkpoint_artifact(wandb_run, final_path, name="final")
+        _log_checkpoint_artifact(wandb_run, path, name=name)
 
 
 def _move_batch(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
