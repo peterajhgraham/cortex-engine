@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
-        train-xs train-s train-m bench-kernels bench-serving \
-        serve docker-build docker-up docker-down clean
+        data train-xs train-s train-m eval bench-kernels bench-serving bench-serving-http \
+        bench-quant demo serve docker-build docker-up docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
@@ -17,16 +17,20 @@ help:
 	@echo "    test-fast      Skip slow + gpu tests"
 	@echo "    test-gpu       GPU tests only"
 	@echo ""
-	@echo "  Training:"
-	@echo "    train-xs       Train Cortex-XS"
-	@echo "    train-s        Train Cortex-S"
-	@echo "    train-m        Train Cortex-M"
+	@echo "  Data + training:"
+	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
+	@echo "    train-s        Train Cortex-S, causal trial-aligned protocol"
+	@echo "    eval           Trial-aligned eval: Wiener baselines (+ Cortex-S if trained)"
+	@echo "    train-xs/-m    Hydra/FSDP sliding-window pipeline (see benchmarks/training)"
 	@echo ""
 	@echo "  Benchmarks:"
-	@echo "    bench-kernels  Run all kernel benchmarks"
-	@echo "    bench-serving  Run k6 load tests"
+	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
+	@echo "    bench-serving  In-process load test: naive baseline vs scheduler"
+	@echo "    bench-serving-http  k6 against a running server"
+	@echo "    bench-quant    INT8 R² on a trained checkpoint (CKPT=path)"
 	@echo ""
 	@echo "  Serving:"
+	@echo "    demo           Start server, send REST + WebSocket requests, stop"
 	@echo "    serve          Run inference server locally"
 	@echo "    docker-build   Build production Docker image"
 	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
@@ -59,6 +63,9 @@ test-fast:
 test-gpu:
 	pytest tests -v -m gpu
 
+data:
+	python -c "from cortex.data.nlb import download_mc_maze; download_mc_maze('data')"
+
 train-xs:
 	python -m cortex.training.train --config-name=cortex_xs
 
@@ -68,13 +75,27 @@ train-s:
 train-m:
 	python -m cortex.training.train --config-name=cortex_m
 
+eval:
+	python scripts/eval_trial_aligned.py $(if $(wildcard benchmarks/training/cortex_s_final.pt),--checkpoint benchmarks/training/cortex_s_final.pt,)
+
 bench-kernels:
 	python -m cortex.kernels.bench_tokenizer
 	python -m cortex.kernels.bench_sparse_xattn
 	python -m cortex.kernels.bench_fused_rmsnorm
+	python scripts/render_kernel_results.py
 
 bench-serving:
+	python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
+	    --output benchmarks/serving/latest.md
+
+bench-serving-http:
 	k6 run ops/k6/load_test.js
+
+bench-quant:
+	python scripts/eval_quantization.py --checkpoint $(CKPT)
+
+demo:
+	python scripts/demo.py
 
 serve:
 	uvicorn cortex.serve.app:app --host 0.0.0.0 --port 8080 --reload

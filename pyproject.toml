@@ -87,11 +87,6 @@ load-test = [
   "locust>=2.29",
 ]
 
-[project.scripts]
-cortex-train = "cortex.training.cli:main"
-cortex-serve = "cortex.serve.cli:main"
-cortex-bench = "cortex.benchmarks.cli:main"
-
 [tool.setuptools.packages.find]
 include = ["cortex*"]
 
