@@ -79,6 +79,63 @@ def run_wiener(
     }
 
 
+def run_neural_baseline(
+    kind: str,
+    train_ds: TrialAlignedDataset,
+    val_ds: TrialAlignedDataset,
+    epochs: int,
+    seeds: int,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Train the GRU or vanilla Transformer on dense trial windows, over several seeds.
+
+    Fixed hyperparameters and epoch count, no early stopping: val is touched
+    once per seed, after training, exactly like the Wiener and Cortex rows.
+    """
+    from cortex.training.baselines import dense_loader, train_gru, train_transformer
+
+    def dense(ds: TrialAlignedDataset) -> tuple[torch.Tensor, torch.Tensor]:
+        x = np.stack([ds.window_counts(i) for i in range(len(ds))]).astype(np.float32)
+        return torch.from_numpy(x), torch.from_numpy(ds._targets_normalized)
+
+    (X_tr, Y_tr), (X_va, Y_va) = dense(train_ds), dense(val_ds)
+    n_neurons = X_tr.shape[2]
+    r2s, n_params = [], 0
+    for seed in range(seeds):
+        torch.manual_seed(seed)
+        train = dense_loader(X_tr, Y_tr, batch_size=32, shuffle=True)
+        val = dense_loader(X_va, Y_va, batch_size=256, shuffle=False)
+        common: dict[str, Any] = {
+            "n_neurons": n_neurons,
+            "behavior_dim": 2,
+            "epochs": epochs,
+            "device": device,
+        }
+        if kind == "gru":
+            model, r2 = train_gru(train, val, hidden_dim=128, num_layers=2, **common)
+        else:
+            model, r2 = train_transformer(
+                train,
+                val,
+                hidden_dim=256,
+                num_layers=4,
+                num_heads=4,
+                max_time_bins=X_tr.shape[1],
+                lr=3e-4,  # the lr Cortex-S trains with; 1e-3 diverges for this size
+                **common,
+            )
+        r2s.append(r2)
+        n_params = sum(p.numel() for p in model.parameters())
+        log.info("neural_baseline_seed", kind=kind, seed=seed, r2=round(r2, 4))
+    return {
+        "r2": float(np.mean(r2s)),
+        "r2_std": float(np.std(r2s)),
+        "r2_seeds": r2s,
+        "epochs": epochs,
+        "n_params": n_params,
+    }
+
+
 def run_cortex_s(val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.device) -> float:
     from cortex.models import CortexModel
     from cortex.training.eval import evaluate
@@ -122,6 +179,17 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
         f"| {res['wiener_history']['r2']:.4f} | {res['wiener_history']['n_features']} "
         f"features, CV alpha = {res['wiener_history']['alpha']:g} |",
     ]
+    names = {
+        "gru": "GRU (2-layer bidirectional, 128 hidden)",
+        "transformer": "Vanilla Transformer (4 layers, 256 dim)",
+    }
+    for kind, name in names.items():
+        if kind in res:
+            r = res[kind]
+            rows.append(
+                f"| {name} | {r['r2']:.4f} ± {r['r2_std']:.4f} | {r['n_params'] / 1e3:.0f} K params, "
+                f"{r['epochs']} epochs, mean ± std over {len(r['r2_seeds'])} seeds |"
+            )
     if res["cortex_s_r2"] is not None:
         rows.append(f"| Cortex-S | {res['cortex_s_r2']:.4f} | checkpoint `{res['checkpoint']}` |")
     else:
@@ -166,6 +234,11 @@ def main() -> None:
     parser.add_argument("--target-offset-ms", type=int, default=0)
     parser.add_argument("--legacy-acausal", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument(
+        "--neural-baselines", action="store_true", help="also train GRU + Transformer"
+    )
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--seeds", type=int, default=3)
     args = parser.parse_args()
 
     post_target_ms = 500 if args.legacy_acausal else 0
@@ -206,6 +279,9 @@ def main() -> None:
         "checkpoint": args.checkpoint,
         "cortex_s_r2": None,
     }
+    if args.neural_baselines:
+        for kind in ("gru", "transformer"):
+            res[kind] = run_neural_baseline(kind, train_ds, val_ds, args.epochs, args.seeds, device)
     if args.checkpoint is not None:
         ckpt = Path(args.checkpoint)
         if not ckpt.exists():
