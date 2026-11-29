@@ -5,11 +5,17 @@ Use `scripts/profile_inference.py` to profile the PyTorch reference on MPS.
 
 Metrics reported
 ----------------
-  ref_ms     : median wall-clock time for sparse_cross_attention_reference (PyTorch)
-  sdpa_ms    : median wall-clock time for F.scaled_dot_product_attention (dense baseline)
-  triton_ms  : median wall-clock time for sparse_cross_attention (Triton kernel)
-  speedup    : ref_ms / triton_ms  (sparse Triton vs sparse PyTorch reference)
-  density    : fraction of tiles that are active in the mask
+  ref_ms          : sparse_cross_attention_reference (eager PyTorch, mask expansion).
+                    A correctness oracle, NOT a performance baseline.
+  sdpa_ms         : dense F.scaled_dot_product_attention (FlashAttention backend).
+                    This is what CortexModel actually runs today, so it is the
+                    production baseline the kernel has to beat.
+  sdpa_masked_ms  : SDPA with the block mask expanded to an element mask
+                    (the fair "same work" PyTorch baseline).
+  triton_ms       : sparse_cross_attention (Triton kernel)
+  speedup_vs_sdpa : sdpa_ms / triton_ms     <- headline number
+  speedup_vs_ref  : ref_ms / triton_ms      (vs the eager oracle; inflated)
+  density         : fraction of tiles that are active in the mask
 
 Bandwidth calculation
 ---------------------
@@ -173,8 +179,8 @@ def run(
     print(f"{'='*88}")
     header = (
         f"{'B':>3}  {'H':>2}  {'L':>4}  {'E':>5}  {'Dh':>3}  {'dens':>5}"
-        f"  {'ref_ms':>8}  {'sdpa_ms':>8}  {'tri_ms':>8}"
-        f"  {'speedup':>8}  {'bw_tri':>8}  label"
+        f"  {'ref_ms':>8}  {'sdpa_ms':>8}  {'sdpaM_ms':>8}  {'tri_ms':>8}"
+        f"  {'vs_sdpa':>8}  {'vs_ref':>8}  {'bw_tri':>8}  label"
     )
     print(header)
     print("-" * len(header))
@@ -207,6 +213,19 @@ def run(
                 iters=iters,
             )
 
+            # SDPA with the same sparsity expressed as an element mask
+            elem_mask = (
+                mask.repeat_interleave(BLOCK_L, 0)[:L]
+                .repeat_interleave(BLOCK_E, 1)[:, :E]
+                .to(device)
+            )  # (L, E), broadcasts over (B, H)
+            t_sdpa_masked = _bench(
+                F.scaled_dot_product_attention,
+                (q, k, v, elem_mask),
+                warmup=warmup,
+                iters=iters,
+            )
+
             # Triton sparse kernel
             t_triton = _bench(
                 sparse_cross_attention,
@@ -215,7 +234,8 @@ def run(
                 iters=iters,
             )
 
-            speedup = t_ref / t_triton
+            speedup_vs_ref = t_ref / t_triton
+            speedup_vs_sdpa = t_sdpa / t_triton
             bw_tri = _bandwidth_gbs(B, H, L, E, Dh, dtype, t_triton, density)
             act_dens = mask.float().mean().item()
 
@@ -230,15 +250,17 @@ def run(
                 "density": round(act_dens, 3),
                 "ref_ms": round(t_ref, 4),
                 "sdpa_ms": round(t_sdpa, 4),
+                "sdpa_masked_ms": round(t_sdpa_masked, 4),
                 "triton_ms": round(t_triton, 4),
-                "speedup": round(speedup, 2),
+                "speedup_vs_sdpa": round(speedup_vs_sdpa, 2),
+                "speedup_vs_ref": round(speedup_vs_ref, 2),
                 "triton_bw_gbs": round(bw_tri, 1),
             }
             results.append(row)
             print(
                 f"{B:>3}  {H:>2}  {L:>4}  {E:>5}  {Dh:>3}  {act_dens:>5.2f}"
-                f"  {t_ref:>8.3f}  {t_sdpa:>8.3f}  {t_triton:>8.3f}"
-                f"  {speedup:>7.2f}x  {bw_tri:>7.1f}  {label}"
+                f"  {t_ref:>8.3f}  {t_sdpa:>8.3f}  {t_sdpa_masked:>8.3f}  {t_triton:>8.3f}"
+                f"  {speedup_vs_sdpa:>7.2f}x  {speedup_vs_ref:>7.2f}x  {bw_tri:>7.1f}  {label}"
             )
 
     print(f"{'='*88}\n")
