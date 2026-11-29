@@ -37,6 +37,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", choices=MODELS, default="s")
     p.add_argument("--max-steps", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=3e-4)
@@ -48,6 +49,7 @@ def main() -> None:
     p.add_argument("--legacy-acausal", action="store_true", help="window -100..+500 ms (sees the future)")
     args = p.parse_args()
     configure_logging(level="INFO")
+    torch.manual_seed(args.seed)
     config = MODELS[args.model]
 
     protocol: dict[str, Any] = {
@@ -109,6 +111,7 @@ def main() -> None:
         "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
         "protocol": protocol,
         "max_steps": args.max_steps,
+        "seed": args.seed,
         "batch_size": args.batch_size,
         "train_trials": len(train_ds),
         "val_trials": len(val_ds),
