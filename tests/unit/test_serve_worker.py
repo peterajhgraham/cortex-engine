@@ -26,8 +26,8 @@ def _events(n: int, offset: int = 0) -> list[dict[str, int]]:
 def test_output_independent_of_batch_composition(worker: InferenceWorker) -> None:
     a = {"request_id": "a", "events": _events(16)}
     b = {"request_id": "b", "events": _events(300, offset=7)}
-    solo = worker._run_batch_sync([a])[0]["behavior"]
-    batched = worker._run_batch_sync([b, a])[1]["behavior"]
+    solo = worker.infer([a])[0]["behavior"]
+    batched = worker.infer([b, a])[1]["behavior"]
     assert solo == pytest.approx(batched, abs=1e-5)
 
 
@@ -36,9 +36,9 @@ def test_empty_request_returns_zeros_and_does_not_disturb_others(
     worker: InferenceWorker, empty_pos: int
 ) -> None:
     payloads = [{"request_id": str(i), "events": _events(10, offset=i)} for i in range(3)]
-    reference = worker._run_batch_sync([p for i, p in enumerate(payloads) if i != empty_pos])
+    reference = worker.infer([p for i, p in enumerate(payloads) if i != empty_pos])
     payloads[empty_pos] = {"request_id": "empty", "events": []}
-    out = worker._run_batch_sync(payloads)
+    out = worker.infer(payloads)
     assert out[empty_pos]["behavior"] == [0.0, 0.0]
     others = [r for i, r in enumerate(out) if i != empty_pos]
     for got, want in zip(others, reference, strict=True):
@@ -59,15 +59,15 @@ def test_out_of_range_events_rejected_before_forward(
     worker: InferenceWorker, bad: dict[str, int]
 ) -> None:
     with pytest.raises(ValueError, match=r"outside|must be"):
-        worker._run_batch_sync([{"request_id": "x", "events": [bad]}])
+        worker.infer([{"request_id": "x", "events": [bad]}])
 
 
 def test_large_value_clipped_to_top_bucket(worker: InferenceWorker) -> None:
     top = CORTEX_XS.spike_value_buckets - 1
-    hi = worker._run_batch_sync(
+    hi = worker.infer(
         [{"request_id": "a", "events": [{"neuron_id": 1, "time_bin": 1, "value": 999}]}]
     )
-    cap = worker._run_batch_sync(
+    cap = worker.infer(
         [{"request_id": "a", "events": [{"neuron_id": 1, "time_bin": 1, "value": top}]}]
     )
     assert hi[0]["behavior"] == pytest.approx(cap[0]["behavior"])

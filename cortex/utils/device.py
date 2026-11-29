@@ -1,18 +1,4 @@
-"""Accelerator selection: CUDA → MPS → CPU.
-
-The training pipeline was designed for CUDA, but Apple Silicon dev machines
-have only MPS. We pick the best available backend at runtime so the same
-training command works on a Mac laptop and a CUDA cluster.
-
-Order of preference:
-    1. CUDA (only if explicitly requested or auto-detected)
-    2. MPS  (Apple Silicon GPU via Metal)
-    3. CPU  (always available)
-
-Some torch ops still don't have MPS kernels in torch 2.2; the runtime will
-fall back to CPU per-op when that happens (MPS_FALLBACK env). We log when
-this happens so unexpectedly-slow training doesn't look like a bug.
-"""
+"""Accelerator selection: CUDA, then MPS, then CPU."""
 
 from __future__ import annotations
 
@@ -26,44 +12,26 @@ log = get_logger(__name__)
 
 
 def select_device(preference: str = "auto", local_rank: int = 0) -> torch.device:
-    """Resolve a torch.device given a runtime preference.
+    """Resolve "auto" | "cuda" | "mps" | "cpu" to an available torch.device.
 
-    Args:
-        preference: "auto" | "cuda" | "mps" | "cpu". "auto" picks the best
-            backend present on the host.
-        local_rank: GPU index for multi-GPU CUDA. Ignored for MPS / CPU.
-
-    Returns:
-        torch.device, with a structured log entry recording what was picked.
+    An explicit request for an unavailable backend falls back to CPU (never to
+    the other accelerator), with a warning.
     """
     pref = preference.lower()
-
     if pref in ("auto", "cuda") and torch.cuda.is_available():
         device = torch.device(f"cuda:{local_rank}")
     elif pref in ("auto", "mps") and _mps_ready():
-        # Tell torch to fall back to CPU for ops that lack an MPS kernel
-        # rather than crashing. Only set if the user hasn't already opted out.
+        # Ops without an MPS kernel fall back to CPU instead of raising.
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         device = torch.device("mps")
     else:
-        if pref == "cuda":
-            log.warning("cuda_requested_unavailable_falling_back", target="cpu")
-        elif pref == "mps":
-            log.warning("mps_requested_unavailable_falling_back", target="cpu")
+        if pref not in ("auto", "cpu"):
+            log.warning("device_unavailable_using_cpu", requested=pref)
         device = torch.device("cpu")
-
     log.info("device_selected", device=str(device), preference=pref)
     return device
 
 
 def _mps_ready() -> bool:
-    """torch.backends.mps may be missing on non-mac builds; check defensively."""
-    backend = getattr(torch.backends, "mps", None)
-    if backend is None:
-        return False
-    return bool(backend.is_available()) and bool(backend.is_built())
-
-
-def pin_memory_supported(device: torch.device) -> bool:
-    """pin_memory only works for CUDA; MPS and CPU should leave it off."""
-    return bool(device.type == "cuda")
+    mps = getattr(torch.backends, "mps", None)
+    return bool(mps and mps.is_available() and mps.is_built())

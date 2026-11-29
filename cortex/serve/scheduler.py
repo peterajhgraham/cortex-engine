@@ -1,47 +1,21 @@
-"""Continuous batching scheduler.
+"""Continuous-batching scheduler (torch-free).
 
-How it works
-------------
-Requests arrive via submit() and are placed in an asyncio.PriorityQueue ordered
-by deadline (earliest deadline first).  The scheduler loop:
+Requests wait in a priority queue ordered by deadline (earliest first). The
+loop takes one request, keeps draining for up to `batch_timeout_ms` or until
+`max_batch_size`, runs the batch on the worker, and resolves each caller's
+future with its result.
 
-    1. Blocks until the first request arrives (with a 100 ms watchdog timeout).
-    2. Drains additional requests for up to batch_timeout_ms, building the
-       largest batch that fits within max_batch_size.
-    3. Dispatches the batch to InferenceWorker.run_batch() — this awaits
-       execution in the worker's ThreadPoolExecutor.
-    4. Resolves each request's asyncio.Future with its result slice.
+Spike decoding is a one-shot forward pass per window, not autoregressive, so
+batching is purely for throughput: there are no per-request decode cursors as
+in LLM continuous batching.
 
-Failure handling
-----------------
-A worker exception fails only the batch that raised it; the loop keeps
-running.  Every submit() also has a hard request_timeout_ms safety net, so a
-stalled worker surfaces as RequestTimeoutError instead of a request that
-never returns.  Requests whose caller already gave up are dropped before
-dispatch.  If the loop exits, queued requests are failed and new submits are
-rejected with SchedulerNotRunningError.
-
-Deadline-aware batching
------------------------
-Requests are sorted by deadline in the priority queue.  When budget allows,
-requests nearest their deadline are processed first.  This is soft real-time:
-the scheduler never drops requests, but latency SLO compliance improves at low
-load because the queue doesn't build up behind slower requests.
-
-Admission control
------------------
-If the queue is full (max_queue_size), submit() raises QueueFullError
-immediately rather than blocking indefinitely.  Callers should implement
-backpressure (e.g., return HTTP 429) rather than letting the queue grow
-without bound.
-
-Differences from LLM batching
-------------------------------
-LLM continuous batching packs requests at different autoregressive positions,
-so every request in a batch has a different KV-cache cursor.  Spike decoders
-are non-autoregressive: every request is an independent one-shot forward pass.
-Batching here is purely for throughput — we fan out to workers as wide as
-their GPU can handle.
+Failure model:
+    - a full queue rejects at once (QueueFullError -> HTTP 429)
+    - a worker failure fails only its batch; the loop keeps running
+    - every request has a hard request_timeout_ms (RequestTimeoutError), so a
+      stalled worker surfaces as an error, never as a hung caller
+    - requests whose caller already gave up are skipped
+    - once the loop exits, queued requests fail and new ones are rejected
 """
 
 from __future__ import annotations
@@ -50,7 +24,7 @@ import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -58,59 +32,43 @@ from opentelemetry import trace
 from cortex.serve.metrics import ERROR_COUNTER, QUEUE_DEPTH, QUEUE_WAIT
 from cortex.utils.logging import get_logger
 
-_tracer = trace.get_tracer("cortex.scheduler")
-
 log = get_logger(__name__)
+_tracer = trace.get_tracer("cortex.scheduler")
 
 
 class QueueFullError(Exception):
-    """Raised by submit() when the scheduler queue is at capacity."""
+    """The queue is at max_queue_size."""
 
 
 class RequestTimeoutError(Exception):
-    """Raised by submit() when a request is not resolved within request_timeout_ms.
-
-    This is a safety net, not the SLO: it exists so that a stalled worker or a
-    dead scheduler loop surfaces as an error to the caller instead of an
-    indefinitely pending future.
-    """
+    """No result within request_timeout_ms (a safety net, not the SLO)."""
 
 
 class SchedulerNotRunningError(Exception):
-    """Raised by submit() when the scheduler loop has exited or crashed."""
+    """The scheduler loop has exited."""
+
+
+class BatchWorker(Protocol):
+    async def run_batch(self, payloads: list[Any]) -> list[Any]: ...
 
 
 @dataclass(order=True)
 class Request:
-    """A pending request inside the scheduler's priority queue.
-
-    Sorted by deadline_at so asyncio.PriorityQueue gives deadline-first order.
-    Non-sort fields carry the actual payload and resolution future.
-    """
+    """Queue entry; ordered by deadline only."""
 
     deadline_at: float
-    request_id: str = field(compare=False)
     payload: Any = field(compare=False)
     future: asyncio.Future[Any] = field(compare=False)
     enqueued_at: float = field(default_factory=time.monotonic, compare=False)
-    # Captured OTel context so inference spans are children of the caller's span
     trace_ctx: Any = field(default=None, compare=False)
 
 
 class Scheduler:
-    """Continuous batching scheduler.
-
-    Lifecycle:
-        scheduler = Scheduler(worker, ...)
-        task = asyncio.create_task(scheduler.run())
-        ...
-        await scheduler.stop()
-        task.cancel()
-    """
+    """Usage: `task = create_task(s.run())`, `await s.submit(...)`, `await s.stop()`."""
 
     def __init__(
         self,
-        worker: Any,
+        worker: BatchWorker,
         max_batch_size: int = 32,
         max_queue_size: int = 256,
         batch_timeout_ms: float = 5.0,
@@ -119,16 +77,17 @@ class Scheduler:
     ) -> None:
         self.worker = worker
         self.max_batch_size = max_batch_size
-        self.max_queue_size = max_queue_size
-        self.batch_timeout_s = batch_timeout_ms / 1000.0
+        self.batch_timeout_s = batch_timeout_ms / 1000
         self.default_deadline_ms = default_deadline_ms
-        self.request_timeout_s = request_timeout_ms / 1000.0
-
+        self.request_timeout_s = request_timeout_ms / 1000
         self.queue: asyncio.PriorityQueue[Request] = asyncio.PriorityQueue(maxsize=max_queue_size)
         self._stop = asyncio.Event()
-        self._n_batches_processed = 0
-        self._running = False
         self._exited = False
+        self._n_batches = 0
+
+    @property
+    def queue_depth(self) -> int:
+        return self.queue.qsize()
 
     async def submit(
         self,
@@ -136,98 +95,69 @@ class Scheduler:
         deadline_ms: float | None = None,
         request_id: str | None = None,
     ) -> Any:
-        """Enqueue a request and await its result.
-
-        Args:
-            payload:      Arbitrary dict passed through to the worker.
-            deadline_ms:  Time budget from now in ms.  Default: 30 ms.
-            request_id:   Caller-supplied ID for tracing; auto-generated if None.
-
-        Returns:
-            Whatever the worker returns for this request.
+        """Enqueue a request and wait for the worker's result for it.
 
         Raises:
-            QueueFullError:           if max_queue_size is reached.
-            RequestTimeoutError:      if no result arrives within request_timeout_ms.
-            SchedulerNotRunningError: if the run() loop has exited.
+            QueueFullError, RequestTimeoutError, SchedulerNotRunningError,
+            or whatever the worker raised for this batch.
         """
         if self._exited:
             ERROR_COUNTER.labels(error_type="scheduler_not_running").inc()
             raise SchedulerNotRunningError("scheduler loop has exited")
-        if request_id is None:
-            request_id = str(uuid.uuid4())
-
-        deadline_budget = deadline_ms if deadline_ms is not None else self.default_deadline_ms
-        deadline_at = time.monotonic() + (deadline_budget / 1000.0)
-
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Any] = loop.create_future()
-
-        req = Request(
-            deadline_at=deadline_at,
-            request_id=request_id,
-            payload=payload,
-            future=future,
-            trace_ctx=otel_context.get_current(),
-        )
-
-        # Admission control: fail fast rather than block on a full queue
         if self.queue.full():
             ERROR_COUNTER.labels(error_type="queue_full").inc()
-            raise QueueFullError(f"scheduler queue at capacity ({self.max_queue_size}); try again")
+            raise QueueFullError(f"scheduler queue at capacity ({self.queue.maxsize}); try again")
 
-        self.queue.put_nowait(req)
+        budget_ms = self.default_deadline_ms if deadline_ms is None else deadline_ms
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self.queue.put_nowait(
+            Request(
+                deadline_at=time.monotonic() + budget_ms / 1000,
+                payload=payload,
+                future=future,
+                trace_ctx=otel_context.get_current(),
+            )
+        )
         QUEUE_DEPTH.set(self.queue.qsize())
         try:
-            # shield() so a timeout here does not cancel the future out from
-            # under the scheduler; we cancel it explicitly so run() skips it.
-            return await asyncio.wait_for(asyncio.shield(future), timeout=self.request_timeout_s)
+            # shield: the timeout must not cancel the future under the scheduler;
+            # we cancel it ourselves so the loop skips it.
+            return await asyncio.wait_for(asyncio.shield(future), self.request_timeout_s)
         except TimeoutError as exc:
             future.cancel()
             ERROR_COUNTER.labels(error_type="request_timeout").inc()
+            rid = request_id or str(uuid.uuid4())
             raise RequestTimeoutError(
-                f"request {request_id} not resolved within {self.request_timeout_s * 1000:.0f} ms"
+                f"request {rid} not resolved within {self.request_timeout_s * 1000:.0f} ms"
             ) from exc
 
     async def run(self) -> None:
-        """Main scheduler loop.  Run as an asyncio background task.
-
-        Each batch is processed in isolation: a failure in one batch fails only
-        that batch's futures, never the loop itself.  A crashed loop would leave
-        every subsequent submit() pending forever, which is the worst possible
-        failure mode for a latency-critical service.
-        """
-        log.info(
-            "scheduler_started",
-            max_batch_size=self.max_batch_size,
-            batch_timeout_ms=self.batch_timeout_s * 1000,
-            default_deadline_ms=self.default_deadline_ms,
-        )
-        self._running = True
+        """The batching loop. Run as a background task."""
+        log.info("scheduler_started", max_batch_size=self.max_batch_size)
         try:
             while not self._stop.is_set():
-                batch = await self._collect_batch()
-                if batch:
+                if batch := await self._collect_batch():
                     await self._dispatch(batch)
         finally:
-            self._running = False
             self._exited = True
-            self._fail_pending(SchedulerNotRunningError("scheduler stopped"))
-            log.info("scheduler_stopped", total_batches=self._n_batches_processed)
+            while not self.queue.empty():
+                req = self.queue.get_nowait()
+                if not req.future.done():
+                    req.future.set_exception(SchedulerNotRunningError("scheduler stopped"))
+            log.info("scheduler_stopped", total_batches=self._n_batches)
+
+    async def stop(self) -> None:
+        """Ask the loop to exit after the current batch."""
+        self._stop.set()
 
     async def _collect_batch(self) -> list[Request]:
-        """Block (with a 100 ms watchdog) for one request, then drain for batch_timeout."""
+        """Wait (100 ms watchdog) for one request, then drain for batch_timeout."""
         try:
-            first = await asyncio.wait_for(self.queue.get(), timeout=0.1)
+            batch = [await asyncio.wait_for(self.queue.get(), timeout=0.1)]
         except TimeoutError:
             return []
-
-        batch = [first]
         deadline = time.monotonic() + self.batch_timeout_s
-        while len(batch) < self.max_batch_size:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        while len(batch) < self.max_batch_size and (remaining := deadline - time.monotonic()) > 0:
             try:
                 batch.append(await asyncio.wait_for(self.queue.get(), timeout=remaining))
             except TimeoutError:
@@ -237,32 +167,22 @@ class Scheduler:
         now = time.monotonic()
         for req in batch:
             QUEUE_WAIT.observe(now - req.enqueued_at)
-        # Callers that already gave up (timeout / disconnect) are dropped here
-        # so we never spend GPU time on a result nobody will read.
         return [r for r in batch if not r.future.done()]
 
     async def _dispatch(self, batch: list[Request]) -> None:
-        """Run one batch on the worker and resolve its futures."""
-        payloads = [r.payload for r in batch]
-        # Attach the first request's trace context so the inference span is
-        # a child of the caller's HTTP handler span.
-        ctx_token = None
-        if batch[0].trace_ctx is not None:
-            ctx_token = otel_context.attach(batch[0].trace_ctx)
+        """Run one batch and resolve its futures; a failure fails only this batch."""
+        token = otel_context.attach(batch[0].trace_ctx) if batch[0].trace_ctx else None
         try:
             with _tracer.start_as_current_span(
-                "scheduler.dispatch",
-                attributes={"batch_size": len(batch)},
+                "scheduler.dispatch", attributes={"batch_size": len(batch)}
             ):
-                results = await self.worker.run_batch(payloads)
+                results = await self.worker.run_batch([r.payload for r in batch])
             if len(results) != len(batch):
                 raise RuntimeError(
                     f"worker returned {len(results)} results for a batch of {len(batch)}"
                 )
-        # Batch-isolation boundary: any worker failure (CUDA error, bad payload,
-        # shape bug) must be routed to this batch's callers rather than kill the
-        # loop.  The exception object is forwarded unchanged so callers keep the
-        # original type and context.
+        # Batch-isolation boundary: whatever the worker raised (CUDA error, bad
+        # payload, bug) goes to this batch's callers unchanged; the loop survives.
         except Exception as exc:
             log.error("worker_error", error=repr(exc), batch_size=len(batch))
             ERROR_COUNTER.labels(error_type="worker_error").inc()
@@ -271,35 +191,10 @@ class Scheduler:
                     req.future.set_exception(exc)
             return
         finally:
-            if ctx_token is not None:
-                otel_context.detach(ctx_token)
+            if token is not None:
+                otel_context.detach(token)
 
         for req, result in zip(batch, results, strict=True):
             if not req.future.done():
                 req.future.set_result(result)
-
-        self._n_batches_processed += 1
-        log.debug("batch_dispatched", batch_size=len(batch), n_total=self._n_batches_processed)
-
-    def _fail_pending(self, exc: Exception) -> None:
-        """Fail every request still sitting in the queue (used on shutdown)."""
-        while not self.queue.empty():
-            req = self.queue.get_nowait()
-            if not req.future.done():
-                req.future.set_exception(exc)
-
-    async def stop(self) -> None:
-        """Signal the run() loop to exit after the current batch."""
-        self._stop.set()
-
-    @property
-    def queue_depth(self) -> int:
-        return self.queue.qsize()
-
-    @property
-    def running(self) -> bool:
-        return self._running
-
-    @property
-    def batches_processed(self) -> int:
-        return self._n_batches_processed
+        self._n_batches += 1

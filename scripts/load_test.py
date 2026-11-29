@@ -105,10 +105,11 @@ def _hardware_label(device: Any) -> str:
 
 def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tuple[Any, Any]:
     from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
-    from cortex.serve.worker import InferenceWorker, _detect_device, load_model
+    from cortex.serve.worker import InferenceWorker, load_model
+    from cortex.utils.device import select_device
 
     config = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}[model_name]
-    device = _detect_device()
+    device = select_device()
     model = load_model(config, checkpoint_path=checkpoint, device=device)
     worker = InferenceWorker(model=model, config=config, device=device, max_batch_size=max_batch)
     worker.warmup(3)
@@ -120,13 +121,13 @@ def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tu
 
 def run_naive(worker: Any, n_requests: int, n_events: int, warmup: int) -> dict[str, Any]:
     for i in range(warmup):
-        worker._run_batch_sync([_make_payload(f"w{i}", n_events, seed=10_000 + i)])
+        worker.infer([_make_payload(f"w{i}", n_events, seed=10_000 + i)])
     latencies: list[float] = []
     t_wall = time.perf_counter()
     for i in range(n_requests):
         payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
         t0 = time.perf_counter()
-        worker._run_batch_sync([payload])
+        worker.infer([payload])
         latencies.append((time.perf_counter() - t0) * 1000)
     total_s = time.perf_counter() - t_wall
     return {
