@@ -15,7 +15,8 @@ Reports and raw JSON:
 | Wiener, 12×50 ms history | 0.671 | **0.697** |
 | GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
 | Vanilla Transformer, 4×256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-S (24.8 M) | pending, see below | 0.597 |
+| Cortex-XS (4.8 M) | 0.617 | — |
+| Cortex-S (24.8 M) | 0.623 | 0.597 |
 
 GRU and Transformer: mean ± std over 3 seeds, 20 epochs, fixed hyperparameters,
 no early stopping (val is used once per seed, after training).
@@ -74,18 +75,26 @@ are NaN, and sliding windows whose target falls in a gap are dropped. Regression
 tests cover both. **The sliding-window numbers above are invalid and need to be
 re-run.** They are not reproduced here.
 
-## Cortex-S under the causal protocol
+## Cortex under the causal protocol
 
-The existing checkpoint was trained on the acausal window, so it cannot be scored
-on the causal protocol. A causal Cortex-S needs retraining with the same
-hyperparameters (2,000 steps, batch 32, lr 3e-4, warmup 200):
+Trained with `make train-xs` / `make train-s` (2,000 steps, batch 32, lr 3e-4,
+warmup 200, seed 0) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val
+R² is the final-step value, not the best one; val is not used for model selection.
 
-```bash
-make train-s        # scripts/train_benchmark.py, causal by default
-python scripts/eval_trial_aligned.py --checkpoint benchmarks/training/cortex_s_final.pt
-```
+| Step | Cortex-XS train / val MSE | val R² | Cortex-S train / val MSE | val R² |
+|---|---|---|---|---|
+| 500 | 0.664 / 0.530 | 0.476 | 0.596 / 0.571 | 0.433 |
+| 1,000 | 0.485 / 0.534 | 0.470 | 0.176 / 0.368 | 0.636 |
+| 1,500 | 0.265 / 0.378 | 0.626 | 0.020 / 0.368 | 0.637 |
+| 2,000 | 0.087 / 0.387 | **0.617** | 0.016 / 0.382 | **0.623** |
 
-Pending: about 2 min on an A10, or about 4 h on the 4-core CPU used for this page.
+(Train MSE is the loss on a single batch at that step, so it is noisy; the trend is not.)
+
+Both sizes land below every baseline, the linear decoder included. Cortex-S drives
+its training loss to near zero while validation MSE stops improving at step 1,000:
+with 1,721 training trials and one target per trial, the model memorises. The
+5× smaller XS overfits less but learns less. Each run is a single seed; the
+Transformer baseline's seed spread (±0.02) is a reminder that this is one draw.
 
 ## GRU and Transformer baselines
 
@@ -104,9 +113,9 @@ because 1e-3 diverged in a one-epoch timing check.
 - The Transformer's seed spread (±0.02–0.03) is as large as some of the gaps
   between models, so differences under ~0.03 should not be read as rankings.
 
-## Cortex-XS / Cortex-M
+## Cortex-M
 
-Not yet trained under either trial-aligned protocol: `make train-xs`, `make train-m`.
+Not trained: with Cortex-S already overfitting, a 3× larger model is not the next experiment.
 
 ## Reproduce
 
