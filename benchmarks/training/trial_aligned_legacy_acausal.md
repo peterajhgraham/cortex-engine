@@ -22,7 +22,7 @@ Raw numbers: `trial_aligned_legacy_acausal.json`.
 | Wiener, 12×50 ms history bins | 0.6968 | 1644 features, CV alpha = 10 |
 | GRU (2-layer bidirectional, 128 hidden, lr 1e-3) | 0.5423 ± 0.0165 | 502 K params, 20 epochs, mean ± std over 3 seeds |
 | Vanilla Transformer (4 layers, 256 dim, lr 3e-4) | 0.6459 ± 0.0295 | 3226 K params, 20 epochs, mean ± std over 3 seeds |
-| Cortex-S | 0.5972 | checkpoint `cortex_s_final.pt (git 5150c7a)` |
+| Cortex-S (24.8 M params) | 0.5972 | checkpoint `cortex_s_final.pt (git 5150c7a)` |
 
 Ridge alpha is chosen by 5-fold CV on the train split; val is used only once.
 All Wiener fits include an intercept.
