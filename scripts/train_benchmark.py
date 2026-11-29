@@ -36,13 +36,14 @@ log = get_logger(__name__)
 
 
 def build_loaders(
-    nwb_path: str, batch_size: int
+    nwb_path: str, batch_size: int, protocol: dict
 ) -> tuple[DataLoader, DataLoader]:
     train_ds, val_ds = build_trial_aligned_datasets(
         nwb_path=Path(nwb_path),
         bin_size_ms=5,
-        pre_onset_ms=100,
-        post_onset_ms=500,
+        window_ms=protocol["window_ms"],
+        target_offset_ms=protocol["target_offset_ms"],
+        post_target_ms=protocol["post_target_ms"],
         max_neurons=CORTEX_S.max_neurons,
         spike_value_buckets=CORTEX_S.spike_value_buckets,
     )
@@ -66,14 +67,27 @@ def main() -> None:
         help="Path to the MC_Maze NWB file (train+behavior variant).",
     )
     parser.add_argument("--out", default="benchmarks/training/results_raw.json")
+    parser.add_argument("--window-ms", type=int, default=600)
+    parser.add_argument("--target-offset-ms", type=int, default=0)
+    parser.add_argument(
+        "--legacy-acausal",
+        action="store_true",
+        help="original protocol: window -100..+500 ms around onset (sees post-target spikes)",
+    )
     args = parser.parse_args()
+    protocol = {
+        "window_ms": 600 if args.legacy_acausal else args.window_ms,
+        "target_offset_ms": args.target_offset_ms,
+        "post_target_ms": 500 if args.legacy_acausal else 0,
+    }
+    protocol["causal"] = protocol["post_target_ms"] == 0
 
     device = select_device(preference=args.device)
     log.info("benchmark_start", device=str(device), max_steps=args.max_steps, model_params=f"{sum(p.numel() for p in CortexModel(CORTEX_S).parameters())/1e6:.1f}M")
 
     log.info("loading_data", nwb_path=args.nwb_path)
     t0 = time.time()
-    train_loader, val_loader = build_loaders(args.nwb_path, args.batch_size)
+    train_loader, val_loader = build_loaders(args.nwb_path, args.batch_size, protocol)
     log.info("data_loaded", train_trials=len(train_loader.dataset),  # type: ignore[arg-type]
              val_trials=len(val_loader.dataset), elapsed_s=f"{time.time()-t0:.1f}")  # type: ignore[arg-type]
 
@@ -146,6 +160,8 @@ def main() -> None:
         "model": "Cortex-S",
         "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
         "device": str(device),
+        "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
+        "protocol": protocol,
         "max_steps": args.max_steps,
         "batch_size": args.batch_size,
         "final_r2_velocity": eval_log[-1]["r2_velocity"] if eval_log else None,
@@ -164,7 +180,10 @@ def main() -> None:
     out_path.write_text(json.dumps(summary, indent=2))
 
     ckpt_path = out_path.parent / "cortex_s_final.pt"
-    torch.save({"model_state_dict": model.state_dict(), "config": CORTEX_S}, ckpt_path)
+    torch.save(
+        {"model_state_dict": model.state_dict(), "config": CORTEX_S, "protocol": protocol},
+        ckpt_path,
+    )
     log.info("checkpoint_saved", path=str(ckpt_path))
 
     log.info("benchmark_complete", out=str(out_path), final_r2=eval_log[-1]["r2_velocity"] if eval_log else "N/A", total_s=f"{total_elapsed:.0f}")
