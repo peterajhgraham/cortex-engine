@@ -161,7 +161,7 @@ worker.
 
 ### Load a new model checkpoint
 
-1. Train: `make train-s` or custom config
+1. Train: `make train-s` (or `train-xs`, `train-m`; `train-fsdp` for multi-GPU)
 2. Validate on held-out set: `PYTHONPATH=. .venv/bin/python -m cortex.training.eval --checkpoint <path>`
 3. Set `CORTEX_CHECKPOINT=/app/checkpoints/<new>.pt` and trigger a rolling restart
 
