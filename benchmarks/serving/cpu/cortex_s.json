@@ -1,0 +1,62 @@
+{
+  "meta": {
+    "date": "2026-11-29",
+    "hardware": "cpu (x86_64, 4 threads)",
+    "model": "s",
+    "weights": "random",
+    "n_events": 256,
+    "n_requests": 400,
+    "warmup": 32,
+    "argv": "--compare --model s --concurrency 8 --requests 400 --warmup-requests 32 --output benchmarks/serving/cpu/cortex_s.md"
+  },
+  "runs": [
+    {
+      "mode": "naive_sequential_batch1",
+      "concurrency": 1,
+      "successes": 400,
+      "failures": 0,
+      "throughput_rps": 27.4,
+      "total_s": 14.58,
+      "latency_ms": {
+        "count": 400,
+        "mean": 36.18,
+        "min": 30.81,
+        "p50": 34.54,
+        "p75": 37.81,
+        "p90": 43.0,
+        "p95": 44.72,
+        "p99": 49.24,
+        "max": 55.73
+      },
+      "batch_sizes": {
+        "1": 400
+      }
+    },
+    {
+      "mode": "scheduler",
+      "concurrency": 8,
+      "max_batch": 32,
+      "batch_timeout_ms": 5.0,
+      "successes": 400,
+      "failures": 0,
+      "failure_types": {},
+      "throughput_rps": 31.9,
+      "total_s": 12.54,
+      "latency_ms": {
+        "count": 400,
+        "mean": 250.47,
+        "min": 224.8,
+        "p50": 247.69,
+        "p75": 257.68,
+        "p90": 271.48,
+        "p95": 283.84,
+        "p99": 306.96,
+        "max": 307.01
+      },
+      "batch_sizes": {
+        "8": 50
+      },
+      "mean_batch_size": 8.0
+    }
+  ]
+}

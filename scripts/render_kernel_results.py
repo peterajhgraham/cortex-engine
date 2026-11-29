@@ -82,7 +82,7 @@ def _xattn(d: dict[str, Any]) -> list[str]:
         f"**Verdict:** slower than dense SDPA in {len(rows) - len(wins)}/{len(rows)} shapes "
         f"(0.27–0.9×); faster only for: {win_desc} "
         f"({max((w['speedup_vs_sdpa'] for w in wins), default=0):.2f}×). The previously "
-        f"quoted \"up to 27×\" ({best_ref:.1f}× in this data) was measured against the eager reference, not SDPA.",
+        f'quoted "up to 27×" ({best_ref:.1f}× in this data) was measured against the eager reference, not SDPA.',
         "",
         "Why it loses: at Cortex-S shapes (L=256, E=512, Dh=64) cross-attention is small and",
         "launch- and occupancy-bound. FlashAttention's tuned kernel at full density beats a",
