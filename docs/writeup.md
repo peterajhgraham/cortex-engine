@@ -14,7 +14,7 @@ The SLO target (p99 < 30 ms) was not met on the development hardware. All benchm
 
 ## Update, November 2026: what a full re-measurement found
 
-After the first GPU runs, a line-by-line review re-measured every headline on real data. Several
+After the A10 runs, a line-by-line review re-measured every headline on real data. Several
 conclusions in the original post below do not survive, and I've left them in place
 with correction notes rather than quietly editing history. The short version:
 
@@ -27,7 +27,7 @@ with correction notes rather than quietly editing history. The short version:
 - **The sliding-window "R² ≈ 0" was a data bug, not a property of rest periods.** Hand
   velocity is recorded only during trials (2,294 gaps). The loader binned it by array
   position, so velocity drifted up to 128 s out of register with the spikes.
-- **Serving.** The GPU load test that reported 255 req/s and a ~28 ms p99 called the
+- **Serving.** The A10 load test that reported 255 req/s and a ~28 ms p99 called the
   worker directly with batch size 1 and never went through the scheduler. The harness
   now measures the real path. On CPU, batching gives only 1.15×, which is expected when one
   request already saturates the cores. The A10 rerun is pending.
@@ -278,10 +278,10 @@ Naive sequential baseline (batch=1, no scheduler): ~15 req/s. The 10.5× improve
 
 The p99 SLO target (< 30 ms) is not met. On MPS a batch-16 forward pass takes ~62 ms; the p50 reflects this directly. On A10, the same batch takes ~5–8 ms, which puts estimated p99 under 25 ms at this load. The infrastructure to hit the target exists; the hardware to validate it does not.
 
-> **Update (2026-11).** A later GPU run (model not recorded) reported 255 req/s with p50 27 ms and "≈ 28 ms
+> **Update (2026-11).** A later A10 run reported 255 req/s with p50 27 ms and "≈ 28 ms
 > steady-state p99". That harness bypassed the scheduler (every request was batch 1,
 > serialized), and its measured p99 was 261 ms. What it does show is a ≈ 3.9 ms batch-1
-> forward on that GPU. `scripts/load_test.py --compare` now measures naive vs scheduler
+> forward on the A10. `scripts/load_test.py --compare` now measures naive vs scheduler
 > through the real path. On a 4-core CPU the ratio is 1.15×, and the A10 rerun is pending.
 
 ---

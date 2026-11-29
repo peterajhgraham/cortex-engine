@@ -3,9 +3,9 @@
 One place for every number in the repo. Each row links to the full report, which has
 raw JSON, hardware, and the command that produced it.
 
-GPU labels: kernel rows are A10 because the benchmark recorded `torch.cuda.get_device_name()`.
-The earlier serving and training runs recorded only "cuda", so they are labelled "model not recorded".
-Pending rows name the A10 because that is the SLO's target hardware.
+GPU provenance: kernel rows recorded `NVIDIA A10` automatically. The earlier serving and
+training runs logged only "cuda"; that they ran on an A10 is per the author. Current
+scripts record the device name.
 
 Status key: **measured** = produced by the linked script on the stated hardware;
 **derived** = computed from recorded timings, no new run; **pending** = needs the
@@ -20,15 +20,15 @@ or mis-measured, kept for the record.
 | Decoding | Wiener (mean rate), causal | 0.649 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Cortex-S, causal | — | A10 | pending (retrain) | [training](benchmarks/training/results.md) |
 | Decoding | Wiener (history bins), legacy acausal | **0.697** R² | CPU | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
-| Decoding | Cortex-S, legacy acausal | 0.597 R² | CPU eval; trained on a CUDA GPU (model not recorded) | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
+| Decoding | Cortex-S, legacy acausal | 0.597 R² | CPU eval of A10-trained ckpt | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | "Cortex-S 0.60 beats Wiener 0.48" | — | — | superseded: baseline under-fit | [training](benchmarks/training/results.md) |
 | Decoding | Sliding-window R² ≈ 0 (all models) | — | — | superseded: loader misalignment bug | [training](benchmarks/training/results.md) |
 | Serving | Cortex-S naive / scheduler throughput, c=8 | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S scheduler p50 / p99, c=8 | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-XS naive / scheduler, c=8 | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-S batch-1 forward | ≈ 3.9 ms | CUDA GPU (model not recorded) | derived | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S batch-1 forward | ≈ 3.9 ms | A10 | derived | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S p99 through scheduler | — | A10 | pending | [serving](benchmarks/serving/results.md) |
-| Serving | "255 req/s, p99 ≈ 28 ms" | — | CUDA GPU (model not recorded) | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
+| Serving | "255 req/s, p99 ≈ 28 ms" | — | A10 | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
 | Kernel | Sparse cross-attn vs SDPA | 0.27–0.9×; 1.57× at one shape | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused RMSNorm+linear vs eager | 0.78–1.87× | A10 | measured | [kernels](benchmarks/kernels/results.md) |
