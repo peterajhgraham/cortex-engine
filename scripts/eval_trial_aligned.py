@@ -140,8 +140,8 @@ def run_cortex_s(val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.de
     from cortex.models import CortexModel
     from cortex.training.eval import evaluate
 
-    model = CortexModel(CORTEX_S).to(device)
     state = torch.load(str(checkpoint), map_location=device, weights_only=False)
+    model = CortexModel(state.get("config", CORTEX_S)).to(device)  # architecture saved with weights
     meta = state.get("protocol") if isinstance(state, dict) else None
     expected = _protocol_of(val_ds)
     if meta is not None and {k: meta.get(k) for k in expected} != expected:
