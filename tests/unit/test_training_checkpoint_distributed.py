@@ -42,7 +42,7 @@ def _worker(rank: int, port: int, ckpt_dir: str) -> None:
         _checkpoint(Path(ckpt_dir), "t", model, opt, TrainState(7, 1, 0.5), wandb_run=None)
 
         fresh = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 2))
-        state = load_checkpoint(Path(ckpt_dir), fresh)
+        state = load_checkpoint(Path(ckpt_dir) / "t", fresh)
         for a, b in zip(model.parameters(), fresh.parameters(), strict=True):
             assert torch.equal(a, b)
         assert state["step"] == 7
@@ -66,4 +66,4 @@ def test_sharded_checkpoint_all_ranks_no_deadlock(tmp_path: Path) -> None:
         p.kill()
     assert not hung, "checkpoint save/load deadlocked"
     assert all(p.exitcode == 0 for p in procs), [p.exitcode for p in procs]
-    assert (tmp_path / "ckpt" / "shards").exists()
+    assert (tmp_path / "ckpt" / "t" / "shards").exists()
