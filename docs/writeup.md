@@ -12,6 +12,39 @@ The SLO target (p99 < 30 ms) was not met on the development hardware. All benchm
 
 ---
 
+## Update, November 2026: what a full re-measurement found
+
+After the A10 runs, a line-by-line review re-measured every headline on real data. Several
+conclusions in the original post below do not survive, and I've left them in place
+with correction notes rather than quietly editing history. The short version:
+
+- **Decoding.** Cortex-S's 0.60 R² reproduces exactly, but the 0.48 Wiener baseline it
+  "beat" was under-fit: it had no intercept and too strong a ridge penalty. With
+  cross-validated alpha and 50 ms spike-history features, a linear decoder scores **0.70**
+  on the same protocol. That protocol also let the model see 500 ms of activity *after*
+  the predicted moment. The default is now causal, where Wiener scores 0.67 and a
+  causal Cortex-S still needs retraining.
+- **The sliding-window "R² ≈ 0" was a data bug, not a property of rest periods.** Hand
+  velocity is recorded only during trials (2,294 gaps). The loader binned it by array
+  position, so velocity drifted up to 128 s out of register with the spikes.
+- **Serving.** The A10 load test that reported 255 req/s and a ~28 ms p99 called the
+  worker directly with batch size 1 and never went through the scheduler. The harness
+  now measures the real path. On CPU, batching gives only 1.15×, which is expected when one
+  request already saturates the cores. The A10 rerun is pending.
+- **Kernels.** The "27×" sparse cross-attention figure was against an eager reference.
+  Against SDPA, which is what the model runs, the kernel is slower in 14 of 15 shapes.
+- **INT8 holds up.** Measured on the trained checkpoint and real trials, weight-only and
+  W8A8 INT8 both stay within 0.02% R² of bf16.
+- **Bugs fixed:** the `/stream` WebSocket endpoint never worked (a TypeError on connect);
+  an out-of-range neuron id could device-assert the GPU; a typo in the checkpoint path silently
+  served random weights; and sharded checkpointing deadlocked with more than one rank.
+
+Current numbers live in [`BENCHMARKS.md`](../BENCHMARKS.md). The lesson I'd put at
+the top of this post now: **the baseline deserves as much tuning effort as the model,
+and every benchmark harness needs a test that it measures the path it claims to.**
+
+---
+
 ## 1. Why This Project
 
 The latency budget for a closed-loop brain-computer interface is real: research systems target under 50 ms end-to-end from neural signal acquisition to decoded output. Exceed that and the feedback loop degrades; the user experiences lag. It is one of the few ML applications where the inference latency SLO is set by physiology rather than product convenience.
@@ -99,6 +132,14 @@ The NLB protocol evaluates on **trial-aligned windows**: extract a fixed window 
 
 Cortex-S outperforms all three baselines under the same evaluation protocol — which validates the training infrastructure — but the numbers are not comparable to the NLB leaderboard. Implementing trial-aligned evaluation is the right next step and is straightforward from the trials table in the NWB file.
 
+> **Correction (2026-11).** The explanation above is wrong. R² divides by target
+> variance, so rest periods cannot push a working decoder to zero. The real cause:
+> MC_Maze `hand_vel` has 2,294 inter-trial gaps, and `_resample_to_bins` binned it by
+> array position while spikes were binned by time. That drifted velocity 15 s off the
+> spikes 10% of the way into the recording and 128 s off by 90%. Every model was
+> regressing onto unrelated velocity. It is fixed in `velocity_on_bin_grid`, and these
+> four numbers are void.
+
 ---
 
 ## 4. Phase 2: Profiling First
@@ -160,6 +201,14 @@ At Cortex-S scale (M=8192 tokens in a batch-of-32, K=512, bfloat16): each fused 
 
 Performance numbers for all three kernels are pending CUDA hardware.
 
+> **Update (2026-11): measured on an A10.** The fused tokenizer is slower at batch ≤ 4
+> (0.64–0.79×) and faster at batch ≥ 16 (up to 7.9×). The sparse cross-attention
+> kernel loses to SDPA/FlashAttention in 14 of 15 shapes (0.27–0.9×) and wins only at
+> E=2048 with 25% tile density (1.57×). Fused RMSNorm+linear is 0.78–1.87× and slower at
+> the B×L=8192 projections. Also, the model uses LayerNorm, so the RMSNorm kernel
+> does not apply as-is. Only the tokenizer is wired in, behind a flag. See
+> [`benchmarks/kernels/results.md`](../benchmarks/kernels/results.md).
+
 ---
 
 ## 5. INT8 Quantization
@@ -179,6 +228,12 @@ Max absolute output difference vs float32: **0.003** across 100 evaluation batch
 
 The "synthetic calibration data" qualifier matters. The calibration script was written to ingest real MC_Maze data from a trained checkpoint. No converged checkpoint existed at calibration time (training ran for only 2000 steps), so calibration ran on randomly-initialized weights and synthetic spike events. The memory reduction and output fidelity numbers are real — they reflect actual INT8 precision quantization on the model architecture. The accuracy comparison (fp32 vs INT8 R² on real data) requires a trained checkpoint and is not yet measured.
 
+> **Update (2026-11): measured.** On the trained Cortex-S checkpoint with 574 real val
+> trials and calibration on 256 train trials: bf16 0.5972 R², INT8 weight-only 0.5973,
+> INT8 W8A8 (calibrated per-tensor activations, fake-quantized) 0.5973. Both are within
+> 0.02% of bf16. One caveat about the design above: the activation scales were computed
+> but never used, so the "calibration" did nothing until W8A8 mode was added.
+
 ---
 
 ## 6. Phase 3: Inference Engine
@@ -195,9 +250,18 @@ The deadline-aware priority queue is a real-time constraint: BCI requests that w
 
 `InferenceWorker` owns the model and dispatches batches inside a `ThreadPoolExecutor` (one thread, one GPU). The async event loop stays responsive; it never blocks on GPU computation. On CUDA, two streams (`compute_stream` + `copy_stream`) overlap host-to-device transfer of batch N+1 with the GPU computation of batch N. On MPS, the overlap is not possible (MPS is single-queue); the worker falls back to synchronous mode.
 
+> **Correction (2026-11).** There was no N+1 overlap. The scheduler awaits each batch
+> before forming the next one, so the copy stream only ever carried the current batch,
+> synchronously. The worker now uses one compute stream with pinned non-blocking H2D,
+> and real overlap is listed as roadmap work (a pipelined scheduler).
+
 ### Streaming KV cache
 
 For streaming BCI inference, consecutive decode windows share 91.6% of their content: a 600 ms window with 50 ms stride overlaps by 550 ms with the previous window. Recomputing the spike token embeddings for the overlapping events is pure waste. `StreamingKVCache` implements a paged cache (pre-allocated pool tensor of shape `(num_pages, page_size, hidden_dim)`) keyed by `(session_id, bin_start)`, with LRU eviction when the pool is full. This mirrors the vLLM paged-attention design: fixed page size eliminates fragmentation; the pool is pre-allocated to avoid runtime allocation.
+
+> **Correction (2026-11).** No request path uses the cache yet. It caches tokenizer
+> embeddings, which cost about 1% of the forward pass. Caching the cross-attention K/V would be
+> worth doing.
 
 ### Load test results (MPS)
 
@@ -213,6 +277,12 @@ In-process load test (scheduler + worker, no HTTP overhead), 200 requests, concu
 Naive sequential baseline (batch=1, no scheduler): ~15 req/s. The 10.5× improvement comes almost entirely from batching amortization — 16 concurrent requests coalesce into a single batch-16 forward pass that takes ~62 ms total instead of 16 × 62 ms = 992 ms.
 
 The p99 SLO target (< 30 ms) is not met. On MPS a batch-16 forward pass takes ~62 ms; the p50 reflects this directly. On A10, the same batch takes ~5–8 ms, which puts estimated p99 under 25 ms at this load. The infrastructure to hit the target exists; the hardware to validate it does not.
+
+> **Update (2026-11).** A later A10 run reported 255 req/s with p50 27 ms and "≈ 28 ms
+> steady-state p99". That harness bypassed the scheduler (every request was batch 1,
+> serialized), and its measured p99 was 261 ms. What it does show is a ≈ 3.9 ms batch-1
+> forward on the A10. `scripts/load_test.py --compare` now measures naive vs scheduler
+> through the real path. On a 4-core CPU the ratio is 1.15×, and the A10 rerun is pending.
 
 ---
 
@@ -258,6 +328,9 @@ The Helm chart (`ops/helm/cortex-engine/`) has Deployment, Service, and ServiceM
 | p99 latency (MPS) | 358.5 ms | Below 30 ms target requires CUDA |
 | Kernel perf numbers | Pending | CUDA hardware required |
 
+> **Superseded (2026-11).** See the update at the top of the post and
+> [`BENCHMARKS.md`](../BENCHMARKS.md) for current numbers.
+
 ---
 
 ## 9. What I Would Do Differently
@@ -272,9 +345,18 @@ The Helm chart (`ops/helm/cortex-engine/`) has Deployment, Service, and ServiceM
 
 **FSDP on single GPU is infrastructure fiction.** Running FSDP with `world_size=1` is equivalent to running without FSDP. The training code initializes `init_process_group`, calls `fully_shard`, and shards checkpoints — all correctly — but none of that code path exercises the actual distributed communication. To validate FSDP, you need at least two GPUs or a simulated multi-process setup. The infrastructure is correct-by-construction (using the same APIs that a real multi-GPU job would use), but "tested FSDP" would be overclaiming.
 
+> **Update (2026-11).** It was worse than untested. The training loop called the sharded
+> save on rank 0 only, and `dcp.save` is a collective, so any multi-rank run would have
+> deadlocked at its first checkpoint. It is fixed, and a two-process gloo test now
+> exercises save and load.
+
 **Docker on the dev machine should have been set up from day one.** The docker-compose stack is designed, written, and structurally correct, but it has never run end-to-end. Not having Docker on the development machine was a known constraint from the start; the correct response was to set up a remote machine for compose testing rather than deferring it. A CI pipeline running `docker compose up --wait` and `curl /health` would have caught any issues immediately.
 
 **The masked spike pretraining head is implemented but unused.** The SSL pretraining objective (masked spike prediction) is fully implemented in `MaskedSpikeHead` and wired into the model. The training loop has a `return_aux=True` path that computes the reconstruction loss. But the actual training runs used only the behavior supervision signal with `return_aux=False`. Self-supervised pretraining is where the Perceiver architecture earns its Perceiver-IO billing — train on unlabeled data from many sessions, fine-tune on labeled data from fewer trials. Skipping it was a scope decision, but it means the model never demonstrated its session-agnostic generalization potential.
+
+> **Correction (2026-11).** "Fully implemented" overstated it. `MaskedSpikeHead` is a stub
+> that predicts one value distribution per sample from mean-pooled latents, and no data
+> path produces `masked_spike_targets`.
 
 ---
 
