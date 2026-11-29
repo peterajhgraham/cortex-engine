@@ -83,7 +83,7 @@ client ─REST /decode─┐                       ┌─ InferenceWorker (1 thr
                      └── 422/429/503/504 ◄───┘  per-batch failure isolation, request timeout
 ```
 
-The latent bottleneck makes the model independent of electrode count, so it can work across sessions. `StreamingKVCache` (paged, LRU) is implemented and tested but not yet wired into the request path.
+The latent bottleneck makes the model independent of electrode count, so it can work across sessions. `StreamingEmbeddingCache` (paged, LRU) is implemented and tested but not yet wired into the request path.
 
 ## Quickstart
 

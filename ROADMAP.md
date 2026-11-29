@@ -44,7 +44,7 @@ scheduler (form batch N+1 while batch N runs) would give the CUDA streams someth
 
 ## 5. Streaming cache in the request path
 
-`StreamingKVCache` is tested in isolation but no request uses it. It also stores
+`StreamingEmbeddingCache` is tested in isolation but no request uses it. It also stores
 tokenizer embeddings, which are cheap (the tokenizer is about 1% of the forward pass). The cost
 is in cross-attention, so caching per-event K/V projections is where the win would be.
 Either wire it in with a hit-rate benchmark or remove it.
