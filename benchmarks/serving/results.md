@@ -1,7 +1,7 @@
 # Serving Benchmarks
 
-Status: **A10 numbers need a rerun.** The CPU numbers below were measured through
-the real scheduler path. The previous A10 numbers came from a harness that
+Status: **GPU numbers need a rerun on an A10, the SLO's target hardware.** The CPU numbers below were measured through
+the real scheduler path. The previous GPU numbers came from a harness that
 skipped the scheduler; they are kept at the bottom and labelled as such.
 
 ## How to measure
@@ -43,9 +43,11 @@ evidence for or against the A10 SLO. They show that the scheduler works
 (no failures, batches of 8 form as expected) and give the per-device
 baseline that a throughput claim has to be measured against.
 
-## Superseded: earlier A10 numbers (scheduler bypassed)
+## Superseded: earlier GPU numbers (scheduler bypassed)
 
-Measured 2026-05-19 on an NVIDIA A10 with the previous `load_test.py`:
+Measured 2026-05-19 on a CUDA GPU with the previous `load_test.py`. The report recorded only
+`Hardware: cuda`; the "A10" in the commit message came from an earlier docs relabel, so the
+GPU model is unknown.
 
 | Throughput | p50 | p95 | p99 | Failures |
 |---|---|---|---|---|
@@ -59,8 +61,8 @@ measured. No warmup was discarded, so the p99 is a first-batch JIT spike, and
 the "~28 ms steady-state p99" quoted elsewhere was never measured.
 
 These numbers still tell us one thing. 500 requests in 1.96 s means **one batch-1
-Cortex-S forward takes about 3.9 ms on the A10**. The 27 ms p50 was almost all
+Cortex-S forward took about 3.9 ms on that GPU**. The 27 ms p50 was almost all
 queueing: each request waited behind the other 7 concurrent requests in the
-serial executor. So per-request compute is well inside the 30 ms budget. Whether
+serial executor. On an A10 that is plausible but unconfirmed. Whether
 p99 stays under 30 ms with real batching at load is the open question the rerun
 above answers.
