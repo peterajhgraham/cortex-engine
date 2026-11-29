@@ -246,3 +246,55 @@ def test_train_state_serializable() -> None:
     state = TrainState(step=42, epoch=3, best_val_metric=0.5)
     d = asdict(state)
     assert d == {"step": 42, "epoch": 3, "best_val_metric": 0.5}
+
+
+def test_grad_accumulation_counts_optimizer_steps(tmp_path: Path) -> None:
+    """max_steps counts optimizer steps, so the LR schedule (built for max_steps)
+    runs to completion; each step consumes grad_accum_steps micro-batches."""
+    accum, max_steps = 3, 4
+    cfg = OmegaConf.create(
+        {
+            "training": {
+                "grad_accum_steps": accum,
+                "max_steps": max_steps,
+                "behavior_loss_weight": 1.0,
+                "masked_spike_loss_weight": 0.0,
+                "grad_clip": 0.0,
+                "eval_every": 10_000,
+                "checkpoint_every": 10_000,
+            }
+        }
+    )
+    ds = _make_loop_dataset()
+    loader = DataLoader(ds, batch_size=2, shuffle=False, collate_fn=collate_events)
+    model = CortexModel(CORTEX_XS)
+    optimizer = build_optimizer(
+        model, OmegaConf.create({"lr": 1e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
+    )
+    scheduler = build_scheduler(optimizer, warmup_steps=0, max_steps=max_steps)
+
+    n_forward = 0
+    real_forward = model.forward
+
+    def counting_forward(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal n_forward
+        n_forward += 1
+        return real_forward(*args, **kwargs)
+
+    model.forward = counting_forward  # type: ignore[method-assign]
+    state = TrainState(step=0, epoch=0, best_val_metric=float("-inf"))
+    run_training_loop(
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        train_loader=loader,
+        val_loader=loader,
+        cfg=cfg,  # type: ignore[arg-type]
+        state=state,
+        device=torch.device("cpu"),
+        checkpoint_dir=tmp_path,
+        wandb_run=None,
+    )
+    assert state.step == max_steps
+    assert n_forward == accum * max_steps
+    assert scheduler.get_last_lr()[0] == pytest.approx(0.0, abs=1e-12)  # cosine reached its end
