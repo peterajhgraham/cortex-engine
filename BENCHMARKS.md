@@ -18,8 +18,10 @@ or mis-measured, kept for the record.
 |---|---|---|---|---|---|
 | Decoding | Wiener (history bins), causal | **0.671** R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Wiener (mean rate), causal | 0.649 R² | CPU | measured | [training](benchmarks/training/results.md) |
+| Decoding | GRU / vanilla Transformer, causal (3 seeds) | **0.704** / 0.700 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Cortex-S, causal | — | A10 | pending (retrain) | [training](benchmarks/training/results.md) |
 | Decoding | Wiener (history bins), legacy acausal | **0.697** R² | CPU | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
+| Decoding | GRU / vanilla Transformer, legacy acausal (3 seeds) | 0.542 / 0.646 R² | CPU | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | Cortex-S, legacy acausal | 0.597 R² | CPU eval of A10-trained ckpt | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | "Cortex-S 0.60 beats Wiener 0.48" | — | — | superseded: baseline under-fit | [training](benchmarks/training/results.md) |
 | Decoding | Sliding-window R² ≈ 0 (all models) | — | — | superseded: loader misalignment bug | [training](benchmarks/training/results.md) |
