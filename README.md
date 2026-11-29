@@ -4,7 +4,8 @@ Real-time inference infrastructure for transformer-based neural decoders, built 
 
 A closed-loop brain-computer interface has a hard latency budget: a decoder that misses its deadline is a cursor that lags. The signal is awkward for accelerators: hundreds of neurons firing asynchronously, a population code spread across cells and time in shapes that don't fit a fixed tensor. Cortex-Engine is a Perceiver-style decoder that compresses variable-length spike events into a fixed latent set, served by a continuous-batching scheduler behind FastAPI (REST + WebSocket), with Triton kernels, INT8 quantization, and a Prometheus / Grafana / OpenTelemetry stack. It is trained and evaluated on real motor cortex data from the [Neural Latents Benchmark](https://neurallatents.github.io/) (MC_Maze).
 
-Every number below links to a script that reproduces it. Where a result is negative or still pending, it says so.
+Every number below links to a script that reproduces it. Where a result is negative or still pending, it says so. The engineering story, including what re-measuring everything changed, is in
+[`docs/writeup.md`](docs/writeup.md).
 
 ## Results
 
