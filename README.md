@@ -13,10 +13,14 @@ Every number below links to a script that reproduces it. Where a result is negat
 | Model | Causal window (−600..0 ms) | Legacy window (−100..+500 ms, sees the future) |
 |---|---|---|
 | Wiener filter, mean rates | 0.649 | 0.576 |
-| Wiener filter, 12×50 ms spike history | **0.671** | **0.697** |
+| Wiener filter, 12×50 ms spike history | 0.671 | **0.697** |
+| GRU (0.5 M params, 3 seeds) | **0.704 ± 0.006** | 0.542 ± 0.017 |
+| Vanilla Transformer (3.2 M params, 3 seeds) | 0.700 ± 0.022 | 0.646 ± 0.030 |
 | Cortex-S (24.8 M params) | pending A10 retrain | 0.597 |
 
-A well-tuned linear decoder currently beats Cortex-S. The earlier "0.60 vs 0.48" came
+On the causal protocol, both neural baselines beat the linear decoder by about 0.03;
+whether Cortex-S does is the open question. On the legacy protocol, the one Cortex-S
+was trained on, a well-tuned linear decoder beats every neural model, Cortex-S included. The earlier "0.60 vs 0.48" came
 from a Wiener filter with no intercept and an over-strong ridge penalty, scored on a
 window that included post-target activity. The [training results](benchmarks/training/results.md)
 break this down step by step, including a velocity/spike misalignment bug (up to 128 s

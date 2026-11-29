@@ -9,10 +9,16 @@ Reports and raw JSON:
 
 ## Headline
 
-| Protocol | Wiener, mean-rate | Wiener, 12×50 ms history | Cortex-S (24.8 M) |
-|---|---|---|---|
-| **Causal** (window −600..0 ms before target) | 0.649 | **0.671** | pending, see below |
-| Legacy acausal (window −100..+500 ms around target) | 0.576 | **0.697** | 0.597 |
+| Model | **Causal** (−600..0 ms before target) | Legacy acausal (−100..+500 ms) |
+|---|---|---|
+| Wiener, mean-rate | 0.649 | 0.576 |
+| Wiener, 12×50 ms history | 0.671 | **0.697** |
+| GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
+| Vanilla Transformer, 4×256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
+| Cortex-S (24.8 M) | pending, see below | 0.597 |
+
+GRU and Transformer: mean ± std over 3 seeds, 20 epochs, fixed hyperparameters,
+no early stopping (val is used once per seed, after training).
 
 Target: z-scored hand velocity at `move_onset_time`, one sample per trial,
 1,721 train / 574 val trials from the NWB `split` column. R² is averaged over x/y.
@@ -81,11 +87,26 @@ python scripts/eval_trial_aligned.py --checkpoint benchmarks/training/cortex_s_f
 
 Pending: about 2 min on an A10, or about 4 h on the 4-core CPU used for this page.
 
-## Cortex-XS / Cortex-M, GRU / vanilla Transformer
+## GRU and Transformer baselines
 
-Not yet measured under either trial-aligned protocol. The GRU and Transformer
-baselines exist (`cortex/training/baselines.py`). Their only earlier numbers came from the
-misaligned sliding-window data and are void.
+Measured on CPU with `python scripts/eval_trial_aligned.py --neural-baselines`
+(add `--legacy-acausal` for the legacy protocol). Hyperparameters are fixed in
+advance: GRU lr 1e-3; Transformer lr 3e-4, the rate Cortex-S trains with,
+because 1e-3 diverged in a one-epoch timing check.
+
+- **Causal:** both neural baselines beat the best linear decoder (0.704 and
+  0.700 vs 0.671). Spike timing carries information that a linear readout
+  of history bins doesn't fully use.
+- **Legacy:** the ranking flips. The history Wiener (0.697) beats everything,
+  the GRU drops to 0.542, and seeds vary more. With 500 ms of post-target
+  activity in the window, the recurrent model's final-step readout sits far
+  from the target time, which may explain it; that is a hypothesis, not tested.
+- The Transformer's seed spread (±0.02–0.03) is as large as some of the gaps
+  between models, so differences under ~0.03 should not be read as rankings.
+
+## Cortex-XS / Cortex-M
+
+Not yet trained under either trial-aligned protocol: `make train-xs`, `make train-m`.
 
 ## Reproduce
 

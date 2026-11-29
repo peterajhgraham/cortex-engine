@@ -180,8 +180,8 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
         f"features, CV alpha = {res['wiener_history']['alpha']:g} |",
     ]
     names = {
-        "gru": "GRU (2-layer bidirectional, 128 hidden)",
-        "transformer": "Vanilla Transformer (4 layers, 256 dim)",
+        "gru": "GRU (2-layer bidirectional, 128 hidden, lr 1e-3)",
+        "transformer": "Vanilla Transformer (4 layers, 256 dim, lr 3e-4)",
     }
     for kind, name in names.items():
         if kind in res:

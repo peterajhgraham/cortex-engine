@@ -13,10 +13,12 @@ About 30 minutes on one A10. No code changes needed.
   This settles whether the 30 ms SLO holds with batching.
 - `make bench-kernels`: fills the new `sdpa_masked_ms` column.
 
-## 2. Close the gap to the linear baseline
+## 2. Close the gap to the baselines
 
-A ridge filter on spike-count history scores 0.70 R² against Cortex-S's 0.60 under the same
-(acausal) protocol. Likely causes, cheapest to test first:
+Under the legacy (acausal) protocol a ridge filter on spike-count history scores
+0.70 R² against Cortex-S's 0.60. Under the causal protocol the bar is a 0.5 M-parameter
+GRU at 0.704 (Transformer 0.700, Wiener 0.671), and Cortex-S has not been retrained
+on it yet. Likely causes of the gap, cheapest to test first:
 
 - **Too many parameters for the data.** 24.8 M parameters, 1,721 training trials, 2,000 steps. Try
   Cortex-XS, dropout and weight decay sweeps, and early stopping on a held-out slice of train.
