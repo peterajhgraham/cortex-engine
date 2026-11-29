@@ -16,10 +16,12 @@ RUN python3.11 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /build
-COPY pyproject.toml ./
+COPY pyproject.toml README.md ./
 COPY cortex ./cortex
+# Regular (not editable) install: the venv is self-contained, so the runtime
+# stage needs only /opt/venv and the configs, not the source tree.
 RUN pip install --no-cache-dir --upgrade pip wheel \
-    && pip install --no-cache-dir -e .
+    && pip install --no-cache-dir .
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
@@ -33,7 +35,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=builder /build/cortex /app/cortex
 COPY configs /app/configs
 
 WORKDIR /app
