@@ -414,3 +414,17 @@ def test_val_normalisation_unchanged_by_train_offsets() -> None:
     )
     np.testing.assert_allclose(jittered._behavior_mean, plain._behavior_mean)
     np.testing.assert_allclose(jittered._behavior_std, plain._behavior_std)
+
+
+def test_token_bins_coarsen_time_but_keep_counts() -> None:
+    from cortex.data.nlb import TrialAlignedDataset, rebin
+
+    counts = np.arange(24).reshape(6, 4)
+    np.testing.assert_array_equal(rebin(counts, 3), counts.reshape(2, 3, 4).sum(1))
+    src = _trial_source([2.0, 4.0], ["train", "train"])
+    fine = TrialAlignedDataset(src, "train", window_ms=600)
+    coarse = TrialAlignedDataset(src, "train", window_ms=600, token_bin_ms=50)
+    s = coarse[0]
+    assert int(s["time_bins"].max()) < 12  # 600 ms / 50 ms
+    np.testing.assert_array_equal(coarse.window_counts(0), fine.window_counts(0))
+    assert int(s["values"].sum()) <= int(fine[0]["values"].sum())  # counts merge (and clip)

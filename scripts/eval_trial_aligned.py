@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import platform
 import time
@@ -165,7 +166,9 @@ def run_cortex(
     if meta is not None and {k: meta.get(k) for k in expected} != expected:
         log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
     load_weights(model, unwrap_state_dict(state))
-    loader = DataLoader(val_ds, batch_size=64, shuffle=False, collate_fn=collate_events)
+    view = copy.copy(val_ds)  # score at the token resolution the model was trained with
+    view.token_bin_ms = (meta or {}).get("token_bin_ms", val_ds.bin_size_ms)
+    loader = DataLoader(view, batch_size=64, shuffle=False, collate_fn=collate_events)
     return {
         "model": SIZES.get(config.latent_dim, "Cortex"),
         "r2": evaluate(model, loader, device).r2_velocity,
