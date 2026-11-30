@@ -27,8 +27,10 @@ review and re-measurement found that each of those numbers measured the wrong th
   spike-timing features. A tuned linear decoder beats Cortex-S on the protocol it was trained on.
 - **That protocol looked into the future.** The input window ran 500 ms past the
   predicted moment. Under a causal window, a 0.5 M-parameter GRU reaches **0.70**.
-  Retrained causally, Cortex-S scores **0.623** and Cortex-XS 0.617: below every
-  baseline, the linear one included. Cortex-S memorises its 1,721 training trials.
+  Retrained causally, Cortex-S scored **0.623** and Cortex-XS 0.617: below every
+  baseline, the linear one included. Coarser 50 ms time tokens later lifted
+  Cortex-XS to **0.705 ± 0.019**, above the linear decoder, but the GRU given the same
+  bins still leads (0.725).
 - **Every sliding-window model scored R² ≈ 0 because of a data bug.** Hand velocity has
   2,294 gaps, and the loader drifted it up to 128 s out of step with the spikes.
 - **The 27× kernel was measured against an eager reference.** Against SDPA, which is what
@@ -166,8 +168,8 @@ I also trained the GRU and vanilla Transformer baselines under both protocols:
 | Wiener, 12 × 50 ms history | 0.671 | **0.697** |
 | GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
 | Transformer, 4 × 256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-XS (4.8 M) | 0.617 | — |
-| Cortex-S (24.8 M) | 0.623 | 0.597 |
+| Cortex-XS (4.8 M), 5 ms tokens | 0.617 | — |
+| Cortex-S (24.8 M), 5 ms tokens | 0.623 | 0.597 |
 
 Three things stand out:
 
@@ -186,11 +188,44 @@ memorise the training set. Cortex-XS, 5× smaller, overfits less but ends at
 the same place (0.617). Each Cortex run is a single seed, and the baselines' seed
 spread is ±0.02, but the gap to the GRU (0.08) is well outside that.
 
-So capacity isn't the fix. The levers that should help are more supervision
-per trial (predicting velocity at every bin, as NLB does, which multiplies the
-targets about 100×), pretraining on the roughly 100 K sliding windows the
-alignment fix made usable, and regularisation. Training both sizes on a
-4-core CPU took 12 minutes and 1 h 50 min, so none of this needs a GPU cluster.
+So capacity isn't the fix. I then spent a CPU-only day on the levers that
+should help, with one rule: a run is chosen by R² on a 10% holdout of the
+training trials, and the validation set is scored once, after the choice.
+
+| Lever (Cortex-XS) | Val R² |
+|---|---|
+| plain, 5 ms tokens, holdout selection | 0.593 |
+| ±50 ms target jitter (11× labelled windows) | 0.561 |
+| dropout 0.1 + event dropout 0.1 + weight decay 0.05 | 0.457 |
+| 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 |
+| 50 ms, 3 seeds | **0.705 ± 0.019** |
+| 50 ms + masked-spike pretraining | 0.699 |
+| 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 |
+| Cortex-S, 50 ms | 0.631 |
+
+The levers I expected to work did not. Jitter adds targets, but at other phases
+of the movement, where velocity is ~90× larger; even with per-offset z-scoring it
+only dilutes the task. Regularisation hurt at both resolutions: with
+holdout selection the model is not so much overfitting as under-informed.
+
+What worked was the input. A 5 ms token says "one spike, here", and the model
+has to learn rate estimation from 1,549 trials. Summing counts into 50 ms bins
+barely shortens the sequence (288 → 229 events per window, because most neurons
+fire sparsely), but it gives each of the 12 time embeddings 10× more examples
+and makes the value a local rate. That is a smoothing prior, and it is the
+same one the baselines exploit: given 50 ms bins, the GRU goes from 0.704 to 0.725
+and the Transformer from 0.700 to 0.711. So the honest summary is that Cortex-XS
+now beats the linear decoder on every seed and ties the 5 ms GRU, but most of
+the gain is binning, and the GRU still leads by about one seed std.
+
+Masked-spike pretraining first sat exactly at the label marginal's entropy. A
+single-batch memorisation test (same batch, same mask, 100 steps) showed that
+was a bug rather than a hard objective: the head's output was a convex mix of
+latent values with no path from the query, so it could not depend on which
+neuron was asked about. With the Perceiver IO query residual the loss falls, but
+neither pretraining nor an auxiliary loss improves decoding on one 137-neuron
+session. An XS run takes 12–17 minutes on a 4-core CPU (Cortex-S: 2 h 13 min);
+none of it needed a GPU.
 
 ---
 
@@ -302,7 +337,8 @@ checkpoint, calibrates on 256 train trials, and evaluates on the 574 val trials:
 | INT8 W8A8 (fake-quantized activations) | 0.5973 | +0.02% | 27.8 MB |
 
 On the causally retrained Cortex-S the picture is the same: weight-only 0.6230 and
-W8A8 0.6225 against bf16 0.6231 (−0.02% and −0.09%).
+W8A8 0.6225 against bf16 0.6231 (−0.02% and −0.09%). So is it on the best model,
+Cortex-XS with 50 ms tokens: 0.7096 and 0.7100 against 0.7096, in 6.2 MB.
 
 W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
 calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
@@ -386,13 +422,14 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
+| Decoding, causal, 50 ms bins | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 > Wiener 0.671 > Cortex-S 0.631 | measured |
+| Decoding, causal, 5 ms bins | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
-| INT8 | ≤ 0.1% R² change vs bf16 on both checkpoints; 27.8 MB vs 49.6 MB | measured |
+| INT8 | ≤ 0.1% R² change vs bf16 on all three checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
 | Serving | ≈3.9 ms batch-1 forward (A10); scheduler p99 on A10 pending | derived / pending |
-| Tests | 164 CPU tests incl. serving integration and 2-process checkpointing | passing |
+| Tests | 180 CPU tests incl. serving integration and 2-process checkpointing | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
 
@@ -408,6 +445,15 @@ zero, suspect the data first.
 **Give the baseline the same tuning effort.** A Wiener filter with no intercept
 and an arbitrary penalty is not a baseline, it's a foil. Cross-validating one
 hyperparameter moved it from 0.48 to 0.58, and adding timing features took it to 0.70.
+
+**Check the input representation before the regulariser.** I reached for
+dropout and more targets because the curves looked like overfitting. The fix
+was giving the model rates instead of point events, which every classical
+decoder does by default.
+
+**Make a new objective memorise one batch first.** The masked-spike head was
+wrong in a way no loss curve on real data could distinguish from "the task is
+hard". A fixed-batch overfit test took a minute and found it.
 
 **Decide causality up front.** For a BCI, "what can the decoder know at time t" is
 the whole problem. A window that includes the future produces numbers that don't

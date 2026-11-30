@@ -6,7 +6,7 @@ questions. These are ordered by how much they change what the project can claim.
 
 ## 1. A10 re-run of the numbers that need a GPU
 
-About 30 minutes on one A10. No code changes needed.
+Optional: about 30 minutes on one A10, no code changes. Nothing else in this list depends on it.
 
 - `make bench-serving`, then the same at concurrency 32: real p99 through the scheduler.
   This settles whether the 30 ms SLO holds with batching.
@@ -14,30 +14,31 @@ About 30 minutes on one A10. No code changes needed.
 
 ## 2. Close the gap to the baselines
 
-Under the legacy (acausal) protocol a ridge filter on spike-count history scores
-0.70 R² against Cortex-S's 0.60. Under the causal protocol the bar is a 0.5 M-parameter
-GRU at 0.704 (Transformer 0.700, Wiener 0.671), while Cortex-S scores 0.623 and
-Cortex-XS 0.617. Cortex-S's training loss reaches ~0.02 while val MSE plateaus from
-step 1,000, so it is overfitting. Cheapest levers first:
+**Partly done (2026-11-30, [experiment log](benchmarks/training/experiments/README.md)).**
+Holdout selection plus 50 ms token bins lifted Cortex-XS from 0.617 to
+0.705 ± 0.019 val R² (3 seeds), above the Wiener filter (0.671) on every seed.
+The baselines gain from the same bins (GRU 0.725 ± 0.007, Transformer 0.711), so
+the GRU still leads by about one seed std. Tested and rejected: target-offset
+jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
+auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
 
-- **Too many parameters for the data.** 24.8 M parameters, 1,721 training trials, 2,000 steps.
-  Cortex-XS (tested) overfits less but scores no better (0.617). Next: weight decay and
-  dropout sweeps (dropout needs wiring back into the model; the old config knob was never
-  read), and early stopping on a held-out slice of train.
-- **Single-point target.** Training on every bin of the trial (per-bin velocity, the
-  NLB protocol) multiplies the supervision about 100×.
-- **The sliding-window pipeline can now be used.** Its velocity labels were misaligned by
-  up to 128 s; with that fixed it offers about 100 K labelled windows for pretraining.
-
-If Cortex-S still loses after this, that is a legitimate finding worth writing up.
+- **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
+  trial rather than one point at onset. The one cheap version of this tested
+  (±50 ms target jitter) hurt, because the extra targets are at other movement phases;
+  a per-time-step readout (one behavior query per output bin) is the real version.
+- **Hyperparameters for 50 ms tokens.** Learning rate, steps and latent count were
+  tuned for 5 ms. Sweep them on the holdout, as the baselines' were fixed in advance.
+- **Multi-session data.** The Perceiver's advantage over a GRU is unifying
+  sessions with different neurons; that, not one 137-neuron session, is where
+  masked-spike pretraining should pay off.
 
 ## 3. Masked-spike self-supervision
 
-`MaskedSpikeHead` is a stub (mean-pooled latents → one value distribution per sample),
-and the data pipeline never produces `masked_spike_targets`, so the auxiliary loss
-never runs. A real version masks a fraction of events, queries the latents with
-their (neuron, time) embeddings, and predicts the value bucket. This is the piece that
-makes the Perceiver design pay off across sessions.
+Implemented: real `MaskedSpikeHead` (queries = neuron + time embeddings, query
+residual), `mask_spikes`, and `--pretrain-steps` / `--spike-loss-weight` in
+`scripts/train_benchmark.py`, on unlabelled windows that exclude every val/test
+trial. It trains (loss 1.00 → ~0.85) but gives no decoding gain on one session
+(item 2). Open: run it across sessions.
 
 ## 4. Serving latency at batch 1–8
 

@@ -15,17 +15,22 @@ Every number below links to a script that reproduces it. Where a result is negat
 |---|---|---|
 | Wiener filter, mean rates | 0.649 | 0.576 |
 | Wiener filter, 12×50 ms spike history | 0.671 | **0.697** |
-| GRU (0.5 M params, 3 seeds) | **0.704 ± 0.006** | 0.542 ± 0.017 |
+| GRU (0.5 M params, 3 seeds) | 0.704 ± 0.006 | 0.542 ± 0.017 |
+| GRU, 50 ms bins (3 seeds) | **0.725 ± 0.007** | — |
 | Vanilla Transformer (3.2 M params, 3 seeds) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-XS (4.8 M params) | 0.617 | — |
-| Cortex-S (24.8 M params) | 0.623 | 0.597 |
+| Vanilla Transformer, 50 ms bins (3 seeds) | 0.711 ± 0.012 | — |
+| Cortex-S (24.8 M params), 5 ms / 50 ms tokens | 0.623 / 0.631 | 0.597 (5 ms) |
+| **Cortex-XS (4.8 M params), 50 ms tokens (3 seeds)** | **0.705 ± 0.019** | — |
 
-**Cortex does not beat the baselines yet.** On the causal protocol both Cortex sizes
-score below every baseline, the linear decoder included, while a 0.5 M-parameter GRU
-leads at 0.704. Cortex-S's single-batch training loss falls to 0.016 while validation
-MSE flattens at 0.37 from step 1,000: it memorises 1,721 training trials, and the 5×
-smaller XS does no better. That points to more supervision per trial (per-bin targets,
-sliding-window pretraining) rather than capacity as the next lever ([roadmap](ROADMAP.md)). The earlier "0.60 vs 0.48" came
+**Cortex beats the linear decoder now, but not the GRU.** With 5 ms tokens both
+Cortex sizes scored below every baseline (XS 0.617, S 0.623). Regularisation,
+target jitter and masked-spike pretraining did not fix that ([experiment
+log](benchmarks/training/experiments/README.md)). Coarser time tokens did: with
+50 ms tokens Cortex-XS reaches 0.705 ± 0.019, above the Wiener filter (0.671)
+on every seed. The baselines gain from the same 50 ms bins (GRU 0.725), so most
+of the gain is the input representation, and a 0.5 M-parameter GRU still leads
+by about one seed std. The 5× larger Cortex-S stays at 0.631: with 1,721
+training trials, capacity is not the constraint. The earlier "0.60 vs 0.48" came
 from a Wiener filter with no intercept and an over-strong ridge penalty, scored on a
 window that included post-target activity. The [training results](benchmarks/training/results.md)
 break this down step by step, including a velocity/spike misalignment bug (up to 128 s
@@ -63,7 +68,9 @@ against an eager reference, not SDPA.
 | INT8 weight-only (per-channel) | 0.5973 | +0.01% | 27.8 MB |
 | INT8 W8A8 (calibrated, fake-quant) | 0.5973 | +0.02% | 27.8 MB |
 
-Passes the <1% R² budget with a wide margin. Memory savings are for storage only:
+Passes the <1% R² budget with a wide margin, and holds on the current best model:
+Cortex-XS with 50 ms tokens scores 0.7096 (weight-only) and 0.7100 (W8A8) against
+bf16 0.7096, in 6.2 MB instead of 19.3 MB ([details](benchmarks/quantization/results_causal_xs_tok50.md)). Memory savings are for storage only:
 dequantizing in the forward pass means no runtime speedup until an INT8 GEMM is wired in.
 
 ## Architecture
@@ -101,8 +108,8 @@ pip install -e ".[dev,baselines]"   # or: make dev-install
 make test-fast                      # CPU test suite
 make demo                           # start the server, send REST + WebSocket requests
 make data                           # download MC_Maze (~690 MB)
-make eval                           # Wiener baselines (+ Cortex-S if trained)
-make train-s                        # train Cortex-S (also train-xs, train-m)
+make eval                           # Wiener baselines + every trained Cortex checkpoint
+make train-xs                       # train Cortex-XS, selected recipe (also train-s, train-m)
 make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
 make bench-serving                  # naive vs scheduler load test
 make docker-up                      # engine + Prometheus + Grafana

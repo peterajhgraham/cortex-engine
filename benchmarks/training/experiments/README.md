@@ -22,6 +22,15 @@ the best **holdout** R² is kept and only then scored on val (574 trials). Each
 | e6_tok50_seed2 | same, seed 2 | 0.738 | 0.725 |
 | e8_tok100 | 100 ms token bins | 0.724 | 0.689 |
 | e9_tok50_reg | e6 + dropout/event dropout/weight decay as e2 | 0.585 | 0.540 |
+| e10_tok50_pretrain | e6 + 1,500 masked-spike pretraining steps on unlabelled windows | 0.742 | 0.699 |
+| e11_tok50_aux | e6 + masked-spike auxiliary loss (weight 0.5) | 0.761 | 0.709 |
+| e11_tok50_aux_seed1 | same, seed 1 | 0.534 | 0.573 |
+| e11_tok50_aux_seed2 | same, seed 2 | 0.657 | 0.625 |
+
+Cortex-S (24.8 M) with the winning recipe, `cortex_s_s1_tok50`: holdout 0.716,
+**val 0.631** (5 ms tokens: 0.623). The larger model gains far less from
+coarse tokens and stays below XS: at 1,549 training trials capacity is not
+the constraint. 2 h 13 min on the 4-core CPU.
 
 50 ms tokens over 3 seeds: **0.705 ± 0.019 val R²**. Every seed beats the
 Wiener filter (0.671); the mean matches the 5 ms GRU (0.704).
@@ -51,8 +60,26 @@ representation, not the architecture.
 - **Regularisation.** Dropout, event dropout and stronger weight decay hurt at
   both 5 ms and 50 ms. The models are not overfitting in the classic sense
   once selection is by holdout; they are under-informed.
-- **Masked-spike pretraining, first attempt.** Loss sat at the marginal
-  entropy. Root cause was an architecture bug, not the objective: the head
-  had no query residual, so its output could not depend on the queried neuron
-  (fixed in the commit that adds the residual; see the pretraining section of
-  `../results.md` for the rerun).
+- **Masked-spike self-supervision.** The first attempts sat at the marginal
+  entropy. That was an architecture bug, not the objective: the head had no
+  query residual, so its output could not depend on the queried neuron, and
+  it could not even memorise one fixed batch (regression test added). With
+  the residual the pretraining loss falls (1.00 → ~0.85 over 1,500 steps on
+  94,699 unlabelled windows that avoid every val/test trial), but neither use
+  of it improves decoding:
+  - pretrain then fine-tune: 0.699 val (seed 0; plain 0.710);
+  - auxiliary loss during fine-tuning: 0.636 ± 0.056 over 3 seeds, with one
+    good seed (0.709) and two bad ones. Unstable, so not adopted.
+
+  One recording of 137 neurons is little data for self-supervision; the
+  objective is meant to pay off across sessions, which this repo does not
+  have yet.
+
+## Selected recipe
+
+Cortex-XS, 50 ms tokens, no extra regularisation:
+`python scripts/train_benchmark.py --model xs --token-bin-ms 50 --seed {0,1,2}`.
+Checkpoints `../cortex_xs_tok50_seed{0,1,2}_final.pt` (gitignored, ~19 MB
+each), scored officially in `../trial_aligned_causal.md`. INT8 on seed 0:
+weight-only 0.7096 and W8A8 0.7100 vs bf16 0.7096
+(`../../quantization/results_causal_xs_tok50.md`).

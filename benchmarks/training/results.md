@@ -13,21 +13,28 @@ Reports and raw JSON:
 |---|---|---|
 | Wiener, mean-rate | 0.649 | 0.576 |
 | Wiener, 12×50 ms history | 0.671 | **0.697** |
-| GRU, 2-layer bidirectional (0.5 M) | **0.704 ± 0.006** | 0.542 ± 0.017 |
+| GRU, 2-layer bidirectional (0.5 M) | 0.704 ± 0.006 | 0.542 ± 0.017 |
+| GRU, 50 ms bins | **0.725 ± 0.007** | — |
 | Vanilla Transformer, 4×256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Cortex-XS (4.8 M) | 0.617 | — |
-| Cortex-S (24.8 M) | 0.623 | 0.597 |
+| Vanilla Transformer, 50 ms bins | 0.711 ± 0.012 | — |
+| Cortex-XS (4.8 M), 5 ms tokens | 0.617 | — |
+| Cortex-S (24.8 M), 5 ms tokens | 0.623 | 0.597 |
+| **Cortex-XS (4.8 M), 50 ms tokens** | **0.705 ± 0.019** | — |
+| Cortex-S (24.8 M), 50 ms tokens | 0.631 | — |
 
-GRU and Transformer: mean ± std over 3 seeds, 20 epochs, fixed hyperparameters,
-no early stopping (val is used once per seed, after training).
+GRU, Transformer and Cortex-XS at 50 ms: mean ± std over 3 seeds. Baselines:
+20 epochs, fixed hyperparameters, no early stopping. Cortex 50 ms runs select
+their checkpoint on a 10% holdout of the training trials; val is scored once.
 
 Target: z-scored hand velocity at `move_onset_time`, one sample per trial,
 1,721 train / 574 val trials from the NWB `split` column. R² is averaged over x/y.
 
-**On this task, a properly fit linear decoder currently beats Cortex-S.** Under
-the protocol Cortex-S was trained and evaluated on, a ridge filter on spike-count
-history scores 0.697 against Cortex-S's 0.597. The earlier claim "Cortex-S 0.60
-beats Wiener 0.48" came from a baseline with two handicaps, isolated below.
+**Cortex-XS with 50 ms tokens now beats the linear decoder on every seed**
+(0.705 ± 0.019 vs Wiener 0.671) and ties the 5 ms GRU, but the GRU and
+Transformer given the same 50 ms bins still lead (0.725, 0.711). The full
+experiment log, including what did not work, is in
+[`experiments/README.md`](experiments/README.md). The earlier claim "Cortex-S
+0.60 beats Wiener 0.48" came from a baseline with two handicaps, isolated below.
 
 ## What changed and why
 
@@ -75,11 +82,13 @@ are NaN, and sliding windows whose target falls in a gap are dropped. Regression
 tests cover both. **The sliding-window numbers above are invalid and need to be
 re-run.** They are not reproduced here.
 
-## Cortex under the causal protocol
+## Cortex under the causal protocol, 5 ms tokens (the original recipe)
 
-Trained with `make train-xs` / `make train-s` (2,000 steps, batch 32, lr 3e-4,
-warmup 200, seed 0) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val
-R² is the final-step value, not the best one; val is not used for model selection.
+Trained before holdout selection and token binning existed, on all 1,721
+training trials (2,000 steps, batch 32, lr 3e-4, warmup 200, seed 0; today's
+`make train-xs TOKEN_BIN_MS=5` is the closest equivalent but holds out 10% for
+selection, giving e0's 0.593) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val R² is the
+final-step value, not the best one; val is not used for model selection.
 
 | Step | Cortex-XS train / val MSE | val R² | Cortex-S train / val MSE | val R² |
 |---|---|---|---|---|
@@ -95,6 +104,31 @@ its training loss to near zero while validation MSE stops improving at step 1,00
 with 1,721 training trials and one target per trial, the model memorises. The
 5× smaller XS overfits less but learns less. Each run is a single seed; the
 Transformer baseline's seed spread (±0.02) is a reminder that this is one draw.
+
+## Attacking the overfitting
+
+Every run below is Cortex-XS on CPU, 2,000 steps, selected by holdout R²
+(10% of training trials), scored once on val. Details and raw JSON:
+[`experiments/`](experiments/README.md).
+
+| Lever | Val R² | Verdict |
+|---|---|---|
+| plain, 5 ms tokens, holdout selection | 0.593 | reference |
+| more labelled windows (±50 ms target jitter) | 0.561 | hurts |
+| dropout + event dropout + weight decay 0.05 | 0.457 (5 ms) / 0.540 (50 ms) | hurts |
+| 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 | 50 ms chosen by holdout |
+| 50 ms, 3 seeds | **0.705 ± 0.019** | adopted |
+| 50 ms + masked-spike pretraining (1,500 steps) | 0.699 | no gain |
+| 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 | unstable |
+| Cortex-S, 50 ms | 0.631 | capacity is not the constraint |
+
+The lever was the input representation: coarser token time bins give each
+time embedding 10× more training examples and turn the value into a local
+rate. The baselines gain from the same change (GRU 0.704 → 0.725), so most of
+the improvement is binning, not architecture, and Cortex still trails the GRU
+by 0.02, about one seed std. The masked-spike objective trains now (a missing
+query residual in the head had kept it at chance) but does not help with one
+137-neuron session.
 
 ## GRU and Transformer baselines
 
@@ -115,7 +149,7 @@ because 1e-3 diverged in a one-epoch timing check.
 
 ## Cortex-M
 
-Not trained: with Cortex-S already overfitting, a 3× larger model is not the next experiment.
+Not trained: Cortex-S already scores below Cortex-XS at both token resolutions, so a 3× larger model is not the next experiment.
 
 ## Reproduce
 
