@@ -134,3 +134,31 @@ async def test_earliest_deadline_dispatched_first() -> None:
     await asyncio.gather(late, early)
     assert order == ["early", "late"]
     await _stop(sched, task)
+
+
+async def test_any_worker_exception_reaches_caller_as_worker_error() -> None:
+    from cortex.serve.scheduler import WorkerError
+
+    class KeyErrorWorker:
+        async def run_batch(self, payloads: list[Any]) -> list[Any]:
+            raise KeyError("missing field")
+
+    sched, task = await _start(KeyErrorWorker(), batch_timeout_ms=1)  # type: ignore[arg-type]
+    with pytest.raises(WorkerError) as info:
+        await sched.submit({"x": 0})
+    assert isinstance(info.value.__cause__, KeyError)
+    await _stop(sched, task)
+
+
+async def test_cancelled_caller_is_skipped_by_the_loop() -> None:
+    worker = FakeWorker()
+    sched = Scheduler(worker, batch_timeout_ms=1)
+    caller = asyncio.create_task(sched.submit({"x": "gone"}))
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    task = asyncio.create_task(sched.run())
+    assert (await sched.submit({"x": "live"}))["echo"] == "live"
+    assert worker.batch_sizes == [1]  # the cancelled request never reached the worker
+    await _stop(sched, task)

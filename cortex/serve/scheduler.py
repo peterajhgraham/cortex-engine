@@ -48,6 +48,10 @@ class SchedulerNotRunningError(Exception):
     """The scheduler loop has exited."""
 
 
+class WorkerError(RuntimeError):
+    """The worker failed on this request's batch; the original error is __cause__."""
+
+
 class BatchWorker(Protocol):
     async def run_batch(self, payloads: list[Any]) -> list[Any]: ...
 
@@ -64,7 +68,10 @@ class Request:
 
 
 class Scheduler:
-    """Usage: `task = create_task(s.run())`, `await s.submit(...)`, `await s.stop()`."""
+    """Usage: `task = create_task(s.run())`, `await s.submit(...)`, `await s.stop()`.
+
+    Worker failures reach callers as WorkerError (the original is __cause__).
+    """
 
     def __init__(
         self,
@@ -123,6 +130,9 @@ class Scheduler:
             # shield: the timeout must not cancel the future under the scheduler;
             # we cancel it ourselves so the loop skips it.
             return await asyncio.wait_for(asyncio.shield(future), self.request_timeout_s)
+        except asyncio.CancelledError:
+            future.cancel()  # caller gave up: the loop will skip this request
+            raise
         except TimeoutError as exc:
             future.cancel()
             ERROR_COUNTER.labels(error_type="request_timeout").inc()
@@ -188,7 +198,9 @@ class Scheduler:
             ERROR_COUNTER.labels(error_type="worker_error").inc()
             for req in batch:
                 if not req.future.done():
-                    req.future.set_exception(exc)
+                    err = WorkerError(f"inference failed: {exc!r}")
+                    err.__cause__ = exc
+                    req.future.set_exception(err)
             return
         finally:
             if token is not None:

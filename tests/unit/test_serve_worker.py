@@ -107,3 +107,19 @@ def test_mismatched_checkpoint_fails_strict(tmp_path: Path) -> None:
     torch.save({"model_state_dict": CortexModel(CORTEX_S).state_dict()}, path)
     with pytest.raises(RuntimeError):
         load_model(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
+
+
+def test_compiled_checkpoint_prefix_is_stripped(tmp_path: Path) -> None:
+    from cortex.models.cortex import CortexModel
+
+    sd = CortexModel(CORTEX_XS).state_dict()
+    path = tmp_path / "compiled.pt"
+    torch.save({"model_state_dict": {f"_orig_mod.{k}": v for k, v in sd.items()}}, path)
+    model = load_model(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
+    assert all(torch.equal(v, sd[k]) for k, v in model.state_dict().items())
+
+
+def test_sharded_checkpoint_dir_gets_a_clear_error(tmp_path: Path) -> None:
+    (tmp_path / "shards").mkdir()
+    with pytest.raises(ValueError, match="sharded"):
+        load_model(CORTEX_XS, checkpoint_path=str(tmp_path), device=torch.device("cpu"))
