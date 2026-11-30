@@ -99,7 +99,7 @@ client ─REST /decode─┐                       ┌─ InferenceWorker (1 thr
                      └── 422/429/503/504 ◄───┘  per-batch failure isolation, request timeout
 ```
 
-The latent bottleneck makes the model independent of electrode count, so it can work across sessions. `StreamingEmbeddingCache` (paged, LRU) is implemented and tested but not yet wired into the request path.
+The latent bottleneck makes the model independent of electrode count, so it can work across sessions. There is no cache between streaming windows. Tokens use window-relative time bins, so a spike's cross-attention K/V changes every time the window slides. Even an exact per-token K/V table saves only 0.3 ms of a 10 ms CPU forward, about 1% of the `/stream` round trip, so the earlier embedding cache was removed ([profile](benchmarks/profiling/stream_cache.md)).
 
 ## Quickstart
 
@@ -128,7 +128,6 @@ cortex/
   training/      FSDP2 loop, eval, sharded checkpointing, baselines
   data/          NLB / MC_Maze loader (pynwb + DANDI)
   serve/         FastAPI app, EDF scheduler, worker, metrics, tracing
-  cache/         paged streaming embedding cache (not yet in the request path)
 configs/         Hydra configs (model / data / training / serving)
 benchmarks/      per-concern results + raw JSON
 ops/             Dockerfile, docker-compose, Grafana dashboards, Helm, k6

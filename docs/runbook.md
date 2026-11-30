@@ -75,7 +75,7 @@ Three dashboards are auto-provisioned at startup from `ops/dashboards/`:
 |---|---|---|
 | Traffic | `cortex-traffic` | Request rate, error rate, queue depth |
 | Latency | `cortex-latency` | p50/p95/p99 end-to-end, SLO burn gauge |
-| Resources | `cortex-resources` | GPU memory, GPU utilization, cache hit rate (empty until the cache is wired in) |
+| Resources | `cortex-resources` | GPU memory, GPU utilization |
 
 All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window by default.
 

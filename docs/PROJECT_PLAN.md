@@ -62,7 +62,7 @@ deliverable, success criterion, and "definition of done" check.
 | 3.1 | Pydantic API schemas | `cortex/serve/schemas.py` | done |
 | 3.2 | Continuous batching scheduler | `cortex/serve/scheduler.py` | done |
 | 3.3 | Inference worker | `cortex/serve/worker.py` | done |
-| 3.4 | Streaming KV cache | `cortex/cache/streaming.py` | done |
+| 3.4 | Streaming KV cache | removed: ≤1% of `/stream` latency ([profile](../benchmarks/profiling/stream_cache.md)) | dropped |
 | 3.5 | FastAPI app | `cortex/serve/app.py` | done |
 | 3.6 | WebSocket streaming endpoint | `cortex/serve/app.py` | done |
 | 3.7 | Load test scripts | `ops/k6/*.js` | done |
