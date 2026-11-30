@@ -19,8 +19,8 @@ help:
 	@echo ""
 	@echo "  Data + training:"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal trial-aligned protocol"
-	@echo "    eval           Trial-aligned eval: Wiener baselines (+ Cortex-S if trained)"
+	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol (TOKEN_BIN_MS=50 SEED=0)"
+	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
 	@echo ""
 	@echo "  Benchmarks:"
@@ -66,8 +66,12 @@ test-gpu:
 data:
 	python -c "from cortex.data.nlb import download_mc_maze; download_mc_maze('data')"
 
+# Selected recipe (benchmarks/training/experiments): 50 ms tokens, holdout selection.
+TOKEN_BIN_MS ?= 50
+SEED ?= 0
 train-xs train-s train-m: train-%:
-	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto
+	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto \
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED)
 
 # Multi-GPU FSDP2 via torchrun (Hydra config; sliding-window data):
 #   make train-fsdp MODEL=s NPROC=2 [ARGS="runtime.wandb_enabled=true"]

@@ -31,8 +31,8 @@ from torch.utils.data import DataLoader, Subset
 
 from cortex.data.nlb import build_trial_aligned_datasets, collate_events
 from cortex.models import CortexModel
+from cortex.models.config import config_from_checkpoint
 from cortex.models.cortex import load_weights, unwrap_state_dict
-from cortex.models.config import CORTEX_S, config_from_checkpoint
 from cortex.quantization.calibrate import (
     attach_calibration_hooks,
     convert_model,
@@ -44,6 +44,7 @@ from cortex.quantization.calibrate import (
 from cortex.training.eval import r2_score
 from cortex.utils.logging import configure_logging
 
+SIZES = {256: "Cortex-XS", 512: "Cortex-S", 768: "Cortex-M"}  # by latent_dim
 NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 
 
@@ -84,14 +85,14 @@ def main() -> None:
         window_ms=protocol["window_ms"],
         target_offset_ms=protocol["target_offset_ms"],
         post_target_ms=protocol["post_target_ms"],
+        token_bin_ms=protocol.get("token_bin_ms", 5),  # score at the trained token resolution
     )
     calib_idx = torch.randperm(len(train_ds))[: args.calib_trials].tolist()
     calib = DataLoader(Subset(train_ds, calib_idx), batch_size=32, collate_fn=collate_events)
     val = DataLoader(val_ds, batch_size=64, collate_fn=collate_events)
 
-    fp32 = CortexModel(
-        config_from_checkpoint(state.get("config"))
-    )  # architecture saved with the weights
+    config = config_from_checkpoint(state.get("config"))  # architecture saved with the weights
+    fp32 = CortexModel(config)
     load_weights(fp32, unwrap_state_dict(state))
     fp32.eval()
 
@@ -121,7 +122,7 @@ def main() -> None:
 
     ref = rows[1]["r2"]  # the plan's comparison point is fp16/bf16
     md = [
-        "# INT8 Quantization: Cortex-S on real MC_Maze trials",
+        f"# INT8 Quantization: {SIZES.get(config.latent_dim, 'Cortex')} on real MC_Maze trials",
         "",
         f"Measured {time.strftime('%Y-%m-%d')} on {platform.machine()} CPU. Checkpoint "
         f"`{args.checkpoint.name}`, protocol {protocol}.",
