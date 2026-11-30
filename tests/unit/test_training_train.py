@@ -360,3 +360,36 @@ def test_masked_spike_pretraining_step_reduces_loss() -> None:
         losses.append(parts["masked_spike_loss"])
     assert "behavior_loss" not in parts
     assert np.mean(losses[-5:]) < np.mean(losses[:5])
+
+
+def test_masked_spike_head_beats_the_bucket_marginal() -> None:
+    """Regression: without a query residual the head could only output a mix of
+    latent values and stalled at the target marginal's entropy, even when asked
+    to memorise one fixed batch and mask."""
+    from cortex.training.train import mask_spikes
+
+    torch.manual_seed(0)
+    g = torch.Generator().manual_seed(1)
+    e = 600
+    batch = {
+        "neuron_ids": torch.randint(0, 64, (e,), generator=g),
+        "time_bins": torch.randint(0, 120, (e,), generator=g),
+        "values": torch.randint(1, CORTEX_XS.spike_value_buckets, (e,), generator=g),
+        "batch_indices": torch.randint(0, 4, (e,), generator=g).sort().values,
+        "behavior": torch.zeros(4, CORTEX_XS.behavior_dim),
+    }
+    config = CORTEX_XS.model_copy(update={"use_masked_spike_head": True, "num_layers": 1})
+    model = CortexModel(config)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    for _ in range(60):
+        g.manual_seed(0)  # same mask every step
+        loss, parts = compute_loss(
+            model, batch, behavior_weight=0.0, masked_spike_weight=1.0, generator=g
+        )
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    _, _, targets = mask_spikes(batch, frac=0.15, generator=g.manual_seed(0))
+    p = torch.bincount(targets).float() / len(targets)
+    marginal_entropy = float(-(p[p > 0] * p[p > 0].log()).sum())
+    assert parts["masked_spike_loss"] < 0.7 * marginal_entropy
