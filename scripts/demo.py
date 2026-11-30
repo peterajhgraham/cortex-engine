@@ -70,8 +70,16 @@ def main() -> None:
         "CORTEX_LOG_LEVEL": "WARNING",
     }
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "cortex.serve.app:app"]
-        + ["--port", str(PORT), "--log-level", "warning"],
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "cortex.serve.app:app",
+            "--port",
+            str(PORT),
+            "--log-level",
+            "warning",
+        ],
         env=env,
     )
     try:
