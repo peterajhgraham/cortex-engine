@@ -40,7 +40,8 @@ class MaskedSpikeHead(nn.Module):
     A query is a (neuron, time bin) pair embedded with the tokenizer's neuron
     and time tables (but not the value, which is what it predicts). Queries
     attend into the latents of their own window, so the encoder has to
-    represent where and when spikes happen. Used for pretraining and as an
+    represent where and when spikes happen; a residual keeps the query's own
+    identity in the output. Used for pretraining and as an
     optional auxiliary loss; inference never builds it.
     """
 
@@ -51,13 +52,18 @@ class MaskedSpikeHead(nn.Module):
         self.q_proj = nn.Linear(config.hidden_dim, d, bias=False)
         self.norm = nn.LayerNorm(d)
         self.kv_proj = nn.Linear(d, 2 * d, bias=False)
+        self.out_norm = nn.LayerNorm(d)
         self.out = nn.Linear(d, config.spike_value_buckets)
 
     def forward(self, latents: Tensor, query_tokens: Tensor, query_batch: Tensor) -> Tensor:
         """(B, L, D), (Q, hidden_dim), (Q,) sorted batch index -> (Q, spike_value_buckets)"""
         q, mask = pack_events(self.q_proj(query_tokens), query_batch)
         k, v = self.kv_proj(self.norm(latents[: len(q)])).chunk(2, dim=-1)
-        out: Tensor = self.out(attend(q, k, v, self.heads)[mask])
+        # Query residual (as in the Perceiver IO decoder): without it the output
+        # is a convex mix of latent values and cannot depend on the query's
+        # neuron directly, so the head collapses to the bucket marginal.
+        h = q + attend(q, k, v, self.heads)
+        out: Tensor = self.out(self.out_norm(h[mask]))
         return out
 
 
