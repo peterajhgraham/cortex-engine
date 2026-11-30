@@ -401,8 +401,7 @@ the scheduler is the number that settles the 30 ms SLO.
 - **Tracing:** OpenTelemetry spans run from the HTTP handler through the
   scheduler's dispatch. The caller's trace context is captured at `submit()` and
   restored at dispatch, so batch spans are children of request spans.
-- **Dashboards:** three Grafana dashboards (traffic, latency, resources). The
-  embedding-cache panels are marked inactive, because no request uses the cache yet.
+- **Dashboards:** three Grafana dashboards (traffic, latency, resources).
 - **Logs:** structured, via structlog.
 - **Alerts:** Alertmanager rules for SLO burn.
 - **Deployment:** a multi-stage Dockerfile, a docker-compose stack (engine,
@@ -478,9 +477,13 @@ A two-process CPU test would have caught the checkpoint deadlock on day one.
 - **The continuous-batching scheduler:** deadline ordering, admission control,
   per-batch failure isolation and request timeouts carry over directly. LLM serving
   adds per-request decode state on top.
-- **Paged caches:** the streaming embedding cache uses vLLM's page-table layout. Spike
-  windows advance at a fixed stride, so eviction is simpler than for a growing KV
-  cache. Cross-attention K/V is the thing worth caching here.
+- **Caches, and when not to build one:** an LLM's KV cache pays because a token's
+  K/V never changes once computed. Here it does: tokens carry window-relative time,
+  so every surviving spike gets new K/V when the window slides. Even an exact
+  per-token K/V table saved 0.3 ms of a 10 ms forward, so the paged embedding cache
+  built in phase 3 was profiled and removed
+  ([profile](../benchmarks/profiling/stream_cache.md)). Check the invariant the cache
+  relies on before borrowing the layout.
 - **Kernel work:** the same rule holds. Launch overhead dominates small batches, and
   vendor kernels are the baseline to beat, not eager PyTorch.
 - **INT8:** per-channel weights with calibrated activation scales is standard static

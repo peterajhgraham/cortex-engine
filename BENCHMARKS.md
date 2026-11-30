@@ -33,6 +33,8 @@ or mis-measured, kept for the record.
 | Serving | Cortex-S scheduler p50 / p99, c=8 | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-XS naive / scheduler, c=8 | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S batch-1 forward | ≈ 3.9 ms | A10 | derived | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-XS `/stream` round trip p50 / p99, 1 session, MC_Maze windows | 30.4 / 55.5 ms | 4-core CPU | measured | [stream cache](benchmarks/profiling/stream_cache.md) |
+| Serving | Exact per-token K/V cache, saving per window (Cortex-XS) | 0.25–0.35 ms of 10 ms (cache removed) | 4-core CPU | measured | [stream cache](benchmarks/profiling/stream_cache.md) |
 | Serving | Cortex-S p99 through scheduler | — | A10 | pending | [serving](benchmarks/serving/results.md) |
 | Serving | "255 req/s, p99 ≈ 28 ms" | — | A10 | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
 | Kernel | Sparse cross-attn vs SDPA | 0.27–0.9×; 1.57× at one shape | A10 | measured | [kernels](benchmarks/kernels/results.md) |
