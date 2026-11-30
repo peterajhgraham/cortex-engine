@@ -382,8 +382,10 @@ def test_trial_aligned_multiple_offsets_per_trial() -> None:
     for (start, end), trial, off in zip(ds._windows, ds.trial_ids, ds.offsets_ms, strict=True):
         assert end == int((src.trial_onsets_s[trial] + off / 1000) / 0.005)
         assert end - start == 120
-    raw = ds._targets_normalized * ds._behavior_std + ds._behavior_mean
-    np.testing.assert_allclose(raw[:3, 0], [1.9, 2.0, 2.25], atol=1e-3)  # vel == time
+    # each offset is z-scored on its own: two trials per offset -> targets are +-1
+    np.testing.assert_allclose(np.abs(ds._targets_normalized), 1.0, atol=1e-4)
+    # reported stats are those of the reference (first) offset: vel == time
+    np.testing.assert_allclose(ds._behavior_mean[0], (1.9 + 3.9) / 2, atol=1e-3)
 
 
 def test_unlabeled_windows_never_touch_excluded_trials() -> None:
@@ -399,3 +401,16 @@ def test_unlabeled_windows_never_touch_excluded_trials() -> None:
     assert any(s < int(3.0 / 0.005) for s, _ in wins)  # train trial time is usable
     sample = SpikeWindowDataset(src, wins)[0]
     assert sample["behavior"].shape == (2,) and len(sample["neuron_ids"]) > 0
+
+
+def test_val_normalisation_unchanged_by_train_offsets() -> None:
+    """Training windows at extra offsets must not change how val is scaled."""
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0, 3.0, 4.0, 5.0], ["train", "train", "val", "val"])
+    plain = TrialAlignedDataset(src, "train", window_ms=600)
+    jittered = TrialAlignedDataset(
+        src, "train", window_ms=600, target_offset_ms=[-50, 0, 50], reference_offset_ms=0
+    )
+    np.testing.assert_allclose(jittered._behavior_mean, plain._behavior_mean)
+    np.testing.assert_allclose(jittered._behavior_std, plain._behavior_std)
