@@ -32,15 +32,12 @@ def _make_dataset() -> NLBDataset:
     behavior = np.zeros((400, 2), dtype=np.float32)
     session = SessionData("synth", bin_counts, behavior, neuron_id_offset=0)
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split="train",
         bin_size_ms=5,
         window_ms=100,
         stride_ms=50,
         max_neurons=CORTEX_XS.max_neurons,
         spike_value_buckets=CORTEX_XS.spike_value_buckets,
-        download=False,
         sessions=[session],
     )
 

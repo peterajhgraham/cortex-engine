@@ -1,75 +1,67 @@
 # Roadmap
 
-Cortex-Engine is feature-complete across its five planned phases - model,
-profiling-driven Triton kernels, INT8 quantization, continuous-batching
-inference engine, and full observability stack. What follows is the
-forward work that would make the project stronger as a research and
-production artifact. Each item is scoped tightly enough to be picked up
-as a single PR.
+All five phases have working code. The 2026-11 re-measurement
+([`BENCHMARKS.md`](BENCHMARKS.md)) turned several headline claims into open
+questions. These are ordered by how much they change what the project can claim.
 
-## 1. CUDA kernel benchmark sweeps on A10 (24 GB)
+## 1. A10 re-run of the numbers that need a GPU
 
-**Status:** correctness verified on every commit; speedup cells in
-[`BENCHMARKS.md`](BENCHMARKS.md) marked *pending CUDA*.
+Optional: about 30 minutes on one A10, no code changes. Nothing else in this list depends on it.
 
-The three Triton kernels (fused tokenizer, block-sparse cross-attention,
-fused RMSNorm + linear) need a full benchmark sweep against PyTorch
-eager on real A10 hardware. Run `make bench-kernels` on an A10 instance,
-populate the TBD rows in `benchmarks/kernels/results.md`, generate a
-roofline plot per kernel, and lock down the autotune configs at
-production input shapes (E ∈ {1024, 4096, 16384, 65536}, D ∈ {128, 256,
-384, 512}). The 27× block-sparse cross-attention number is indicative
-from a single shape - the sweep will produce the real curve.
+- `make bench-serving`, then the same at concurrency 32: real p99 through the scheduler.
+  This settles whether the 30 ms SLO holds with batching.
+- `make bench-kernels`: fills the new `sdpa_masked_ms` column.
 
-## 2. Full NLB MC_Maze trial-aligned evaluation with all baselines
+## 2. Close the gap to the baselines
 
-**Status:** Cortex-S reaches R² = 0.60 trial-aligned vs Wiener 0.48 on
-MPS; GRU and vanilla Transformer baselines marked *pending CUDA* in the
-trial-aligned protocol.
+**Partly done (2026-11-30, [experiment log](benchmarks/training/experiments/README.md)).**
+Holdout selection plus 50 ms token bins lifted Cortex-XS from 0.617 to
+0.705 ± 0.019 val R² (3 seeds), above the Wiener filter (0.671) on every seed.
+The baselines gain from the same bins (GRU 0.725 ± 0.007, Transformer 0.711), so
+the GRU still leads by about one seed std. Tested and rejected: target-offset
+jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
+auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
 
-The sliding-window baselines exist but the trial-aligned numbers for
-the GRU and vanilla Transformer baselines still need to be produced
-under identical evaluation protocol. After that, submit the Cortex-S
-predictions to the NLB leaderboard and compare against the
-Pei et al. 2021 reference points (Wiener ≈ 0.33–0.40, best 2021 entry
-≈ 0.62) under the official per-bin velocity scoring rather than the
-single-onset target used today.
+- **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
+  trial rather than one point at onset. The one cheap version of this tested
+  (±50 ms target jitter) hurt, because the extra targets are at other movement phases;
+  a per-time-step readout (one behavior query per output bin) is the real version.
+- **Hyperparameters for 50 ms tokens.** Learning rate, steps and latent count were
+  tuned for 5 ms. Sweep them on the holdout, as the baselines' were fixed in advance.
+- **Multi-session data.** The Perceiver's advantage over a GRU is unifying
+  sessions with different neurons; that, not one 137-neuron session, is where
+  masked-spike pretraining should pay off.
 
-## 3. Multi-session and cross-subject generalization
+## 3. Masked-spike self-supervision
 
-The current pipeline trains on a single MC_Maze recording. The
-Perceiver-style architecture is specifically designed to handle
-variable neuron counts without hard-coding electrode geometry, which
-makes it the natural starting point for cross-session transfer. Add a
-session-conditioning embedding, train on the full MC_Maze + MC_RTT +
-Area2_Bump bundle from NLB, and report (a) zero-shot transfer to a
-held-out session, and (b) few-shot fine-tune curves at 1, 10, 100, 1000
-trials of new-session data. This is the experiment that turns the
-project from "an inference engine" into "the inference engine for a
-foundation model of motor cortex."
+Implemented: real `MaskedSpikeHead` (queries = neuron + time embeddings, query
+residual), `mask_spikes`, and `--pretrain-steps` / `--spike-loss-weight` in
+`scripts/train_benchmark.py`, on unlabelled windows that exclude every val/test
+trial. It trains (loss 1.00 → ~0.85) but gives no decoding gain on one session
+(item 2). Open: run it across sessions.
 
-## 4. End-to-end true-INT8 matmul on CUDA
+## 4. Serving latency at batch 1–8
 
-**Status:** weight-only INT8 with bf16 dequant-then-matmul today - 72%
-weight memory reduction, no runtime activation savings.
+At serving shapes, launch overhead rather than FLOPs is the cost, which is why every
+Triton kernel loses to vendor libraries there. Try `torch.compile(mode="reduce-overhead")` /
+CUDA graphs with bucketed event counts before writing more kernels. A pipelined
+scheduler (form batch N+1 while batch N runs) would give the CUDA streams something to overlap.
 
-Wire `cublasLtMatmul` (or a Triton INT8 GEMM) into `QuantizedLinear` so
-the matmul itself runs in INT8 on A10 tensor cores. Re-measure on
-A10 - expected wins are activation memory reduction and throughput,
-both currently absent because the dequant path materializes bf16 inputs.
-Add a third row to the quantization table: `INT8 (true matmul, CUDA)`.
+## 5. Streaming cache in the request path
 
-## 5. CI on a self-hosted CUDA runner
+`StreamingEmbeddingCache` is tested in isolation but no request uses it. It also stores
+tokenizer embeddings, which are cheap (the tokenizer is about 1% of the forward pass). The cost
+is in cross-attention, so caching per-event K/V projections is where the win would be.
+Either wire it in with a hit-rate benchmark or remove it.
 
-Today's GitHub Actions CI runs lint, mypy strict, and the 116-test
-non-GPU suite. The 39 CUDA-skipped Triton tests have no continuous
-coverage. Adding a self-hosted A10 runner that runs `pytest -m gpu`
-plus `make bench-kernels` weekly would catch kernel regressions and
-keep the *pending CUDA* cells in [`BENCHMARKS.md`](BENCHMARKS.md) honest
-over time.
+## 6. True INT8 matmul
 
----
+W8A8 accuracy is now measurable through fake-quantization
+([results](benchmarks/quantization/results.md)). An INT8 GEMM (Triton or
+`torch._int_mm`) would turn that into actual speed and memory wins.
 
-Contributions welcome on any of the above. Open an issue first if the
-change touches a benchmark number or a Triton kernel - the project's
-honest-reporting rule applies to PRs as well as commits.
+## 7. GPU CI
+
+GitHub Actions runs lint, mypy --strict, and the CPU suite, including the serving
+integration tests and a two-process sharded-checkpoint test. The Triton correctness
+tests still have no continuous coverage; they need a self-hosted CUDA runner.

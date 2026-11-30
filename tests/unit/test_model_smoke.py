@@ -31,23 +31,11 @@ def test_cortex_xs_forward_pass() -> None:
     assert torch.isfinite(out["behavior"]).all()
 
 
-def test_config_validates_head_dim() -> None:
-    """head_dim * num_heads must equal hidden_dim."""
+def test_config_rejects_heads_not_dividing_latent_dim() -> None:
     import pytest
 
-    with pytest.raises(ValueError, match="must equal hidden_dim"):
-        CortexConfig(
-            hidden_dim=128,
-            num_layers=2,
-            num_heads=2,
-            head_dim=32,  # 32 * 2 != 128
-            num_latents=32,
-            latent_dim=128,
-            cross_attn_heads=2,
-            max_neurons=256,
-            max_time_bins=512,
-            behavior_dim=2,
-        )
+    with pytest.raises(ValueError, match="divisible by num_heads"):
+        CortexConfig(**{**CORTEX_XS.model_dump(), "num_heads": 3})
 
 
 def test_tokenizer_shape_validation() -> None:

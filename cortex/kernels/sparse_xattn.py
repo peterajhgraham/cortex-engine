@@ -49,16 +49,14 @@ running max/sum statistics so the softmax denominator never needs to be stored:
 
         o /= l                             # final normalisation
 
-Memory savings vs PyTorch eager SDPA
---------------------------------------
-PyTorch SDPA materialises the full (B, H, L, E) attention matrix then multiplies
-by V.  Our kernel:
-  - Never materialises the full attention matrix (FA2)
-  - Skips entire (BLOCK_L, BLOCK_E) tiles when masked (sparsity)
-  - Only reads K and V tiles that are not masked
-
-At 50% mask density (typical for MC_Maze during rest), this halves the K/V HBM
-reads, which are the bottleneck.
+Measured result
+---------------
+Against the eager reference (which materialises the full (B, H, L, E) score
+matrix) the kernel wins by up to ~28x. Against dense SDPA, whose FlashAttention
+backend is what the model actually runs, it is slower at every Cortex-S
+serving shape (0.27-0.9x) and wins only with many event tiles and few active
+(E=2048, 25% density: 1.57x). At these sizes launch overhead and occupancy,
+not K/V bandwidth, dominate. See benchmarks/kernels/results.md.
 
 API
 ---

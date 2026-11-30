@@ -1,16 +1,9 @@
-"""FSDP training loop for Cortex models.
+"""FSDP2 training loop for all Cortex sizes.
 
-Single entry point for all three model sizes. The same code path runs:
-    - single-GPU (no distributed init, no FSDP wrap)
-    - single-node multi-GPU via torchrun (FSDP2 wrap, NCCL)
-    - multi-node via torchrun (same wrapping logic)
-
-Mixed precision is bf16 compute / fp32 reductions, applied through FSDP's
-`MixedPrecisionPolicy` so unsharded single-GPU training stays in fp32 by
-default — flip `runtime.mixed_precision` to opt in.
-
-References:
-    PyTorch FSDP2 docs: https://docs.pytorch.org/docs/stable/distributed.fsdp.html
+One code path: a single process trains the bare model; under torchrun each
+self-attention block and the root are wrapped with `fully_shard`. Mixed
+precision (bf16 params, fp32 reductions) applies through FSDP's policy, so a
+single-GPU run stays fp32.
 """
 
 from __future__ import annotations
@@ -26,6 +19,7 @@ import torch
 import torch.distributed as dist
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
+from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
 from cortex.data.nlb import build_dataloaders
 from cortex.models import CortexConfig, CortexModel
@@ -37,12 +31,9 @@ from cortex.utils.logging import configure_logging, get_logger
 log = get_logger(__name__)
 
 
-# ── Distributed setup ──────────────────────────────────────────────────────────
-
-
 @dataclass
 class TrainState:
-    """Mutable training state. Snapshotted into checkpoints."""
+    """Mutable training state, saved in every checkpoint. `step` counts optimizer steps."""
 
     step: int
     epoch: int
@@ -50,26 +41,18 @@ class TrainState:
 
 
 def setup_distributed() -> tuple[int, int, int]:
-    """Initialize torch.distributed if torchrun envvars are present.
-
-    Returns (rank, local_rank, world_size). All zeros for single-GPU.
-    """
-    if "RANK" in os.environ:
-        dist.init_process_group(backend="nccl" if torch.cuda.is_available() else "gloo")
-        rank = dist.get_rank()
-        world_size = dist.get_world_size()
-        local_rank = int(os.environ.get("LOCAL_RANK", 0))
-        if torch.cuda.is_available():
-            torch.cuda.set_device(local_rank)
-        return rank, local_rank, world_size
-    return 0, 0, 1
+    """Init torch.distributed under torchrun; returns (rank, local_rank, world_size)."""
+    if "RANK" not in os.environ:
+        return 0, 0, 1
+    dist.init_process_group(backend="nccl" if torch.cuda.is_available() else "gloo")
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+    return dist.get_rank(), local_rank, dist.get_world_size()
 
 
 def is_main_process() -> bool:
     return not dist.is_initialized() or dist.get_rank() == 0
-
-
-# ── Model construction + FSDP wrap ─────────────────────────────────────────────
 
 
 def build_model(model_cfg: DictConfig) -> CortexModel:
@@ -78,47 +61,28 @@ def build_model(model_cfg: DictConfig) -> CortexModel:
     return CortexModel(config)
 
 
-def maybe_wrap_fsdp(
-    model: nn.Module,
-    *,
-    enable_mixed_precision: bool,
-) -> nn.Module:
-    """Wrap each Perceiver self-attention block + the model root with FSDP2.
+def maybe_wrap_fsdp(model: nn.Module, *, enable_mixed_precision: bool) -> nn.Module:
+    """FSDP2-wrap each self-attention block, then the root; no-op without a process group.
 
-    Skipped when not running under torch.distributed; on single-GPU we keep
-    the bare model so we don't pay distributed-collective overhead.
+    Blocks first so the root's forward all-gathers block by block rather than
+    the whole model at once.
     """
     if not dist.is_initialized() or dist.get_world_size() == 1:
         return model
-
-    try:
-        from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
-    except ImportError as e:
-        raise ImportError(
-            "FSDP2 requires torch >= 2.5. Upgrade torch or run on a single GPU."
-        ) from e
-
-    fsdp_kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {}
     if enable_mixed_precision:
-        fsdp_kwargs["mp_policy"] = MixedPrecisionPolicy(
+        kwargs["mp_policy"] = MixedPrecisionPolicy(
             param_dtype=torch.bfloat16, reduce_dtype=torch.float32
         )
-
-    # Shard each transformer block first, then the root, so the root's
-    # forward sees already-sharded children and can stage all-gathers
-    # block-by-block rather than once for the whole model.
     if isinstance(model, CortexModel):
         for block in model.encoder.self_attn_blocks:
-            fully_shard(block, **fsdp_kwargs)
-    fully_shard(model, **fsdp_kwargs)
+            fully_shard(block, **kwargs)
+    fully_shard(model, **kwargs)
     return model
 
 
-# ── Optimizer + LR schedule ────────────────────────────────────────────────────
-
-
 def build_optimizer(model: nn.Module, training_cfg: DictConfig) -> torch.optim.Optimizer:
-    """AdamW with config-driven lr/wd/betas. Decay applied to all params for now."""
+    """AdamW with lr / weight_decay / betas from the training config."""
     return torch.optim.AdamW(
         model.parameters(),
         lr=training_cfg.lr,
@@ -143,7 +107,67 @@ def build_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
-# ── Loss ───────────────────────────────────────────────────────────────────────
+_EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
+
+
+def _keep_one_per_row(keep: torch.Tensor, bidx: torch.Tensor) -> torch.Tensor:
+    """Force-keep the first event of any batch element that would otherwise lose all of them."""
+    first = torch.ones_like(keep)
+    first[1:] = bidx[1:] != bidx[:-1]
+    kept = torch.zeros(int(bidx.max()) + 1, dtype=torch.long, device=bidx.device)
+    kept.index_add_(0, bidx, keep.long())
+    return keep | (first & (kept[bidx] == 0))
+
+
+def drop_events(
+    batch: dict[str, torch.Tensor], p: float, generator: torch.Generator | None = None
+) -> dict[str, torch.Tensor]:
+    """Augmentation: drop each spike event with probability p (training only).
+
+    Every batch element keeps at least one event, so the batch size the model
+    infers from batch_indices never changes. Non-event keys pass through.
+
+    Args:
+        batch: collate_events output; event tensors are (E,), batch_indices sorted
+        p:     drop probability in [0, 1)
+    """
+    if p <= 0:
+        return batch
+    bidx = batch["batch_indices"]
+    keep = torch.rand(bidx.shape, generator=generator, device=bidx.device) >= p
+    keep = _keep_one_per_row(keep, bidx)
+    return {k: (v[keep] if k in _EVENT_KEYS else v) for k, v in batch.items()}
+
+
+def mask_spikes(
+    batch: dict[str, torch.Tensor], frac: float, generator: torch.Generator | None = None
+) -> tuple[dict[str, torch.Tensor], tuple[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]:
+    """Masked-spike objective: hide `frac` of the events and ask for them back.
+
+    Returns (visible batch, queries, targets). Queries are the hidden events
+    (target: their value bucket) plus as many random empty (neuron, time)
+    positions in the same windows (target: bucket 0), so the model must learn
+    where spikes are absent as well as present. Queries are batch-sorted.
+    """
+    n, t, v, b = (batch[k] for k in _EVENT_KEYS)
+    hide = torch.rand(b.shape, generator=generator, device=b.device) < frac
+    visible = _keep_one_per_row(~hide, b)
+    hide = ~visible
+
+    # Empty positions: one per hidden event, in the same window, not on any event.
+    n_max, t_max = int(n.max()) + 1, int(t.max()) + 1
+    eb = b[hide]
+    en = torch.randint(0, n_max, eb.shape, generator=generator, device=b.device)
+    et = torch.randint(0, t_max, eb.shape, generator=generator, device=b.device)
+    occupied = torch.isin((eb * n_max + en) * t_max + et, (b * n_max + n) * t_max + t)
+    eb, en, et = eb[~occupied], en[~occupied], et[~occupied]
+
+    qb = torch.cat([b[hide], eb])
+    order = torch.argsort(qb, stable=True)
+    queries = (torch.cat([n[hide], en])[order], torch.cat([t[hide], et])[order], qb[order])
+    targets = torch.cat([v[hide], torch.zeros_like(eb)])[order]
+    out = {k: (val[visible] if k in _EVENT_KEYS else val) for k, val in batch.items()}
+    return out, queries, targets
 
 
 def compute_loss(
@@ -152,36 +176,32 @@ def compute_loss(
     *,
     behavior_weight: float,
     masked_spike_weight: float,
+    mask_frac: float = 0.15,
+    generator: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Forward pass + weighted multi-task loss.
+    """behavior_weight * velocity MSE + masked_spike_weight * masked-spike CE.
 
-    Returns (loss, components_dict). The masked-spike head is included only
-    when both the model has it AND the loss weight is positive — keeps the
-    supervised-only training path zero-overhead.
+    The masked-spike term needs the model's masked_spike_head (config
+    use_masked_spike_head) and a positive weight; otherwise only the behavior
+    term runs. behavior_weight=0 with masked_spike_weight>0 is pure
+    self-supervised pretraining. Returns (loss, {component: value}).
     """
-    use_aux = masked_spike_weight > 0.0 and getattr(model, "masked_spike_head", None) is not None
-    out = model(
-        neuron_ids=batch["neuron_ids"],
-        time_bins=batch["time_bins"],
-        values=batch["values"],
-        batch_indices=batch["batch_indices"],
-        return_aux=use_aux,
-    )
-    behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
-    components = {"behavior_loss": float(behavior_loss.detach().item())}
+    queries = targets = None
+    if masked_spike_weight > 0 and getattr(model, "masked_spike_head", None) is not None:
+        batch, queries, targets = mask_spikes(batch, mask_frac, generator)
+    out = model(*(batch[k] for k in _EVENT_KEYS), queries=queries)
 
-    total: torch.Tensor = behavior_weight * behavior_loss
-    if use_aux and "masked_spike_logits" in out and "masked_spike_targets" in batch:
-        spike_loss = nn.functional.cross_entropy(
-            out["masked_spike_logits"], batch["masked_spike_targets"]
-        )
+    components: dict[str, float] = {}
+    total = torch.zeros((), device=out["behavior"].device)
+    if behavior_weight > 0:
+        behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
+        total = total + behavior_weight * behavior_loss
+        components["behavior_loss"] = behavior_loss.item()
+    if targets is not None:
+        spike_loss = nn.functional.cross_entropy(out["spike_logits"], targets)
         total = total + masked_spike_weight * spike_loss
-        components["masked_spike_loss"] = float(spike_loss.detach().item())
-
+        components["masked_spike_loss"] = spike_loss.item()
     return total, components
-
-
-# ── Main training loop ─────────────────────────────────────────────────────────
 
 
 @hydra.main(config_path="../../configs", config_name="cortex_s", version_base="1.3")
@@ -255,94 +275,89 @@ def run_training_loop(
     checkpoint_dir: Path,
     wandb_run: Any,
 ) -> None:
-    """The actual training loop, separated from main() for testability."""
-    accum = cfg.training.grad_accum_steps
-    max_steps = cfg.training.max_steps
-    behavior_w = cfg.training.behavior_loss_weight
-    masked_w = cfg.training.masked_spike_loss_weight
-
-    while state.step < max_steps:
+    """Train for cfg.training.max_steps optimizer steps of grad_accum_steps micro-batches."""
+    t = cfg.training
+    micro_batches = 0
+    while state.step < t.max_steps:
         if hasattr(train_loader.sampler, "set_epoch"):
             train_loader.sampler.set_epoch(state.epoch)
-
         for batch in train_loader:
-            if state.step >= max_steps:
-                break
-            batch = _move_batch(batch, device)
-
             model.train()
             loss, components = compute_loss(
                 model,
-                batch,
-                behavior_weight=behavior_w,
-                masked_spike_weight=masked_w,
+                {k: v.to(device) for k, v in batch.items()},
+                behavior_weight=t.behavior_loss_weight,
+                masked_spike_weight=t.masked_spike_loss_weight,
             )
-            (loss / accum).backward()
+            (loss / t.grad_accum_steps).backward()
+            micro_batches += 1
+            if micro_batches % t.grad_accum_steps:
+                continue
 
-            if (state.step + 1) % accum == 0:
-                if cfg.training.grad_clip > 0:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.training.grad_clip)
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
-                scheduler.step()
-
+            if t.grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            scheduler.step()
             state.step += 1
 
-            if is_main_process() and state.step % 50 == 0:
-                log.info(
-                    "train_step",
-                    step=state.step,
-                    epoch=state.epoch,
-                    lr=scheduler.get_last_lr()[0],
-                    loss=float(loss.detach().item()),
-                    **components,
-                )
-                if wandb_run is not None:
-                    wandb_run.log(
-                        {
-                            "train/loss": float(loss.detach().item()),
-                            "train/lr": scheduler.get_last_lr()[0],
-                            **{f"train/{k}": v for k, v in components.items()},
-                        },
-                        step=state.step,
-                    )
-
-            if state.step > 0 and state.step % cfg.training.eval_every == 0:
+            if state.step % 50 == 0:
+                lr = scheduler.get_last_lr()[0]
+                _log(wandb_run, "train", {"loss": loss.item(), "lr": lr, **components}, state)
+            if state.step % t.eval_every == 0:
                 results = evaluate(model, val_loader, device)
-                if is_main_process():
-                    log.info("eval_results", step=state.step, **results.as_dict())
-                    if wandb_run is not None:
-                        wandb_run.log(
-                            {f"val/{k}": v for k, v in results.as_dict().items() if v is not None},
-                            step=state.step,
-                        )
-                if results.r2_velocity > state.best_val_metric:
+                _log(wandb_run, "val", results.as_dict(), state)
+                # Every rank must take the same branch: the sharded save is a collective.
+                if _rank0_decides(results.r2_velocity > state.best_val_metric):
                     state.best_val_metric = results.r2_velocity
-                    if is_main_process():
-                        best_path = checkpoint_dir / "best"
-                        save_checkpoint(best_path, model, optimizer, asdict(state))
-                        _log_checkpoint_artifact(wandb_run, best_path, name="best")
-
-            if (
-                is_main_process()
-                and state.step > 0
-                and state.step % cfg.training.checkpoint_every == 0
-            ):
-                step_path = checkpoint_dir / f"step-{state.step}"
-                save_checkpoint(step_path, model, optimizer, asdict(state))
-                _log_checkpoint_artifact(wandb_run, step_path, name=f"step-{state.step}")
-
+                    _checkpoint(checkpoint_dir, "best", model, optimizer, state, wandb_run)
+            if state.step % t.checkpoint_every == 0:
+                _checkpoint(
+                    checkpoint_dir, f"step-{state.step}", model, optimizer, state, wandb_run
+                )
+            if state.step >= t.max_steps:
+                break
         state.epoch += 1
 
-    # Final checkpoint
+    _checkpoint(checkpoint_dir, "final", model, optimizer, state, wandb_run)
+
+
+def _log(wandb_run: Any, prefix: str, metrics: dict[str, Any], state: TrainState) -> None:
+    """Log to structlog and (if enabled) W&B, from rank 0 only."""
+    if not is_main_process():
+        return
+    log.info(f"{prefix}_metrics", step=state.step, epoch=state.epoch, **metrics)
+    if wandb_run is not None:
+        wandb_run.log(
+            {f"{prefix}/{k}": v for k, v in metrics.items() if v is not None}, step=state.step
+        )
+
+
+def _rank0_decides(flag: bool) -> bool:
+    """Broadcast rank 0's boolean so all ranks take the same branch."""
+    if not dist.is_initialized():
+        return flag
+    obj: list[bool] = [flag]
+    dist.broadcast_object_list(obj, src=0)
+    return bool(obj[0])
+
+
+def _checkpoint(
+    root: Path,
+    name: str,
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    state: TrainState,
+    wandb_run: Any,
+) -> None:
+    """Save on ALL ranks (the sharded save is a collective; gating it on rank 0
+    deadlocks), then upload the artifact from rank 0."""
+    path = root / name
+    save_checkpoint(path, model, optimizer, asdict(state))
+    if dist.is_initialized():
+        dist.barrier()
     if is_main_process():
-        final_path = checkpoint_dir / "final"
-        save_checkpoint(final_path, model, optimizer, asdict(state))
-        _log_checkpoint_artifact(wandb_run, final_path, name="final")
-
-
-def _move_batch(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
-    return {k: v.to(device) for k, v in batch.items()}
+        _log_checkpoint_artifact(wandb_run, path, name=name)
 
 
 def _init_wandb(cfg: DictConfig) -> Any:
@@ -360,17 +375,11 @@ def _init_wandb(cfg: DictConfig) -> Any:
 
 
 def _log_checkpoint_artifact(wandb_run: Any, ckpt_path: Path, name: str) -> None:
-    """Upload a checkpoint directory as a W&B artifact. No-op if W&B is off.
-
-    The artifact is reusable across runs via wandb's content-addressed storage,
-    so re-uploading the same content is cheap.
-    """
+    """Upload a checkpoint directory as a W&B artifact; no-op when W&B is off."""
     if wandb_run is None:
         return
-    try:
-        import wandb
-    except ImportError:
-        return
+    import wandb
+
     artifact = wandb.Artifact(name=f"{wandb_run.name}-{name}", type="model")
     artifact.add_dir(str(ckpt_path))
     wandb_run.log_artifact(artifact)

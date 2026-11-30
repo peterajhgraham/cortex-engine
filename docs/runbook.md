@@ -75,7 +75,7 @@ Three dashboards are auto-provisioned at startup from `ops/dashboards/`:
 |---|---|---|
 | Traffic | `cortex-traffic` | Request rate, error rate, queue depth |
 | Latency | `cortex-latency` | p50/p95/p99 end-to-end, SLO burn gauge |
-| Resources | `cortex-resources` | GPU memory, GPU utilization, KV cache hit rate |
+| Resources | `cortex-resources` | GPU memory, GPU utilization, cache hit rate (empty until the cache is wired in) |
 
 All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window by default.
 
@@ -102,7 +102,7 @@ All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window 
 | Cause | Fix |
 |---|---|
 | Traffic spike | Horizontal scale or activate rate limiting |
-| GPU memory pressure | Reduce `CORTEX_MAX_BATCH` or `kv_cache_pages` |
+| GPU memory pressure | Reduce `CORTEX_MAX_BATCH` |
 | Bad client sending oversized windows | Add per-session rate limiting |
 | Recent bad deploy | Roll back (see below) |
 
@@ -142,9 +142,6 @@ kubectl rollout restart deployment/cortex -n cortex
 ```bash
 # Reduce max batch (less peak activation memory)
 CORTEX_MAX_BATCH=16
-
-# Reduce KV cache pages (currently hardcoded in app; will be config in Phase 5)
-# Default: num_pages=128 × page_size=64 × hidden_dim=512 × 4 bytes = 16 MB
 ```
 
 **Long-term:** inspect via `nvidia-smi dmon` and PyTorch memory snapshot:
@@ -156,7 +153,7 @@ CORTEX_MAX_BATCH=16
 
 **Fix:** Scale horizontally — add replicas behind a load balancer. Cortex-Engine
 is stateless between requests; each replica runs an independent scheduler and
-worker. The KV cache is per-process (not shared).
+worker.
 
 ---
 
@@ -164,7 +161,7 @@ worker. The KV cache is per-process (not shared).
 
 ### Load a new model checkpoint
 
-1. Train: `make train-s` or custom config
+1. Train: `make train-s` (or `train-xs`, `train-m`; `train-fsdp` for multi-GPU)
 2. Validate on held-out set: `PYTHONPATH=. .venv/bin/python -m cortex.training.eval --checkpoint <path>`
 3. Set `CORTEX_CHECKPOINT=/app/checkpoints/<new>.pt` and trigger a rolling restart
 
