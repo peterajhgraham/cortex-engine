@@ -102,8 +102,7 @@ def test_evaluate_returns_populated_results() -> None:
 
 
 def test_evaluate_results_as_dict_round_trip() -> None:
-    res = EvalResults(r2_velocity=0.7, mse_velocity=0.1, masked_spike_accuracy=None, n_samples=100)
+    res = EvalResults(r2_velocity=0.7, mse_velocity=0.1, n_samples=100)
     d = res.as_dict()
     assert d["r2_velocity"] == 0.7
-    assert d["masked_spike_accuracy"] is None
     assert d["n_samples"] == 100

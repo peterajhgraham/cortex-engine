@@ -88,7 +88,7 @@ def test_compute_loss_returns_finite_loss_and_components() -> None:
     loss, components = compute_loss(model, batch, behavior_weight=1.0, masked_spike_weight=0.0)
     assert torch.isfinite(loss)
     assert "behavior_loss" in components
-    # Without targets, masked loss should not appear regardless of weight.
+    # Without the masked-spike head (off by default), the weight has no effect.
     _, components2 = compute_loss(model, batch, behavior_weight=1.0, masked_spike_weight=0.1)
     assert "masked_spike_loss" not in components2
 
@@ -294,3 +294,69 @@ def test_grad_accumulation_counts_optimizer_steps(tmp_path: Path) -> None:
     assert state.step == max_steps
     assert n_forward == accum * max_steps
     assert scheduler.get_last_lr()[0] == pytest.approx(0.0, abs=1e-12)  # cosine reached its end
+
+
+def test_drop_events_keeps_every_element_and_targets() -> None:
+    from cortex.training.train import drop_events
+
+    g = torch.Generator().manual_seed(0)
+    bidx = torch.tensor([0] * 50 + [1] * 2 + [2] * 50)
+    batch = {
+        "neuron_ids": torch.arange(102),
+        "time_bins": torch.arange(102),
+        "values": torch.ones(102, dtype=torch.long),
+        "batch_indices": bidx,
+        "behavior": torch.randn(3, 2),
+    }
+    out = drop_events(batch, p=0.99, generator=g)
+    assert torch.equal(out["behavior"], batch["behavior"])
+    assert torch.equal(torch.unique(out["batch_indices"]), torch.tensor([0, 1, 2]))
+    lens = {k: len(v) for k, v in out.items() if k != "behavior"}
+    assert len(set(lens.values())) == 1 and lens["neuron_ids"] < 102
+    assert drop_events(batch, p=0.0) is batch
+
+
+def test_mask_spikes_queries_and_targets() -> None:
+    from cortex.training.train import mask_spikes
+
+    g = torch.Generator().manual_seed(0)
+    n = torch.randint(0, 20, (300,), generator=g)
+    t = torch.randint(0, 50, (300,), generator=g)
+    b = torch.arange(3).repeat_interleave(100)
+    v = torch.randint(1, 8, (300,), generator=g)
+    batch = {
+        "neuron_ids": n,
+        "time_bins": t,
+        "values": v,
+        "batch_indices": b,
+        "behavior": torch.zeros(3, 2),
+    }
+    visible, (qn, qt, qb), targets = mask_spikes(batch, frac=0.3, generator=g)
+
+    n_hidden = 300 - len(visible["neuron_ids"])
+    assert 60 < n_hidden < 120
+    assert torch.all(qb[1:] >= qb[:-1])  # batch-sorted
+    assert (targets > 0).sum() == n_hidden  # hidden events keep their value bucket
+    events = set(zip(b.tolist(), n.tolist(), t.tolist(), strict=True))
+    for bi, ni, ti, y in zip(qb.tolist(), qn.tolist(), qt.tolist(), targets.tolist(), strict=True):
+        assert ((bi, ni, ti) in events) == (y > 0)  # empty queries really are empty
+
+
+def test_masked_spike_pretraining_step_reduces_loss() -> None:
+    torch.manual_seed(0)
+    config = CORTEX_XS.model_copy(update={"use_masked_spike_head": True, "num_layers": 1})
+    model = CortexModel(config)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    batch = _synthetic_batch()
+    g = torch.Generator().manual_seed(0)
+    losses = []
+    for _ in range(30):
+        loss, parts = compute_loss(
+            model, batch, behavior_weight=0.0, masked_spike_weight=1.0, generator=g
+        )
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(parts["masked_spike_loss"])
+    assert "behavior_loss" not in parts
+    assert np.mean(losses[-5:]) < np.mean(losses[:5])

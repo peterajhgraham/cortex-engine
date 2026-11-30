@@ -18,6 +18,7 @@ References: Pei et al. 2021; https://github.com/neurallatents/nlb_tools
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -232,6 +233,7 @@ class TrialAlignedSource:
     vel_timestamps: np.ndarray  # (M,)
     trial_onsets_s: np.ndarray  # (K,) move_onset_time
     trial_splits: np.ndarray  # (K,) NWB trials `split` column
+    trial_spans_s: np.ndarray | None = None  # (K, 2) start_time, stop_time
 
 
 def _nearest_sample(
@@ -251,10 +253,12 @@ def _nearest_sample(
 
 
 class TrialAlignedDataset(Dataset[Sample]):
-    """One sample per reach trial of `split`.
+    """Samples aligned to the reach trials of `split`.
 
-    Target: hand velocity at t = move_onset + target_offset_ms.
-    Input:  [t - (window_ms - post_target_ms), t + post_target_ms).
+    Target: hand velocity at t = move_onset + offset, for each offset in
+    target_offset_ms (one int = one sample per trial, the evaluation setting;
+    a sequence = several causal windows per trial, used to multiply training
+    supervision). Input: [t - (window_ms - post_target_ms), t + post_target_ms).
 
     post_target_ms=0 (default) is causal: only bins that end at or before t,
     as a real-time decoder would see. The repo's original protocol (window
@@ -272,7 +276,7 @@ class TrialAlignedDataset(Dataset[Sample]):
         split: str,
         bin_size_ms: int = 5,
         window_ms: int = 600,
-        target_offset_ms: int = 0,
+        target_offset_ms: int | Sequence[int] = 0,
         post_target_ms: int = 0,
         max_neurons: int = 512,
         spike_value_buckets: int = 8,
@@ -294,23 +298,37 @@ class TrialAlignedDataset(Dataset[Sample]):
         self.causal = post_target_ms == 0
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
+        self.source = source
         self._bin_counts = source.bin_counts
 
+        offsets = (
+            [target_offset_ms] if isinstance(target_offset_ms, int) else list(target_offset_ms)
+        )
         self._windows: list[tuple[int, int]] = []
+        self.trial_ids: list[int] = []  # source trial index of each sample
+        self.offsets_ms: list[int] = []  # target offset of each sample
         targets: list[np.ndarray] = []
-        for onset_s, trial_split in zip(source.trial_onsets_s, source.trial_splits, strict=True):
+        for trial, (onset_s, trial_split) in enumerate(
+            zip(source.trial_onsets_s, source.trial_splits, strict=True)
+        ):
             if trial_split != split or not np.isfinite(onset_s):
                 continue
-            t_s = onset_s + target_offset_ms / 1000
-            # Bins strictly before the one containing t end at or before t.
-            end = int(np.floor((t_s - source.t0_s) / (bin_size_ms / 1000))) + self.post_target_bins
-            start = end - self.window_bins
-            target = _nearest_sample(
-                source.vel_data, source.vel_timestamps, t_s, max_target_gap_ms / 1000
-            )
-            if start >= 0 and end <= len(source.bin_counts) and target is not None:
-                self._windows.append((start, end))
-                targets.append(target)
+            for offset_ms in offsets:
+                t_s = onset_s + offset_ms / 1000
+                # Bins strictly before the one containing t end at or before t.
+                end = (
+                    int(np.floor((t_s - source.t0_s) / (bin_size_ms / 1000)))
+                    + self.post_target_bins
+                )
+                start = end - self.window_bins
+                target = _nearest_sample(
+                    source.vel_data, source.vel_timestamps, t_s, max_target_gap_ms / 1000
+                )
+                if start >= 0 and end <= len(source.bin_counts) and target is not None:
+                    self._windows.append((start, end))
+                    self.trial_ids.append(trial)
+                    self.offsets_ms.append(offset_ms)
+                    targets.append(target)
         if not self._windows:
             raise ValueError(f"No valid trial windows found for split={split!r}")
 
@@ -341,16 +359,84 @@ class TrialAlignedDataset(Dataset[Sample]):
         )
 
 
+def unlabeled_windows(
+    source: TrialAlignedSource,
+    window_bins: int,
+    stride_bins: int,
+    exclude_splits: Sequence[str] = ("val", "test"),
+    bin_size_ms: int = 5,
+) -> list[tuple[int, int]]:
+    """Sliding (start, end) bin windows for self-supervised pretraining.
+
+    Windows overlapping any trial of `exclude_splits` (plus one window length
+    before it, so no window ends inside it either) are dropped, so pretraining
+    never sees evaluation spikes.
+    """
+    if source.trial_spans_s is None:
+        raise ValueError("source has no trial spans; reload it with load_trial_aligned_source")
+    blocked = np.zeros(len(source.bin_counts) + 1, dtype=np.int64)
+    b = bin_size_ms / 1000
+    for (t0, t1), split in zip(source.trial_spans_s, source.trial_splits, strict=True):
+        if split in exclude_splits:
+            lo = max(int((t0 - source.t0_s) / b) - window_bins, 0)
+            hi = min(int(np.ceil((t1 - source.t0_s) / b)), len(source.bin_counts))
+            blocked[lo] += 1
+            blocked[hi] -= 1
+    free = np.cumsum(blocked)[:-1] == 0  # bin is outside every excluded span
+    good = np.concatenate([[0], np.cumsum(~free)])  # prefix count of blocked bins
+    return [
+        (s, e)
+        for s, e in build_window_index(len(source.bin_counts), window_bins, stride_bins)
+        if good[e] - good[s] == 0
+    ]
+
+
+class SpikeWindowDataset(Dataset[Sample]):
+    """Unlabelled spike windows (target is zeros) for self-supervised pretraining."""
+
+    def __init__(
+        self,
+        source: TrialAlignedSource,
+        windows: list[tuple[int, int]],
+        max_neurons: int = 512,
+        spike_value_buckets: int = 8,
+    ) -> None:
+        self._bin_counts = source.bin_counts
+        self._windows = windows
+        self.max_neurons = max_neurons
+        self.spike_value_buckets = spike_value_buckets
+
+    def __len__(self) -> int:
+        return len(self._windows)
+
+    def __getitem__(self, idx: int) -> Sample:
+        start, end = self._windows[idx]
+        return _sample(
+            self._bin_counts[start:end],
+            np.zeros(2, np.float32),
+            self.spike_value_buckets,
+            self.max_neurons,
+        )
+
+
 def build_trial_aligned_datasets(
-    nwb_path: Path, bin_size_ms: int = 5, **kwargs: Any
+    nwb_path: Path,
+    bin_size_ms: int = 5,
+    train_target_offsets_ms: Sequence[int] | None = None,
+    **kwargs: Any,
 ) -> tuple[TrialAlignedDataset, TrialAlignedDataset]:
     """Train and val TrialAlignedDatasets from one NWB file (read once).
 
     kwargs go to TrialAlignedDataset (window_ms, target_offset_ms, ...); val is
-    z-scored with the train statistics.
+    z-scored with the train statistics. train_target_offsets_ms, if given,
+    replaces target_offset_ms for the train split only (several windows per
+    training trial); val always keeps the single evaluation offset.
     """
     source = load_trial_aligned_source(nwb_path, bin_size_ms)
-    train = TrialAlignedDataset(source, "train", bin_size_ms, **kwargs)
+    train_kwargs = dict(kwargs)
+    if train_target_offsets_ms is not None:
+        train_kwargs["target_offset_ms"] = list(train_target_offsets_ms)
+    train = TrialAlignedDataset(source, "train", bin_size_ms, **train_kwargs)
     val = TrialAlignedDataset(
         source,
         "val",
@@ -482,6 +568,7 @@ def load_trial_aligned_source(nwb_path: Path, bin_size_ms: int) -> TrialAlignedS
         vel_timestamps=vel_ts,
         trial_onsets_s=trials["move_onset_time"].to_numpy(dtype=np.float64),
         trial_splits=trials["split"].to_numpy(dtype=str),
+        trial_spans_s=trials[["start_time", "stop_time"]].to_numpy(dtype=np.float64),
     )
 
 

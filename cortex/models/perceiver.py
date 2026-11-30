@@ -48,6 +48,7 @@ class CrossAttentionBlock(nn.Module):
         self.q_proj = nn.Linear(d, d, bias=False)
         self.kv_proj = nn.Linear(config.hidden_dim, 2 * d, bias=False)
         self.out_proj = nn.Linear(d, d, bias=False)
+        self.drop = nn.Dropout(config.dropout)
 
     def forward(self, latents: Tensor, tokens: Tensor, mask: Tensor | None = None) -> Tensor:
         """(B, L, D_lat), (B, E, D_hid), (B, E) -> (B, L, D_lat)"""
@@ -55,7 +56,8 @@ class CrossAttentionBlock(nn.Module):
         out: Tensor = self.out_proj(
             attend(self.q_proj(self.norm_q(latents)), k, v, self.heads, mask)
         )
-        return latents + out
+        dropped: Tensor = self.drop(out)
+        return latents + dropped
 
 
 class SelfAttentionBlock(nn.Module):
@@ -73,12 +75,13 @@ class SelfAttentionBlock(nn.Module):
         self.mlp = nn.Sequential(
             nn.Linear(d, hidden, bias=False), nn.GELU(), nn.Linear(hidden, d, bias=False)
         )
+        self.drop = nn.Dropout(config.dropout)
 
     def forward(self, x: Tensor) -> Tensor:
         """(B, L, D) -> (B, L, D)"""
         q, k, v = self.qkv_proj(self.norm_attn(x)).chunk(3, dim=-1)
-        x = x + self.out_proj(attend(q, k, v, self.heads))
-        out: Tensor = x + self.mlp(self.norm_mlp(x))
+        x = x + self.drop(self.out_proj(attend(q, k, v, self.heads)))
+        out: Tensor = x + self.drop(self.mlp(self.norm_mlp(x)))
         return out
 
 

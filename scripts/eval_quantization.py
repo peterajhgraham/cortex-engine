@@ -31,7 +31,8 @@ from torch.utils.data import DataLoader, Subset
 
 from cortex.data.nlb import build_trial_aligned_datasets, collate_events
 from cortex.models import CortexModel
-from cortex.models.config import CORTEX_S
+from cortex.models.cortex import load_weights, unwrap_state_dict
+from cortex.models.config import CORTEX_S, config_from_checkpoint
 from cortex.quantization.calibrate import (
     attach_calibration_hooks,
     convert_model,
@@ -88,8 +89,10 @@ def main() -> None:
     calib = DataLoader(Subset(train_ds, calib_idx), batch_size=32, collate_fn=collate_events)
     val = DataLoader(val_ds, batch_size=64, collate_fn=collate_events)
 
-    fp32 = CortexModel(state.get("config", CORTEX_S))  # architecture saved with the weights
-    fp32.load_state_dict(state.get("model_state_dict", state), strict=True)
+    fp32 = CortexModel(
+        config_from_checkpoint(state.get("config"))
+    )  # architecture saved with the weights
+    load_weights(fp32, unwrap_state_dict(state))
     fp32.eval()
 
     hooks = attach_calibration_hooks(fp32)

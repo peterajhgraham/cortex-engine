@@ -27,10 +27,11 @@ class CortexConfig(BaseModel, frozen=True):
     num_layers: int = Field(..., gt=0)
     num_heads: int = Field(..., gt=0)
     mlp_ratio: float = Field(4.0, gt=0)
+    dropout: float = Field(0.0, ge=0, lt=1)  # residual dropout in every attention/MLP block
 
     # Heads
     behavior_dim: int = Field(..., gt=0)
-    use_masked_spike_head: bool = True
+    use_masked_spike_head: bool = False  # self-supervised pretraining head (training only)
 
     # Triton kernels (CUDA only; PyTorch fallback elsewhere)
     use_kernels: bool = False
@@ -78,3 +79,16 @@ CORTEX_M = CortexConfig(
     num_heads=12,
     behavior_dim=2,
 )
+
+
+def config_from_checkpoint(
+    stored: object, default: CortexConfig = CORTEX_S, heads: bool = False
+) -> CortexConfig:
+    """Rebuild the CortexConfig pickled in a checkpoint under the current schema.
+
+    Older checkpoints carry fields that no longer exist and lack newer ones;
+    re-validating their attributes drops the former and defaults the latter.
+    heads=False (inference) drops the training-only masked-spike head.
+    """
+    config = default if stored is None else CortexConfig.model_validate(dict(vars(stored)))
+    return config if heads else config.model_copy(update={"use_masked_spike_head": False})

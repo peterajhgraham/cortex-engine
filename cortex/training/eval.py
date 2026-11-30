@@ -20,7 +20,6 @@ _EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
 class EvalResults:
     r2_velocity: float
     mse_velocity: float
-    masked_spike_accuracy: float | None
     n_samples: int
 
     def as_dict(self) -> dict[str, Any]:
@@ -48,23 +47,18 @@ def r2_score_per_dim(y_true: Tensor, y_pred: Tensor) -> Tensor:
 def evaluate(
     model: nn.Module, loader: DataLoader[dict[str, Tensor]], device: torch.device
 ) -> EvalResults:
-    """Behavior R² / MSE over the whole loader, plus masked-spike accuracy if available."""
+    """Behavior R² / MSE over the whole loader."""
     model.eval()
     preds, targets = [], []
-    correct = total = 0
     for batch in loader:
-        out = model(*(batch[k].to(device) for k in _EVENT_KEYS), return_aux=True)
+        out = model(*(batch[k].to(device) for k in _EVENT_KEYS))
         preds.append(out["behavior"].float().cpu())
         targets.append(batch["behavior"].float())  # labels stay on CPU
-        if "masked_spike_logits" in out and "masked_spike_targets" in batch:
-            hits = out["masked_spike_logits"].argmax(-1).cpu() == batch["masked_spike_targets"]
-            correct, total = correct + int(hits.sum()), total + hits.numel()
 
     y_pred, y_true = torch.cat(preds), torch.cat(targets)
     results = EvalResults(
         r2_velocity=r2_score(y_true, y_pred),
         mse_velocity=float(((y_true - y_pred) ** 2).mean()),
-        masked_spike_accuracy=correct / total if total else None,
         n_samples=len(y_true),
     )
     log.info("eval_complete", **results.as_dict())

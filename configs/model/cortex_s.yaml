@@ -2,6 +2,7 @@ hidden_dim: 512
 num_layers: 7
 num_heads: 8
 mlp_ratio: 4.0
+dropout: 0.0
 
 num_latents: 256
 latent_dim: 512
@@ -12,4 +13,4 @@ max_time_bins: 1024
 spike_value_buckets: 8
 
 behavior_dim: 2
-use_masked_spike_head: true
+use_masked_spike_head: false
