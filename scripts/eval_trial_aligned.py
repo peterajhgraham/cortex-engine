@@ -173,12 +173,13 @@ def run_cortex(
         log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
     load_weights(model, unwrap_state_dict(state))
     view = copy.copy(val_ds)  # score at the token resolution the model was trained with
-    view.token_bin_ms = (meta or {}).get("token_bin_ms", val_ds.bin_size_ms)
+    view.token_bin_ms = int((meta or {}).get("token_bin_ms", val_ds.bin_size_ms))
     loader = DataLoader(view, batch_size=64, shuffle=False, collate_fn=collate_events)
     return {
         "model": SIZES.get(config.latent_dim, "Cortex"),
         "r2": evaluate(model, loader, device).r2_velocity,
         "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
+        "token_bin_ms": view.token_bin_ms,
         "checkpoint": str(checkpoint),
         "trained_protocol": meta,
     }
@@ -236,7 +237,8 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
         )
     for c in res.get("cortex", []):
         rows.append(
-            f"| {c['model']} ({c['params_M']} M params) | {c['r2']:.4f} | checkpoint `{c['checkpoint']}` |"
+            f"| {c['model']} ({c['params_M']} M params), {c.get('token_bin_ms', BIN_MS)} ms tokens "
+            f"| {c['r2']:.4f} | checkpoint `{c['checkpoint']}` |"
         )
     if not res.get("cortex"):
         rows.append("| Cortex | not evaluated | pass `--checkpoint` |")
