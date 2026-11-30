@@ -335,3 +335,29 @@ class TestModelWeightBytes:
         # scale buffer: 512*4 = 2048 bytes (small overhead)
         reduction = fp_bytes / int8_bytes
         assert 2.5 < reduction < 5.0, f"Expected ~4x reduction, got {reduction:.2f}x"
+
+
+def test_w8a8_fake_quant_uses_activation_scale() -> None:
+    from cortex.quantization.calibrate import LayerScales, QuantizedLinear
+
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(64, 32)
+    w_scale = lin.weight.detach().abs().amax(dim=1) / 127.0
+    x = torch.randn(16, 64)
+    act_scale = float(x.abs().max()) / 127.0
+    scales = LayerScales(weight_scale=w_scale, act_scale=act_scale)
+
+    w8 = QuantizedLinear.from_linear(lin, scales)
+    w8a8 = QuantizedLinear.from_linear(lin, scales, quantize_activations=True)
+    assert w8.act_scale is None and w8a8.act_scale == act_scale
+    assert "W8A8" in repr(w8a8)
+
+    ref = lin(x)
+    # W8A8 is noisier than weight-only but still close
+    err_w8 = (w8(x) - ref).abs().max()
+    err_w8a8 = (w8a8(x) - ref).abs().max()
+    assert err_w8a8 > err_w8
+    assert err_w8a8 < 0.05
+    # Exactly equals weight-only applied to the fake-quantized input
+    xq = (x / act_scale).round().clamp(-127, 127) * act_scale
+    torch.testing.assert_close(w8a8(x), w8(xq))

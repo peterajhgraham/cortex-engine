@@ -1,98 +1,23 @@
-# INT8 Quantization Results — Cortex-S
+# INT8 Quantization: Cortex-S on real MC_Maze trials
 
-Measured: 2026-04-30
-Hardware: mps
-Data source: synthetic (random)
-Calibration batches: 50
-Evaluation batches: 100
+Measured 2026-11-29 on x86_64 CPU. Checkpoint `cortex_s_final.pt` (git 5150c7a), protocol {'window_ms': 600, 'target_offset_ms': 0, 'post_target_ms': 500}.
+Calibration: 256 train trials. Evaluation: 574 val trials.
+Quantized 34/35 `nn.Linear` layers (embeddings and norms stay fp32).
 
----
+| Mode | Val R² | Δ R² vs bf16 | Relative Δ | Weight + buffer memory |
+|---|---|---|---|---|
+| fp32 | 0.5972 | +0.0000 | +0.00% | 99.2 MB |
+| bf16 (autocast) | 0.5972 | +0.0000 | +0.00% | 49.6 MB |
+| INT8 weight-only | 0.5973 | +0.0000 | +0.01% | 27.8 MB |
+| INT8 W8A8 (fake-quant) | 0.5973 | +0.0001 | +0.02% | 27.8 MB |
 
-## Memory Savings
+bf16 memory is computed (half of fp32), not measured: autocast keeps fp32 master
+weights. Weight-only INT8 dequantizes to fp32 on every forward pass, so it saves
+storage but not peak memory or time. W8A8 is simulated (fake-quant) to measure the
+accuracy a true INT8 GEMM would have; it gives no speedup on its own.
 
-| Configuration | Weight + buffer memory | Δ vs float |
-|---|---|---|
-| float32 baseline | 99.2 MB | — |
-| INT8 (per-channel weights) | 27.8 MB | −71.4 MB (−72.0%) |
-
-Quantized layers: 34 / 35 nn.Linear layers.
-Skipped (no scales or not an nn.Linear): 1 layers.
-
-Note: this measures parameter + buffer tensor storage only. Runtime activation
-memory is not reduced by weight-only quantization. Full memory at inference
-(with batch=32 activations) is dominated by activations, not weights.
-
----
-
-## Accuracy
-
-| Model | MSE (synthetic — not meaningful for model quality) | Forward time (100 batches) |
-|---|---|---|
-| float32 | 1.111848 | 3.39 s |
-| INT8 | 1.112757 | 3.41 s |
-| delta | +0.000908 (+0.1%) | +0.03 s |
-
-**Note:** Synthetic random weights + random targets → absolute MSE is meaningless. The delta (fp32 vs INT8) shows output fidelity under quantization noise.
-
----
-
-## Output Fidelity (max absolute difference, first 10 eval batches)
-
-| Metric | Value |
-|---|---|
-| Max abs diff (fp32 vs INT8 output) | 0.003202 |
-| Mean abs diff (fp32 vs INT8 output) | 0.001474 |
-
-A max abs diff < 0.1 at bf16 scale is expected for per-channel weight quantization
-on typical transformer activations.
-
----
-
-## Per-Layer Scale Statistics (first 20 layers)
-
-| Layer | Calib batches | Act p99 abs-max | Act scale | W scale min | W scale max |
-|---|---|---|---|---|---|
-| `encoder.cross_attn.q_proj` | 50 | 4.3039 | 3.39e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.cross_attn.kv_proj` | 50 | 5.4905 | 4.32e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.cross_attn.out_proj` | 50 | 0.5078 | 4.00e-03 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.0.qkv_proj` | 50 | 5.1386 | 4.05e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.0.out_proj` | 50 | 1.8876 | 1.49e-02 | 3.42e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.0.mlp.0` | 50 | 4.0732 | 3.21e-02 | 3.41e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.0.mlp.2` | 50 | 2.1326 | 1.68e-02 | 1.73e-04 | 1.74e-04 |
-| `encoder.self_attn_blocks.1.qkv_proj` | 50 | 3.6978 | 2.91e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.1.out_proj` | 50 | 1.9853 | 1.56e-02 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.1.mlp.0` | 50 | 3.9205 | 3.09e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.1.mlp.2` | 50 | 2.1297 | 1.68e-02 | 1.73e-04 | 1.74e-04 |
-| `encoder.self_attn_blocks.2.qkv_proj` | 50 | 4.4204 | 3.48e-02 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.2.out_proj` | 50 | 1.9701 | 1.55e-02 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.2.mlp.0` | 50 | 3.7760 | 2.97e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.2.mlp.2` | 50 | 2.3636 | 1.86e-02 | 1.73e-04 | 1.74e-04 |
-| `encoder.self_attn_blocks.3.qkv_proj` | 50 | 3.8779 | 3.05e-02 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.3.out_proj` | 50 | 2.0751 | 1.63e-02 | 3.44e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.3.mlp.0` | 50 | 3.8522 | 3.03e-02 | 3.43e-04 | 3.48e-04 |
-| `encoder.self_attn_blocks.3.mlp.2` | 50 | 2.4397 | 1.92e-02 | 1.73e-04 | 1.74e-04 |
-| `encoder.self_attn_blocks.4.qkv_proj` | 50 | 3.7840 | 2.98e-02 | 3.42e-04 | 3.48e-04 |
-
-...and 15 more layers. Full table in `benchmarks/quantization/layer_stats.json`.
-
----
-
-## Calibration Method
-
-- **Weight quantization:** per output-channel, symmetric INT8. Scale = absmax(W[c, :]) / 127.
-- **Activation scale:** per-tensor, 99th-percentile abs-max across 50 calibration batches.
-- **Forward pass:** weight dequantization (int8 × scale → fp) then standard matmul.
-  No CUDA-specific int8 kernel required. True int8 matmul (cuBLAS) is a Phase 3 target.
-
-## To Reproduce
+Reproduce:
 
 ```bash
-# Synthetic mode (no data required):
-PYTHONPATH=. .venv/bin/python scripts/calibrate_model.py --synthetic
-
-# With real MC_Maze data and a trained checkpoint:
-PYTHONPATH=. .venv/bin/python scripts/calibrate_model.py \
-    --checkpoint checkpoints/cortex_s.pt \
-    --data-dir data/mc_maze \
-    --calib-batches 50
+python scripts/eval_quantization.py --checkpoint cortex_s_final.pt --legacy-acausal
 ```

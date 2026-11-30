@@ -1,1 +1,1 @@
-"""Streaming KV cache: paged-attention pattern adapted for sliding-window spike data."""
+"""Paged streaming embedding cache (not yet in the request path)."""

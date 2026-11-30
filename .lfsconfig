@@ -1,0 +1,3 @@
+[lfs]
+	# Clones skip the trained checkpoints; fetch them with: git lfs pull --exclude=""
+	fetchexclude = *

@@ -1,180 +1,292 @@
-"""Standalone training benchmark: Cortex-S on MC_Maze, no Hydra.
+"""Train a Cortex model on MC_Maze trial-aligned windows (single process, no Hydra).
 
-Records per-step timing, loss curves, and final eval R² to
-benchmarks/training/results.md.
+This is what `make train-xs / train-s / train-m` run. Writes
+benchmarks/training/cortex_<model>_train.json (loss/eval curves, step timing,
+protocol, hardware) and cortex_<model>_final.pt. Causal protocol by default.
+For multi-GPU FSDP training use `make train-fsdp`.
 
-Usage:
-    python scripts/train_benchmark.py [--max-steps 2000] [--device auto]
+    python scripts/train_benchmark.py --model s [--max-steps 2000] [--legacy-acausal]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
-import os
 import time
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from omegaconf import OmegaConf
+from torch.utils.data import DataLoader, Subset
 
-from cortex.data.nlb import build_trial_aligned_datasets, collate_events
-from cortex.models import CortexModel
-from cortex.models.config import CORTEX_S
-from cortex.training.eval import evaluate, r2_score
-from cortex.training.train import (
-    build_optimizer,
-    build_scheduler,
-    compute_loss,
+from cortex.data.nlb import (
+    SpikeWindowDataset,
+    build_trial_aligned_datasets,
+    collate_events,
+    unlabeled_windows,
 )
+from cortex.models import CortexModel
+from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
+from cortex.training.eval import evaluate
+from cortex.training.train import build_optimizer, build_scheduler, compute_loss, drop_events
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
-configure_logging(level="INFO", json=False)
+MODELS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
+NWB = "./data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 log = get_logger(__name__)
 
 
-def build_loaders(
-    nwb_path: str, batch_size: int
-) -> tuple[DataLoader, DataLoader]:
-    train_ds, val_ds = build_trial_aligned_datasets(
-        nwb_path=Path(nwb_path),
-        bin_size_ms=5,
-        pre_onset_ms=100,
-        post_onset_ms=500,
-        max_neurons=CORTEX_S.max_neurons,
-        spike_value_buckets=CORTEX_S.spike_value_buckets,
+def pretrain(
+    model: CortexModel,
+    train_ds: Any,
+    args: argparse.Namespace,
+    device: torch.device,
+    gen: torch.Generator,
+) -> list[dict[str, float]]:
+    """Masked-spike pretraining on unlabelled windows that avoid every val/test trial."""
+    windows = unlabeled_windows(train_ds.source, train_ds.window_bins, stride_bins=10)
+    ds = SpikeWindowDataset(
+        train_ds.source,
+        windows,
+        model.config.max_neurons,
+        rebin_factor=train_ds.token_bin_ms // train_ds.bin_size_ms,
     )
-    loader_kw = dict(batch_size=batch_size, num_workers=0, collate_fn=collate_events)
-    return (
-        DataLoader(train_ds, shuffle=True, **loader_kw),
-        DataLoader(val_ds, shuffle=False, **loader_kw),
+    loader = DataLoader(ds, args.batch_size, shuffle=True, collate_fn=collate_events)
+    optim_cfg = OmegaConf.create(
+        {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
     )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--max-steps", type=int, default=2000)
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--warmup-steps", type=int, default=200)
-    parser.add_argument(
-        "--nwb-path",
-        default="./data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb",
-        help="Path to the MC_Maze NWB file (train+behavior variant).",
-    )
-    parser.add_argument("--out", default="benchmarks/training/results_raw.json")
-    args = parser.parse_args()
-
-    device = select_device(preference=args.device)
-    log.info("benchmark_start", device=str(device), max_steps=args.max_steps, model_params=f"{sum(p.numel() for p in CortexModel(CORTEX_S).parameters())/1e6:.1f}M")
-
-    log.info("loading_data", nwb_path=args.nwb_path)
-    t0 = time.time()
-    train_loader, val_loader = build_loaders(args.nwb_path, args.batch_size)
-    log.info("data_loaded", train_trials=len(train_loader.dataset),  # type: ignore[arg-type]
-             val_trials=len(val_loader.dataset), elapsed_s=f"{time.time()-t0:.1f}")  # type: ignore[arg-type]
-
-    model = CortexModel(CORTEX_S).to(device)
-    optimizer = build_optimizer(model, _cfg(args.lr))
-    scheduler = build_scheduler(optimizer, args.warmup_steps, args.max_steps)
-
-    step = 0
-    epoch = 0
-    step_times: list[float] = []
-    loss_log: list[dict] = []
-    eval_log: list[dict] = []
-
-    total_t0 = time.time()
-    while step < args.max_steps:
-        for batch in train_loader:
-            if step >= args.max_steps:
-                break
-            batch = {k: v.to(device, non_blocking=False) for k, v in batch.items()}
-
+    optimizer = build_optimizer(model, optim_cfg)
+    scheduler = build_scheduler(optimizer, args.warmup_steps, args.pretrain_steps)
+    log.info("pretrain_start", windows=len(ds), steps=args.pretrain_steps)
+    history, step = [], 0
+    while step < args.pretrain_steps:
+        for batch in loader:
             model.train()
-            t_step = time.time()
-            loss, components = compute_loss(
-                model, batch, behavior_weight=1.0, masked_spike_weight=0.1
+            batch = {k: v.to(device) for k, v in batch.items()}
+            loss, parts = compute_loss(
+                model, batch, behavior_weight=0.0, masked_spike_weight=1.0, generator=gen
             )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             scheduler.step()
+            step += 1
+            if step % 100 == 0:
+                history.append({"step": step, **parts})
+                log.info("pretrain_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
+            if step >= args.pretrain_steps:
+                break
+    return history
 
-            step_ms = (time.time() - t_step) * 1000
-            step_times.append(step_ms)
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model", choices=MODELS, default="s")
+    p.add_argument("--max-steps", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="auto")
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--warmup-steps", type=int, default=200)
+    p.add_argument("--nwb-path", default=NWB)
+    p.add_argument("--out-dir", type=Path, default=Path("benchmarks/training"))
+    p.add_argument("--window-ms", type=int, default=600)
+    p.add_argument("--target-offset-ms", type=int, default=0)
+    p.add_argument(
+        "--legacy-acausal", action="store_true", help="window -100..+500 ms (sees the future)"
+    )
+    # Regularisation and extra supervision (defaults reproduce the plain run)
+    p.add_argument(
+        "--train-offsets",
+        default=None,
+        help="start:stop:step ms around onset; one causal training window per offset "
+        "per trial (val always uses the single eval offset)",
+    )
+    p.add_argument("--dropout", type=float, default=0.0)
+    p.add_argument("--token-bin-ms", type=int, default=5, help="time resolution of model tokens")
+    p.add_argument("--event-dropout", type=float, default=0.0, help="drop each spike event w.p.")
+    p.add_argument("--weight-decay", type=float, default=0.01)
+    p.add_argument(
+        "--holdout-frac", type=float, default=0.1, help="train trials held out for selection"
+    )
+    p.add_argument("--eval-every", type=int, default=500)
+    p.add_argument("--tag", default="", help="suffix for output file names")
+    p.add_argument(
+        "--pretrain-steps",
+        type=int,
+        default=0,
+        help="masked-spike self-supervised steps on unlabelled windows (val/test spans excluded) "
+        "before supervised training",
+    )
+    p.add_argument(
+        "--spike-loss-weight", type=float, default=0.0, help="masked-spike aux loss in fine-tuning"
+    )
+    args = p.parse_args()
+    configure_logging(level="INFO")
+    torch.manual_seed(args.seed)
+    use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
+    config = MODELS[args.model].model_copy(
+        update={"dropout": args.dropout, "use_masked_spike_head": use_head}
+    )
+    train_offsets = None
+    if args.train_offsets:
+        lo, hi, step_ms_ = (int(x) for x in args.train_offsets.split(":"))
+        train_offsets = list(range(lo, hi + 1, step_ms_))
+
+    protocol: dict[str, Any] = {
+        "window_ms": 600 if args.legacy_acausal else args.window_ms,
+        "target_offset_ms": args.target_offset_ms,
+        "post_target_ms": 500 if args.legacy_acausal else 0,
+        "token_bin_ms": args.token_bin_ms,
+    }
+    protocol["causal"] = protocol["post_target_ms"] == 0
+    device = select_device(args.device)
+
+    train_ds, val_ds = build_trial_aligned_datasets(
+        Path(args.nwb_path),
+        train_target_offsets_ms=train_offsets,
+        window_ms=protocol["window_ms"],
+        target_offset_ms=protocol["target_offset_ms"],
+        post_target_ms=protocol["post_target_ms"],
+        token_bin_ms=args.token_bin_ms,
+        max_neurons=config.max_neurons,
+        spike_value_buckets=config.spike_value_buckets,
+    )
+    # Model selection uses held-out TRAIN trials (split by trial, so overlapping
+    # windows of one trial never straddle the split), scored like val: one
+    # window per trial at the eval offset. Val is never used to choose anything.
+    rng = np.random.default_rng(args.seed)
+    trials = sorted(set(train_ds.trial_ids))
+    holdout = set(
+        rng.choice(trials, size=int(len(trials) * args.holdout_frac), replace=False).tolist()
+    )
+    fit_idx = [i for i, t in enumerate(train_ds.trial_ids) if t not in holdout]
+    hold_idx = [
+        i
+        for i, (t, o) in enumerate(zip(train_ds.trial_ids, train_ds.offsets_ms, strict=True))
+        if t in holdout and o == protocol["target_offset_ms"]
+    ]
+    if train_offsets is not None and protocol["target_offset_ms"] not in train_offsets:
+        raise ValueError("--train-offsets must include the eval offset (for the holdout)")
+    loader = lambda idx, shuffle: DataLoader(  # noqa: E731
+        Subset(train_ds, idx), args.batch_size, shuffle=shuffle, collate_fn=collate_events
+    )
+    train_loader, hold_loader = loader(fit_idx, True), loader(hold_idx, False)
+    val_loader = DataLoader(val_ds, args.batch_size, shuffle=False, collate_fn=collate_events)
+    gen = torch.Generator().manual_seed(args.seed)
+
+    model = CortexModel(config).to(device)
+    pretrain_log = pretrain(model, train_ds, args, device, gen) if args.pretrain_steps else []
+    optim_cfg = OmegaConf.create(
+        {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
+    )
+    optimizer = build_optimizer(model, optim_cfg)
+    scheduler = build_scheduler(optimizer, args.warmup_steps, args.max_steps)
+    n_params = sum(p.numel() for p in model.parameters())
+    log.info("train_start", device=str(device), params_m=round(n_params / 1e6, 2), **protocol)
+
+    step, step_ms, loss_log, eval_log = 0, [], [], []
+    best: dict[str, Any] = {"holdout_r2": float("-inf")}
+    t_start = time.time()
+    while step < args.max_steps:
+        for batch in train_loader:
+            model.train()
+            t0 = time.time()
+            batch = {
+                k: v.to(device) for k, v in drop_events(batch, args.event_dropout, gen).items()
+            }
+            loss, components = compute_loss(
+                model,
+                batch,
+                behavior_weight=1.0,
+                masked_spike_weight=args.spike_loss_weight,
+                generator=gen,
+            )
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            scheduler.step()
+            step_ms.append((time.time() - t0) * 1000)
             step += 1
 
             if step % 100 == 0:
-                elapsed = time.time() - total_t0
+                loss_log.append({"step": step, "loss": loss.item(), **components})
                 log.info(
                     "train_step",
                     step=step,
-                    loss=f"{float(loss):.4f}",
-                    lr=f"{scheduler.get_last_lr()[0]:.2e}",
-                    step_ms=f"{step_ms:.1f}",
-                    elapsed_s=f"{elapsed:.0f}",
+                    loss=round(loss.item(), 4),
+                    step_ms=round(step_ms[-1], 1),
                 )
-                loss_log.append({"step": step, "loss": float(loss), **components})
-
-            if step % 500 == 0 or step == args.max_steps:
-                log.info("evaluating", step=step)
-                results = evaluate(model, val_loader, device)
-                log.info(
-                    "eval",
-                    step=step,
-                    r2_velocity=f"{results.r2_velocity:.4f}",
-                    mse_velocity=f"{results.mse_velocity:.4f}",
+            if step % args.eval_every == 0 or step == args.max_steps:
+                h = evaluate(model, hold_loader, device)
+                r = evaluate(model, val_loader, device)
+                eval_log.append(
+                    {
+                        "step": step,
+                        "holdout_r2": h.r2_velocity,
+                        "r2_velocity": r.r2_velocity,
+                        "mse_velocity": r.mse_velocity,
+                    }
                 )
-                eval_log.append({
-                    "step": step,
-                    "r2_velocity": results.r2_velocity,
-                    "mse_velocity": results.mse_velocity,
-                })
+                if h.r2_velocity > best["holdout_r2"]:
+                    state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                    best = {
+                        "holdout_r2": h.r2_velocity,
+                        "step": step,
+                        "val_r2": r.r2_velocity,
+                        "state": state,
+                    }
+            if step >= args.max_steps:
+                break
 
-        epoch += 1
-
-    total_elapsed = time.time() - total_t0
-    avg_step_ms = sum(step_times) / len(step_times) if step_times else 0.0
-    p99_step_ms = sorted(step_times)[int(0.99 * len(step_times))] if step_times else 0.0
-
+    step_ms.sort()
     summary = {
-        "model": "Cortex-S",
-        "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
+        "model": f"Cortex-{args.model.upper()}",
+        "params_M": round(n_params / 1e6, 2),
         "device": str(device),
+        "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
+        "protocol": protocol,
         "max_steps": args.max_steps,
+        "seed": args.seed,
         "batch_size": args.batch_size,
-        "final_r2_velocity": eval_log[-1]["r2_velocity"] if eval_log else None,
-        "final_mse_velocity": eval_log[-1]["mse_velocity"] if eval_log else None,
-        "train_trials": len(train_loader.dataset),  # type: ignore[arg-type]
-        "val_trials": len(val_loader.dataset),  # type: ignore[arg-type]
-        "total_elapsed_s": round(total_elapsed, 1),
-        "avg_step_ms": round(avg_step_ms, 1),
-        "p99_step_ms": round(p99_step_ms, 1),
+        "train_samples": len(fit_idx),
+        "holdout_trials": len(hold_idx),
+        "val_trials": len(val_ds),
+        "train_offsets_ms": train_offsets,
+        "dropout": args.dropout,
+        "event_dropout": args.event_dropout,
+        "weight_decay": args.weight_decay,
+        "final_r2_velocity": eval_log[-1]["r2_velocity"],
+        "selected_step": best["step"],
+        "selected_holdout_r2": best["holdout_r2"],
+        "selected_val_r2": best["val_r2"],
+        "total_elapsed_s": round(time.time() - t_start, 1),
+        "avg_step_ms": round(sum(step_ms) / len(step_ms), 1),
+        "p99_step_ms": round(step_ms[int(0.99 * len(step_ms))], 1),
+        "pretrain_steps": args.pretrain_steps,
+        "spike_loss_weight": args.spike_loss_weight,
+        "pretrain_log": pretrain_log,
         "loss_log": loss_log,
         "eval_log": eval_log,
     }
-
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(summary, indent=2))
-
-    ckpt_path = out_path.parent / "cortex_s_final.pt"
-    torch.save({"model_state_dict": model.state_dict(), "config": CORTEX_S}, ckpt_path)
-    log.info("checkpoint_saved", path=str(ckpt_path))
-
-    log.info("benchmark_complete", out=str(out_path), final_r2=eval_log[-1]["r2_velocity"] if eval_log else "N/A", total_s=f"{total_elapsed:.0f}")
-
-
-class _cfg:
-    def __init__(self, lr: float) -> None:
-        self.lr = lr
-        self.weight_decay = 0.01
-        self.betas = [0.9, 0.95]
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    name = f"cortex_{args.model}{'_' + args.tag if args.tag else ''}"
+    (args.out_dir / f"{name}_train.json").write_text(json.dumps(summary, indent=2))
+    # The saved checkpoint is the step chosen on held-out train trials.
+    ckpt = args.out_dir / f"{name}_final.pt"
+    torch.save({"model_state_dict": best["state"], "config": config, "protocol": protocol}, ckpt)
+    log.info(
+        "train_done",
+        selected_step=best["step"],
+        holdout_r2=round(best["holdout_r2"], 4),
+        val_r2_at_selected=round(best["val_r2"], 4),
+        checkpoint=str(ckpt),
+    )
 
 
 if __name__ == "__main__":

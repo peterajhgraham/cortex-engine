@@ -87,11 +87,6 @@ load-test = [
   "locust>=2.29",
 ]
 
-[project.scripts]
-cortex-train = "cortex.training.cli:main"
-cortex-serve = "cortex.serve.cli:main"
-cortex-bench = "cortex.benchmarks.cli:main"
-
 [tool.setuptools.packages.find]
 include = ["cortex*"]
 
@@ -165,6 +160,7 @@ disallow_untyped_defs = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
   "slow: deselect with '-m \"not slow\"'",
   "gpu: requires CUDA",

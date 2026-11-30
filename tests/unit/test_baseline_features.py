@@ -24,15 +24,12 @@ def _linear_session(n_bins: int = 600, n_units: int = 16, seed: int = 0) -> Sess
 
 def _make_nlb(seed: int) -> NLBDataset:
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split="train",
         bin_size_ms=5,
         window_ms=50,
         stride_ms=25,
         max_neurons=64,
         spike_value_buckets=8,
-        download=False,
         sessions=[_linear_session(seed=seed)],
     )
 
@@ -56,14 +53,11 @@ def test_dense_window_dataset_places_neurons_at_offset() -> None:
         neuron_id_offset=s1.bin_counts.shape[1],
     )
     nlb = NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split="train",
         bin_size_ms=5,
         window_ms=50,
         stride_ms=25,
         max_neurons=64,
-        download=False,
         sessions=[s1, s2],
     )
     dense = DenseWindowDataset(nlb)

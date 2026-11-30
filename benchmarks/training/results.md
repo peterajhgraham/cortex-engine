@@ -1,137 +1,164 @@
-# Phase 1 Training Benchmarks
+# Phase 1 Training and Decoding Benchmarks
 
-Measured on **Apple M4 Pro (24 GB unified memory, MPS backend)**, 2026-04-30.  
-Raw JSON dumps: [`results_raw.json`](results_raw.json), [`baselines_raw.json`](baselines_raw.json).
+All numbers on this page were re-measured on 2026-11-29 on CPU (x86_64) against the
+real MC_Maze data (DANDI 000128, `sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb`).
+Reports and raw JSON:
 
-## Setup
-
-| Field | Value |
-|---|---|
-| Hardware | Apple M4 Pro, 24 GB unified memory |
-| Backend | PyTorch 2.x MPS (Apple Silicon GPU) |
-| Dataset | NLB MC_Maze (DANDI 000128) |
-| Neurons (heldin) | 137 of 182 total units |
-| Bin size | 5 ms |
-| Window | 600 ms (120 bins) |
-| Stride | 50 ms |
-| Train windows | 111,228 |
-| Val windows | 13,903 |
-
-## Cortex Models
-
-| Model | Params | Steps | Train time | Avg step | Final R² (velocity) | W&B run |
-|---|---|---|---|---|---|---|
-| Cortex-S | 24.80 M | 2,000 | 20.0 min | 563 ms | −0.0002 | offline |
-| Cortex-XS | 4.83 M | — | — | — | — | — |
-| Cortex-M | 83.51 M | — | — | — | — | — |
-
-Cortex-XS and Cortex-M configs are defined and tested; full runs deferred to CUDA hardware (see below).
-
-## Baselines
-
-| Baseline | Params | R² (velocity) | Train time | Notes |
-|---|---|---|---|---|
-| Wiener filter (ridge) | 137 × 2 + bias | −0.003 | 1.3 s | Mean-rate features; alpha = 1.0 |
-| GRU (2-layer bidir) | ~660 K | −0.006 | 380 s | 5 epochs, 20 K subsample |
-| Vanilla Transformer | ~5 M | −0.013 | 121 s | 3 epochs, 4L/256d/4H, 20 K subsample |
+- [`trial_aligned_causal.md`](trial_aligned_causal.md) / `.json`: the protocol to cite
+- [`trial_aligned_legacy_acausal.md`](trial_aligned_legacy_acausal.md) / `.json`: the protocol originally reported, kept for comparison
 
 ## Headline
 
-All models — including the published-quality baselines — produce R² ≈ 0 for hand velocity decoding in this evaluation.  
-**This is expected and explained below; the training infrastructure is working correctly.**
-
-Published NLB leaderboard numbers (e.g. Wiener R² ≈ 0.40, best models R² ≈ 0.60+) use **trial-aligned** evaluation windows. Our evaluation uses **sliding windows over the full continuous recording**, which includes the ~85% of time when the monkey is stationary. A model that always predicts zero velocity achieves R² ≈ 0 on this distribution; that is approximately what every model does.
-
-## Why R² ≈ 0 on Continuous Windows
-
-The MC_Maze recording is 115 minutes of continuous electrophysiology.  
-Movement windows (hand speed > 50 mm/s) account for only 14.5% of total time.  
-When evaluation windows are sampled uniformly from this recording:
-
-- ~85% of windows have near-zero z-scored velocity targets
-- Predicting zero on these windows has near-zero loss
-- R² = 1 − SS_res / SS_tot; SS_tot is very small when targets ≈ 0
-
-A Wiener filter probed on movement-only windows with Gaussian-smoothed rates (σ = 30 ms) and 30 ms neural lag achieves R² ≈ 0.010, confirming the signal is present but the evaluation distribution is wrong.
-
-## Path to Reproducing Published Numbers
-
-The NWB trials table contains 2,295 centre-out reach trials with a `split` column (`train`/`val`/`test`) and `move_onset_time`. Trial-aligned evaluation — extracting a fixed window around move onset for each trial — matches the NLB protocol and will reproduce the ~0.4 Wiener baseline. This is the correct evaluation to implement in Phase 2 (profiling gates this anyway — we need the infrastructure working first).
-
-## MPS Caveats
-
-1. **Step time on MPS vs A10**: 563 ms/step on M4 Pro vs estimated ~50 ms on A10 (11× slower). 2,000 steps at 32 batch × 120 bins sufficed to confirm convergence behaviour but not to reach a well-trained checkpoint.
-2. **`non_blocking=True` bug**: MPS does not complete async `.to()` transfers before the next `.cpu()` call on the same stream. All evaluations use synchronous transfers (`non_blocking=False`).
-3. **`pin_memory=False`**: MPS does not support pinned memory; `DataLoader` must be configured accordingly.
-4. **p99 step time**: 3,465 ms (includes occasional GC / memory pressure spikes). Median and p50 are much tighter around 560 ms.
-
-## Reproducibility
-
-```bash
-# Cortex-S training (2 000 steps)
-python scripts/train_benchmark.py --max-steps 2000 --device auto
-
-# All three baselines
-python scripts/baseline_benchmark.py --device auto
-
-# Results written to:
-#   benchmarks/training/results_raw.json
-#   benchmarks/training/baselines_raw.json
-```
-
-For a full training run targeting convergence, run on CUDA hardware:
-```bash
-make train-s   # invokes scripts/train_benchmark.py --max-steps 2000 --device auto
-```
-Expect ~2 min on a single A10 for 2,000 steps at batch 32. Increase `--max-steps` to 20,000 for a fully converged Cortex-S checkpoint.
-
----
-
-## Trial-Aligned Evaluation (NLB Protocol)
-
-> **Full results:** [`trial_aligned_results.md`](trial_aligned_results.md)  
-> **Raw JSON:** [`trial_aligned_results.json`](trial_aligned_results.json)
-
-The sliding-window R² ≈ 0 numbers above are expected and correct given the
-evaluation distribution (~85 % rest windows). The **trial-aligned** evaluation
-below fixes this by extracting one sample per trial around `move_onset_time`,
-matching the published NLB leaderboard protocol.
-
-### Setup
-
-| Field | Value |
-|---|---|
-| Window | −100 ms to +500 ms relative to move_onset_time |
-| Behavior target | Hand velocity AT move_onset_time |
-| Train trials | 1,721 | Val trials | 574 |
-
-### Results
-
-| Model | R² (hand velocity) | Notes |
+| Model | **Causal** (−600..0 ms before target) | Legacy acausal (−100..+500 ms) |
 |---|---|---|
-| Wiener filter (ridge) | **0.48** | Mean-rate features; alpha = 1.0 |
-| Cortex-S | **0.60** | NVIDIA A10 24GB (Lambda Cloud), trained to convergence |
+| Wiener, mean-rate | 0.649 | 0.576 |
+| Wiener, 12×50 ms history | 0.671 | **0.697** |
+| GRU, 2-layer bidirectional (0.5 M) | 0.704 ± 0.006 | 0.542 ± 0.017 |
+| GRU, 50 ms bins | **0.725 ± 0.007** | — |
+| Vanilla Transformer, 4×256 (3.2 M) | 0.700 ± 0.022 | 0.646 ± 0.030 |
+| Vanilla Transformer, 50 ms bins | 0.711 ± 0.012 | — |
+| Cortex-XS (4.8 M), 5 ms tokens | 0.617 | — |
+| Cortex-S (24.8 M), 5 ms tokens | 0.623 | 0.597 |
+| **Cortex-XS (4.8 M), 50 ms tokens** | **0.705 ± 0.019** | — |
+| Cortex-S (24.8 M), 50 ms tokens | 0.631 | — |
 
-**NVIDIA A10 final numbers (2026-05-18):** Trial-aligned R² on the A10 is 0.60 for
-Cortex-S vs 0.48 for the Wiener filter baseline — a 25% relative improvement.
-This matches the expected NLB-protocol result and confirms the model is learning
-genuine decoding signal beyond the linear baseline.
+GRU, Transformer and Cortex-XS at 50 ms: mean ± std over 3 seeds. Baselines:
+20 epochs, fixed hyperparameters, no early stopping. Cortex 50 ms runs select
+their checkpoint on a 10% holdout of the training trials; val is scored once.
 
-The Wiener filter R² of 0.48 reflects genuine neural decoding signal on
-movement trials. It is slightly above the published NLB Wiener baseline
-(~0.33) because our target is velocity at a single time point (onset) rather
-than a time-averaged trace, which is an easier prediction task.
+Target: z-scored hand velocity at `move_onset_time`, one sample per trial,
+1,721 train / 574 val trials from the NWB `split` column. R² is averaged over x/y.
 
-### How the two modes differ
+**Cortex-XS with 50 ms tokens now beats the linear decoder on every seed**
+(0.705 ± 0.019 vs Wiener 0.671) and ties the 5 ms GRU, but the GRU and
+Transformer given the same 50 ms bins still lead (0.725, 0.711). The full
+experiment log, including what did not work, is in
+[`experiments/README.md`](experiments/README.md). The earlier claim "Cortex-S
+0.60 beats Wiener 0.48" came from a baseline with two handicaps, isolated below.
 
-| Mode | Windows | R² (Wiener) | When to use |
-|---|---|---|---|
-| Sliding window (NLBDataset) | 111,228 uniform windows | −0.003 | Training signal; checks infra works |
-| Trial-aligned (TrialAlignedDataset) | 2,295 movement trials | **0.48** | Evaluation; matches NLB leaderboard |
+## What changed and why
 
-### Reproducing
+### 1. The Wiener baseline was under-fit (0.48 → 0.58 → 0.70)
+
+Ablation on the legacy protocol, same features (window-mean rate per neuron):
+
+| Fit | Val R² |
+|---|---|
+| no intercept, alpha = 1.0 (original) | 0.482 (reproduces the reported 0.48) |
+| intercept, alpha = 1.0 | 0.491 |
+| intercept, alpha chosen by 5-fold CV on train (0.01) | 0.576 |
+| intercept, CV alpha, 12×50 ms history features | **0.697** |
+
+Spike rates per 5 ms bin are small numbers (≈0.01–0.1), so alpha = 1 was a very
+strong penalty. The biggest fix is choosing alpha by cross-validation. History bins
+then give the linear model the same spike-timing information Cortex-S gets.
+
+### 2. The original window looked into the future
+
+The original window ran from −100 to +500 ms around movement onset, with the
+target at onset. The decoder saw 500 ms of neural activity after the moment it
+predicted, which is not possible in a closed-loop BCI. The default is now causal
+(`TrialAlignedDataset(post_target_ms=0)`). The Wiener numbers show that the causal
+window is actually *more* informative for this target (0.649 vs 0.576 mean-rate),
+because preparatory activity before onset encodes the upcoming reach.
+
+### 3. Sliding-window training data was misaligned (R² ≈ 0 explained)
+
+Earlier versions of this page reported R² ≈ 0 for *every* model on sliding
+windows (Cortex-S −0.0002, Wiener −0.003, GRU −0.006, Transformer −0.013) and put it
+down to "85% rest windows". That explanation does not hold, because R² is
+normalised by target variance. The real cause was a loader bug, now confirmed on
+the data:
+
+- `hand_vel` is recorded only during trials. It has **2,294 gaps** (145 s in total)
+  across the 6,952 s recording.
+- The old `_resample_to_bins` reshaped velocity samples by array position, while
+  spikes were binned by absolute time. The velocity trace drifted out of
+  register with the spikes by **14.7 s at 10%** of the recording, **71.1 s at 50%**, and
+  **128.5 s at 90%**.
+
+Velocity is now binned by timestamp (`velocity_on_bin_grid`). Bins inside gaps
+are NaN, and sliding windows whose target falls in a gap are dropped. Regression
+tests cover both. **The sliding-window numbers above are invalid and need to be
+re-run.** They are not reproduced here.
+
+## Cortex under the causal protocol, 5 ms tokens (the original recipe)
+
+Trained before holdout selection and token binning existed, on all 1,721
+training trials (2,000 steps, batch 32, lr 3e-4, warmup 200, seed 0; today's
+`make train-xs TOKEN_BIN_MS=5` is the closest equivalent but holds out 10% for
+selection, giving e0's 0.593) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val R² is the
+final-step value, not the best one; val is not used for model selection.
+
+| Step | Cortex-XS train / val MSE | val R² | Cortex-S train / val MSE | val R² |
+|---|---|---|---|---|
+| 500 | 0.664 / 0.530 | 0.476 | 0.596 / 0.571 | 0.433 |
+| 1,000 | 0.485 / 0.534 | 0.470 | 0.176 / 0.368 | 0.636 |
+| 1,500 | 0.265 / 0.378 | 0.626 | 0.020 / 0.368 | 0.637 |
+| 2,000 | 0.087 / 0.387 | **0.617** | 0.016 / 0.382 | **0.623** |
+
+(Train MSE is the loss on a single batch at that step, so it is noisy; the trend is not.)
+
+Both sizes land below every baseline, the linear decoder included. Cortex-S drives
+its training loss to near zero while validation MSE stops improving at step 1,000:
+with 1,721 training trials and one target per trial, the model memorises. The
+5× smaller XS overfits less but learns less. Each run is a single seed; the
+Transformer baseline's seed spread (±0.02) is a reminder that this is one draw.
+
+## Attacking the overfitting
+
+Every run below is Cortex-XS on CPU, 2,000 steps, selected by holdout R²
+(10% of training trials), scored once on val. Details and raw JSON:
+[`experiments/`](experiments/README.md).
+
+| Lever | Val R² | Verdict |
+|---|---|---|
+| plain, 5 ms tokens, holdout selection | 0.593 | reference |
+| more labelled windows (±50 ms target jitter) | 0.561 | hurts |
+| dropout + event dropout + weight decay 0.05 | 0.457 (5 ms) / 0.540 (50 ms) | hurts |
+| 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 | 50 ms chosen by holdout |
+| 50 ms, 3 seeds | **0.705 ± 0.019** | adopted |
+| 50 ms + masked-spike pretraining (1,500 steps) | 0.699 | no gain |
+| 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 | unstable |
+| Cortex-S, 50 ms | 0.631 | capacity is not the constraint |
+
+The lever was the input representation: coarser token time bins give each
+time embedding 10× more training examples and turn the value into a local
+rate. The baselines gain from the same change (GRU 0.704 → 0.725), so most of
+the improvement is binning, not architecture, and Cortex still trails the GRU
+by 0.02, about one seed std. The masked-spike objective trains now (a missing
+query residual in the head had kept it at chance) but does not help with one
+137-neuron session.
+
+## GRU and Transformer baselines
+
+Measured on CPU with `python scripts/eval_trial_aligned.py --neural-baselines`
+(add `--legacy-acausal` for the legacy protocol). Hyperparameters are fixed in
+advance: GRU lr 1e-3; Transformer lr 3e-4, the rate Cortex-S trains with,
+because 1e-3 diverged in a one-epoch timing check.
+
+- **Causal:** both neural baselines beat the best linear decoder (0.704 and
+  0.700 vs 0.671). Spike timing carries information that a linear readout
+  of history bins doesn't fully use.
+- **Legacy:** the ranking flips. The history Wiener (0.697) beats everything,
+  the GRU drops to 0.542, and seeds vary more. With 500 ms of post-target
+  activity in the window, the recurrent model's final-step readout sits far
+  from the target time, which may explain it; that is a hypothesis, not tested.
+- The Transformer's seed spread (±0.02–0.03) is as large as some of the gaps
+  between models, so differences under ~0.03 should not be read as rankings.
+
+## Cortex-M
+
+Not trained: Cortex-S already scores below Cortex-XS at both token resolutions, so a 3× larger model is not the next experiment.
+
+## Reproduce
 
 ```bash
-python scripts/eval_trial_aligned.py --data-root ./data
-# writes benchmarks/training/trial_aligned_results.md + .json
+python -c "from cortex.data.nlb import download_mc_maze; download_mc_maze('data')"
+python scripts/eval_trial_aligned.py                       # causal Wiener rows
+python scripts/eval_trial_aligned.py --legacy-acausal \
+    --checkpoint path/to/cortex_s_final.pt                 # legacy rows
 ```
+
+The checkpoint behind the 0.597 is recoverable from history:
+`git cat-file -p 5150c7a:cortex_s_final.pt > cortex_s_final.pt`.

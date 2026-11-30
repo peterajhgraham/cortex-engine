@@ -1,81 +1,39 @@
-"""Spike tokenizer.
+"""Spike tokenizer: each (neuron_id, time_bin, value) event becomes one token.
 
-Converts (neuron_id, time_bin, value) triplets into embedded tokens for the
-Perceiver encoder.
+token = neuron_emb[neuron_id] + time_emb[time_bin] + value_emb[value]
 
-Design rationale:
-    Each spike event becomes a single token. The token embedding is the sum of:
-        1. A learned embedding indexed by neuron_id  (per-unit identity)
-        2. A learned embedding indexed by quantized time_bin  (temporal position)
-        3. A learned embedding indexed by quantized spike value bucket
-    This is the same factorisation as POYO.  It scales to multiple sessions
-    because neuron embeddings are learned from data, not hard-coded.
-
-Phase 2:
-    When config.use_kernels is True AND CUDA is available, forward() dispatches
-    to cortex.kernels.tokenizer.fused_tokenizer, which fuses the three embedding
-    lookups into one kernel and eliminates two intermediate (E, D) tensors.
-    On MPS / CPU it falls back to the pure-PyTorch path transparently.
-
-Shapes (E = total spike events across the batch):
-    Input:
-        neuron_ids: int64 (E,) in [0, max_neurons)
-        time_bins:  int64 (E,) in [0, max_time_bins)
-        values:     int64 (E,) bucketed into [0, spike_value_buckets)
-    Output:
-        tokens:     float (E, hidden_dim)
+The same factorisation as POYO. Neuron identity is learned rather than tied
+to electrode geometry, which is what lets one model span sessions. With
+`use_kernels` on CUDA, the three lookups run as one fused Triton kernel.
 """
 
 from __future__ import annotations
 
-from typing import cast
-
-import torch
-from torch import nn
+from torch import Tensor, nn
 
 from cortex.models.config import CortexConfig
 
 
 class SpikeTokenizer(nn.Module):
-    """Embed spike events as tokens for the Perceiver encoder."""
+    """Embed spike events as (E, hidden_dim) tokens."""
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
-        self.config = config
-
+        self.use_kernels = config.use_kernels
         self.neuron_emb = nn.Embedding(config.max_neurons, config.hidden_dim)
         self.time_emb = nn.Embedding(config.max_time_bins, config.hidden_dim)
         self.value_emb = nn.Embedding(config.spike_value_buckets, config.hidden_dim)
-
-        self._init_weights()
-
-    def _init_weights(self) -> None:
         for emb in (self.neuron_emb, self.time_emb, self.value_emb):
             nn.init.normal_(emb.weight, std=0.02)
 
-    def forward(
-        self,
-        neuron_ids: torch.Tensor,
-        time_bins: torch.Tensor,
-        values: torch.Tensor,
-    ) -> torch.Tensor:
-        """Embed a batch of spike events.
-
-        Args:
-            neuron_ids: (E,) int64 tensor of neuron indices
-            time_bins:  (E,) int64 tensor of quantized time positions
-            values:     (E,) int64 tensor of bucketed spike values
-
-        Returns:
-            tokens: (E, hidden_dim) float tensor
-        """
-        if not (neuron_ids.shape == time_bins.shape == values.shape):
+    def forward(self, neuron_ids: Tensor, time_bins: Tensor, values: Tensor) -> Tensor:
+        """(E,), (E,), (E,) int64 -> (E, hidden_dim)"""
+        if not neuron_ids.shape == time_bins.shape == values.shape:
             raise ValueError(
                 f"shape mismatch: neuron_ids={neuron_ids.shape}, "
                 f"time_bins={time_bins.shape}, values={values.shape}"
             )
-
-        if self.config.use_kernels and torch.cuda.is_available():
+        if self.use_kernels and neuron_ids.is_cuda:
             from cortex.kernels.tokenizer import fused_tokenizer
 
             return fused_tokenizer(
@@ -86,8 +44,7 @@ class SpikeTokenizer(nn.Module):
                 time_bins,
                 values,
             )
-
-        return cast(
-            torch.Tensor,
-            self.neuron_emb(neuron_ids) + self.time_emb(time_bins) + self.value_emb(values),
+        out: Tensor = (
+            self.neuron_emb(neuron_ids) + self.time_emb(time_bins) + self.value_emb(values)
         )
+        return out

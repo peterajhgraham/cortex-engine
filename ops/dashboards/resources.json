@@ -53,7 +53,8 @@
     },
     {
       "id": 3,
-      "title": "KV cache pages used",
+      "title": "Embedding cache pages used (inactive)",
+      "description": "Inactive: the streaming embedding cache is not yet used by any request, so this panel stays empty. See ROADMAP.md.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
@@ -67,7 +68,8 @@
     },
     {
       "id": 4,
-      "title": "KV cache hit rate",
+      "title": "Embedding cache hit rate (inactive)",
+      "description": "Inactive: the streaming embedding cache is not yet used by any request, so this panel stays empty. See ROADMAP.md.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },

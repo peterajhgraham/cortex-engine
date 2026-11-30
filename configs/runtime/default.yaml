@@ -10,7 +10,7 @@ log_dir: ./logs
 results_dir: ./results
 
 # W&B
-wandb_enabled: true
+wandb_enabled: false  # opt in: runtime.wandb_enabled=true (needs `wandb login`)
 wandb_project: cortex-engine
 wandb_entity: null  # set per-user
 
