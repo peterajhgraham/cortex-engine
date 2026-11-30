@@ -83,6 +83,10 @@ notebooks = [
   "seaborn>=0.13",
 ]
 
+figures = [
+  "matplotlib>=3.9",
+]
+
 load-test = [
   "locust>=2.29",
 ]
