@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
-        train-xs train-s train-m bench-kernels bench-serving \
-        serve docker-build docker-up docker-down clean
+        data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
+        bench-quant demo serve docker-build docker-up docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
@@ -17,16 +17,21 @@ help:
 	@echo "    test-fast      Skip slow + gpu tests"
 	@echo "    test-gpu       GPU tests only"
 	@echo ""
-	@echo "  Training:"
-	@echo "    train-xs       Train Cortex-XS"
-	@echo "    train-s        Train Cortex-S"
-	@echo "    train-m        Train Cortex-M"
+	@echo "  Data + training:"
+	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (157 MB)"
+	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol (TOKEN_BIN_MS=50 SEED=0)"
+	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
+	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
 	@echo ""
 	@echo "  Benchmarks:"
-	@echo "    bench-kernels  Run all kernel benchmarks"
-	@echo "    bench-serving  Run k6 load tests"
+	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
+	@echo "    bench-serving  In-process load test: naive baseline vs scheduler"
+	@echo "    bench-serving-http  k6 against a running server"
+	@echo "    bench-quant    INT8 R² on a trained checkpoint (CKPT=path)"
 	@echo ""
 	@echo "  Serving:"
+	@echo "    demo           Start server, send REST + WebSocket requests, stop"
 	@echo "    serve          Run inference server locally"
 	@echo "    docker-build   Build production Docker image"
 	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
@@ -59,22 +64,51 @@ test-fast:
 test-gpu:
 	pytest tests -v -m gpu
 
-train-xs:
-	python -m cortex.training.train --config-name=cortex_xs
+data:
+	python -c "from cortex.data.nlb import download_mc_maze; download_mc_maze('data')"
 
-train-s:
-	python scripts/train_benchmark.py --max-steps 2000 --device auto
+# Clones skip LFS files (.lfsconfig fetchexclude); this fetches them.
+checkpoints:
+	git lfs pull --exclude=""
 
-train-m:
-	python -m cortex.training.train --config-name=cortex_m
+# Selected recipe (benchmarks/training/experiments): 50 ms tokens, holdout selection.
+TOKEN_BIN_MS ?= 50
+SEED ?= 0
+train-xs train-s train-m: train-%:
+	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto \
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED)
+
+# Multi-GPU FSDP2 via torchrun (Hydra config; sliding-window data):
+#   make train-fsdp MODEL=s NPROC=2 [ARGS="runtime.wandb_enabled=true"]
+MODEL ?= s
+NPROC ?= 1
+train-fsdp:
+	torchrun --nproc_per_node=$(NPROC) -m cortex.training.train --config-name=cortex_$(MODEL) $(ARGS)
+
+# Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
+# rows already in the report (add --neural-baselines to retrain them).
+eval:
+	python scripts/eval_trial_aligned.py --keep-neural-baselines \
+	    $(foreach f,$(wildcard benchmarks/training/cortex_*_final.pt),--checkpoint $(f))
 
 bench-kernels:
 	python -m cortex.kernels.bench_tokenizer
 	python -m cortex.kernels.bench_sparse_xattn
 	python -m cortex.kernels.bench_fused_rmsnorm
+	python scripts/render_kernel_results.py
 
 bench-serving:
+	python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
+	    --output benchmarks/serving/latest.md
+
+bench-serving-http:
 	k6 run ops/k6/load_test.js
+
+bench-quant:
+	python scripts/eval_quantization.py --checkpoint $(CKPT)
+
+demo:
+	python scripts/demo.py
 
 serve:
 	uvicorn cortex.serve.app:app --host 0.0.0.0 --port 8080 --reload

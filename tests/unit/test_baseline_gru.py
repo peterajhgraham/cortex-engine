@@ -23,15 +23,12 @@ def _session(seed: int) -> SessionData:
 
 def _split(split: str, sessions: list[SessionData]) -> NLBDataset:
     return NLBDataset(
-        data_root="/tmp/unused",
-        dandiset_id="000128",
         split=split,
         bin_size_ms=5,
         window_ms=50,
         stride_ms=25,
         max_neurons=64,
         spike_value_buckets=8,
-        download=False,
         sessions=sessions,
     )
 
@@ -60,3 +57,26 @@ def test_gru_decoder_forward_shapes() -> None:
     model = GRUDecoder(n_neurons=16, hidden_dim=32, num_layers=1, behavior_dim=2)
     x = torch.zeros(4, 10, 16)
     assert model(x).shape == (4, 2)
+
+
+def test_dense_loader_feeds_gru_from_in_memory_windows() -> None:
+    import torch
+
+    from cortex.training.baselines import dense_loader, train_gru
+
+    torch.manual_seed(0)
+    x = torch.poisson(torch.full((64, 12, 8), 0.5))
+    y = x[:, -4:, :2].mean(dim=1)  # target depends on recent activity
+    loader = dense_loader(x, y, batch_size=16)
+    batch = next(iter(loader))
+    assert batch.features.shape == (16, 12, 8) and batch.behavior.shape == (16, 2)
+    _, r2 = train_gru(
+        loader,
+        dense_loader(x, y, 64, shuffle=False),
+        n_neurons=8,
+        behavior_dim=2,
+        hidden_dim=16,
+        num_layers=1,
+        epochs=30,
+    )
+    assert r2 > 0.5

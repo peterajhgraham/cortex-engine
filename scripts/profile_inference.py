@@ -37,7 +37,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile, record_function
 
 from cortex.models.config import CORTEX_S
-from cortex.models.cortex import CortexModel, _pack_events
+from cortex.models.cortex import CortexModel, pack_events
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
@@ -127,7 +127,7 @@ def run_section_timings(
     # receives correct inputs without including prior-section cost.
     with torch.no_grad():
         flat_tokens = tokenizer(inp["neuron_ids"], inp["time_bins"], inp["values"])
-        tokens, mask = _pack_events(flat_tokens, inp["batch_indices"])
+        tokens, mask = pack_events(flat_tokens, inp["batch_indices"])
         batch_size = tokens.shape[0]
         latents_init = encoder.latents.unsqueeze(0).expand(batch_size, -1, -1).contiguous()
         latents_after_cross = encoder.cross_attn(latents_init, tokens, mask)
@@ -150,9 +150,9 @@ def run_section_timings(
         n_timed=n_timed,
     )
 
-    # ── 3. _pack_events ───────────────────────────────────────────────────────
+    # ── 3. pack_events ───────────────────────────────────────────────────────
     timings["pack_events"] = timed_loop(
-        _pack_events,
+        pack_events,
         (flat_tokens, inp["batch_indices"]),
         device,
         n_timed=n_timed,
@@ -389,7 +389,7 @@ Sections exceeding the 5% Triton threshold:
    a QKV projection ({latent_dim}→3×{latent_dim}), SDPA over {latent_size} tokens, output proj,
    and a 4× MLP. This is expected for a transformer at this depth/width.
 
-2. **`_pack_events` is pure Python-on-CPU**: The scatter loop iterates over `batch_size={batch_size}`
+2. **`pack_events` is pure Python-on-CPU**: The scatter loop iterates over `batch_size={batch_size}`
    elements in Python. On MPS this serializes CPU↔GPU synchronization. At batch=32 with small
    event counts this may be measurable; at continuous-batching scales (batch≥128) it becomes
    a hard bottleneck regardless of GPU speed.

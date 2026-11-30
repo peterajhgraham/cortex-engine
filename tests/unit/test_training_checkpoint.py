@@ -1,8 +1,5 @@
-"""Tests for the single-process checkpoint path.
-
-The DCP (multi-rank) path can't be exercised from a single test process. It's
-covered by the resolver functions and structural tests below.
-"""
+"""Single-process checkpoint path (the sharded path is in
+test_training_checkpoint_distributed.py)."""
 
 from __future__ import annotations
 
@@ -13,12 +10,7 @@ import torch
 
 from cortex.models import CortexModel
 from cortex.models.config import CORTEX_XS
-from cortex.training.checkpoint import (
-    _resolve_dcp_load,
-    _resolve_dcp_save,
-    load_checkpoint,
-    save_checkpoint,
-)
+from cortex.training.checkpoint import load_checkpoint, save_checkpoint
 
 
 def _model_and_optim() -> tuple[CortexModel, torch.optim.Optimizer]:
@@ -58,11 +50,3 @@ def test_load_checkpoint_missing_path_raises(tmp_path: Path) -> None:
     model, _ = _model_and_optim()
     with pytest.raises(FileNotFoundError):
         load_checkpoint(tmp_path / "does-not-exist", model)
-
-
-def test_dcp_resolvers_return_callables() -> None:
-    """torch.distributed.checkpoint must expose save+load under one of two names."""
-    save_fn = _resolve_dcp_save()
-    load_fn = _resolve_dcp_load()
-    assert callable(save_fn)
-    assert callable(load_fn)

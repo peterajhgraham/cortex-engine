@@ -1,0 +1,190 @@
+{
+  "date": "2026-11-30",
+  "hardware": "cpu (x86_64)",
+  "n_train": 1721,
+  "n_val": 574,
+  "protocol": {
+    "window_ms": 600,
+    "post_target_ms": 0,
+    "causal": true,
+    "target_offset_ms": 0
+  },
+  "wiener_mean_rate": {
+    "r2": 0.6487200856208801,
+    "r2_per_dim": [
+      0.6436574459075928,
+      0.6537827253341675
+    ],
+    "alpha": 0.1,
+    "cv_r2": {
+      "0.0001": 0.6397894382476806,
+      "0.001": 0.6416004300117493,
+      "0.01": 0.6487315177917481,
+      "0.1": 0.6506699681282043,
+      "1.0": 0.5873335003852844,
+      "10.0": 0.2964090883731842,
+      "100.0": 0.047988295555114746,
+      "1000.0": 0.0008399605751037598,
+      "10000.0": -0.004316788911819458
+    },
+    "n_features": 137,
+    "n_history_bins": 1,
+    "n_train_windows": 1721
+  },
+  "wiener_history": {
+    "r2": 0.6707090139389038,
+    "r2_per_dim": [
+      0.6621022820472717,
+      0.6793158054351807
+    ],
+    "alpha": 10.0,
+    "cv_r2": {
+      "0.0001": -1.1986984014511108,
+      "0.001": -0.9756829977035523,
+      "0.01": -0.2251882791519165,
+      "0.1": 0.40055373311042786,
+      "1.0": 0.6307556986808777,
+      "10.0": 0.6583409428596496,
+      "100.0": 0.43571160435676576,
+      "1000.0": 0.09328006505966187,
+      "10000.0": 0.006286627054214478
+    },
+    "n_features": 1644,
+    "n_history_bins": 12,
+    "n_train_windows": 1721
+  },
+  "gru": {
+    "r2": 0.7038002212842306,
+    "r2_std": 0.005507600198465809,
+    "r2_seeds": [
+      0.7099736928939819,
+      0.7048264741897583,
+      0.6966004967689514
+    ],
+    "epochs": 20,
+    "n_params": 502018,
+    "carried_over_from": "2026-11-29"
+  },
+  "transformer": {
+    "r2": 0.7003485957781473,
+    "r2_std": 0.021506527996437094,
+    "r2_seeds": [
+      0.6699577569961548,
+      0.7144981622695923,
+      0.7165898680686951
+    ],
+    "epochs": 20,
+    "n_params": 3226114,
+    "carried_over_from": "2026-11-29"
+  },
+  "gru_50ms": {
+    "r2": 0.7246557871500651,
+    "r2_std": 0.00651012322771654,
+    "r2_seeds": [
+      0.722862958908081,
+      0.7333728075027466,
+      0.7177315950393677
+    ],
+    "epochs": 20,
+    "n_params": 502018,
+    "bin_ms": 50,
+    "carried_over_from": "2026-11-29"
+  },
+  "transformer_50ms": {
+    "r2": 0.7109471162160238,
+    "r2_std": 0.011601818308070343,
+    "r2_seeds": [
+      0.6990172863006592,
+      0.7071568965911865,
+      0.7266671657562256
+    ],
+    "epochs": 20,
+    "n_params": 3198466,
+    "bin_ms": 50,
+    "carried_over_from": "2026-11-29"
+  },
+  "cortex": [
+    {
+      "model": "Cortex-S",
+      "r2": 0.6229727268218994,
+      "params_M": 24.8,
+      "token_bin_ms": 5,
+      "checkpoint": "benchmarks/training/cortex_s_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-S",
+      "r2": 0.6312860250473022,
+      "params_M": 24.8,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_s_tok50_seed0_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.6170378923416138,
+      "params_M": 4.83,
+      "token_bin_ms": 5,
+      "checkpoint": "benchmarks/training/cortex_xs_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.7095123529434204,
+      "params_M": 4.83,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_tok50_seed0_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.6802786588668823,
+      "params_M": 4.83,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_tok50_seed1_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.7253502607345581,
+      "params_M": 4.83,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_tok50_seed2_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    }
+  ]
+}
