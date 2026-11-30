@@ -1,5 +1,5 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
-        data train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
+        data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
         bench-quant demo serve docker-build docker-up docker-down clean
 
 help:
@@ -19,6 +19,7 @@ help:
 	@echo ""
 	@echo "  Data + training:"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (157 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol (TOKEN_BIN_MS=50 SEED=0)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
@@ -65,6 +66,10 @@ test-gpu:
 
 data:
 	python -c "from cortex.data.nlb import download_mc_maze; download_mc_maze('data')"
+
+# Clones skip LFS files (.lfsconfig fetchexclude); this fetches them.
+checkpoints:
+	git lfs pull --exclude=""
 
 # Selected recipe (benchmarks/training/experiments): 50 ms tokens, holdout selection.
 TOKEN_BIN_MS ?= 50
