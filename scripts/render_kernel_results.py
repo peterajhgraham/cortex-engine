@@ -37,7 +37,10 @@ def table(rows: list[dict[str, Any]], cols: dict[str, str]) -> list[str]:
 
 
 def main() -> None:
-    tok, xattn, rms = (json.loads((ROOT / f"{n}.json").read_text()) for n in ("tokenizer", "sparse_xattn", "fused_rmsnorm"))
+    tok, xattn, rms = (
+        json.loads((ROOT / f"{n}.json").read_text())
+        for n in ("tokenizer", "sparse_xattn", "fused_rmsnorm")
+    )
     x_rows = xattn["results"]
     x_wins = [r for r in x_rows if r["speedup_vs_sdpa"] >= 1]
 
@@ -60,21 +63,55 @@ def main() -> None:
         "",
         "## Fused spike tokenizer",
         "",
-        *table(tok["results"], {"label": "Shape", "E": "E", "D": "D", "ref_ms": "PyTorch ms", "triton_ms": "Triton ms", "speedup": "Speedup"}),
+        *table(
+            tok["results"],
+            {
+                "label": "Shape",
+                "E": "E",
+                "D": "D",
+                "ref_ms": "PyTorch ms",
+                "triton_ms": "Triton ms",
+                "speedup": "Speedup",
+            },
+        ),
         "## Block-sparse cross-attention",
         "",
         "The eager reference materialises the full score matrix; it is a correctness",
         f"oracle, and the kernel's {max(r['speedup_vs_ref'] for r in x_rows):.1f}× best case against it says",
         "nothing about production speed. SDPA is the baseline that matters.",
         "",
-        *table(x_rows, {"label": "Shape", "B": "B", "E": "E", "density": "Tile density", "ref_ms": "Eager ms", "sdpa_ms": "SDPA ms", "triton_ms": "Triton ms", "speedup_vs_sdpa": "vs SDPA", "speedup_vs_ref": "vs eager"}),
+        *table(
+            x_rows,
+            {
+                "label": "Shape",
+                "B": "B",
+                "E": "E",
+                "density": "Tile density",
+                "ref_ms": "Eager ms",
+                "sdpa_ms": "SDPA ms",
+                "triton_ms": "Triton ms",
+                "speedup_vs_sdpa": "vs SDPA",
+                "speedup_vs_ref": "vs eager",
+            },
+        ),
         "Faster than SDPA only at: "
         + (", ".join(f"{r['label']}, density {r['density']}" for r in x_wins) or "none")
         + ".",
         "",
         "## Fused RMSNorm + linear",
         "",
-        *table(rms["results"], {"label": "Shape", "M": "M", "K": "K", "N": "N", "ref_ms": "PyTorch ms", "triton_ms": "Triton ms", "speedup": "Speedup"}),
+        *table(
+            rms["results"],
+            {
+                "label": "Shape",
+                "M": "M",
+                "K": "K",
+                "N": "N",
+                "ref_ms": "PyTorch ms",
+                "triton_ms": "Triton ms",
+                "speedup": "Speedup",
+            },
+        ),
         "## Reproduce",
         "",
         "```bash",
