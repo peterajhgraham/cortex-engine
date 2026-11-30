@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from torch import Tensor, nn
 
@@ -33,19 +35,29 @@ class BehaviorDecoder(nn.Module):
 
 
 class MaskedSpikeHead(nn.Module):
-    """Placeholder self-supervised head: mean-pooled latents -> spike-value logits.
+    """Self-supervised head: predict the spike-count bucket at query positions.
 
-    Not yet a real masked-spike objective (see ROADMAP.md): no data path
-    produces `masked_spike_targets`, so its loss never runs in training.
+    A query is a (neuron, time bin) pair embedded with the tokenizer's neuron
+    and time tables (but not the value, which is what it predicts). Queries
+    attend into the latents of their own window, so the encoder has to
+    represent where and when spikes happen. Used for pretraining and as an
+    optional auxiliary loss; inference never builds it.
     """
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
-        self.proj = nn.Linear(config.latent_dim, config.spike_value_buckets)
+        d = config.latent_dim
+        self.heads = config.num_heads
+        self.q_proj = nn.Linear(config.hidden_dim, d, bias=False)
+        self.norm = nn.LayerNorm(d)
+        self.kv_proj = nn.Linear(d, 2 * d, bias=False)
+        self.out = nn.Linear(d, config.spike_value_buckets)
 
-    def forward(self, latents: Tensor) -> Tensor:
-        """(B, L, D) -> (B, spike_value_buckets)"""
-        out: Tensor = self.proj(latents.mean(dim=1))
+    def forward(self, latents: Tensor, query_tokens: Tensor, query_batch: Tensor) -> Tensor:
+        """(B, L, D), (Q, hidden_dim), (Q,) sorted batch index -> (Q, spike_value_buckets)"""
+        q, mask = pack_events(self.q_proj(query_tokens), query_batch)
+        k, v = self.kv_proj(self.norm(latents[: len(q)])).chunk(2, dim=-1)
+        out: Tensor = self.out(attend(q, k, v, self.heads)[mask])
         return out
 
 
@@ -66,24 +78,57 @@ class CortexModel(nn.Module):
         time_bins: Tensor,
         values: Tensor,
         batch_indices: Tensor,
-        return_aux: bool = False,
+        queries: tuple[Tensor, Tensor, Tensor] | None = None,
     ) -> dict[str, Tensor]:
         """Decode a flat batch of spike events.
 
         Args:
             neuron_ids, time_bins, values: (E,) int64 event fields
             batch_indices: (E,) int64, which batch element each event belongs to
-            return_aux: also return masked-spike logits (if the head exists)
+            queries: optional (neuron_ids, time_bins, batch_indices), each (Q,),
+                batch-sorted, for the masked-spike head
         Returns:
-            {"behavior": (B, behavior_dim)} plus "masked_spike_logits":
-            (B, spike_value_buckets) when return_aux
+            {"behavior": (B, behavior_dim)}, plus "spike_logits":
+            (Q, spike_value_buckets) when queries are given and the head exists
         """
         tokens, mask = pack_events(self.tokenizer(neuron_ids, time_bins, values), batch_indices)
         latents = self.encoder(tokens, mask)
         out = {"behavior": self.behavior_head(latents)}
-        if return_aux and self.masked_spike_head is not None:
-            out["masked_spike_logits"] = self.masked_spike_head(latents)
+        if queries is not None and self.masked_spike_head is not None:
+            qn, qt, qb = queries
+            q_tokens = self.tokenizer.neuron_emb(qn) + self.tokenizer.time_emb(qt)
+            out["spike_logits"] = self.masked_spike_head(latents, q_tokens, qb)
         return out
+
+
+def unwrap_state_dict(payload: Any) -> dict[str, Tensor]:
+    """The model state dict inside any checkpoint this repo writes.
+
+    Accepts {"model_state_dict": ...} (train_benchmark), {"model": ...}
+    (training.checkpoint) or a bare state dict, and strips the "_orig_mod."
+    prefix torch.compile adds to parameter names.
+    """
+    state = payload.get("model_state_dict") or payload.get("model") or payload
+    return {k.removeprefix("_orig_mod."): v for k, v in state.items()}
+
+
+def load_weights(model: CortexModel, state: dict[str, Tensor]) -> None:
+    """Load a checkpoint strictly, except for the training-only masked-spike head.
+
+    Head weights are dropped when the model has no head or their shapes differ
+    (pre-2026-11 checkpoints carry an untrained stub head), and a missing head is
+    left at its initialisation (e.g. fine-tuning a pretrained encoder).
+    """
+    prefix = "masked_spike_head."
+    own = model.state_dict()
+    kept = {
+        k: v
+        for k, v in state.items()
+        if not k.startswith(prefix) or (k in own and own[k].shape == v.shape)
+    }
+    missing, unexpected = model.load_state_dict(kept, strict=False)
+    if unexpected or any(not k.startswith(prefix) for k in missing):
+        raise RuntimeError(f"checkpoint mismatch: missing={missing} unexpected={unexpected}")
 
 
 def pack_events(flat: Tensor, batch_indices: Tensor) -> tuple[Tensor, Tensor]:

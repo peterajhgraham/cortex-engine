@@ -97,3 +97,15 @@ def test_history_features_capture_timing_that_mean_rate_misses() -> None:
         X = torch.from_numpy(np.stack([history_features(w, n_hist) for w in windows]))
         best, scores = ridge_cv(X, y, alphas=[1e-3, 1.0])
         assert (scores[best] > 0.9) is should_work, (n_hist, scores)
+
+
+def test_ridge_cv_group_folds_keep_groups_together() -> None:
+    from cortex.training.baselines import ridge_cv
+
+    rng = np.random.default_rng(0)
+    groups = np.repeat(np.arange(40), 5)  # 40 "trials", 5 overlapping windows each
+    X = torch.from_numpy(rng.normal(size=(200, 3)).astype(np.float32))
+    Y = X[:, :2] + 0.1 * torch.from_numpy(rng.normal(size=(200, 2)).astype(np.float32))
+    mask = np.tile([False, False, True, False, False], 40)  # score one window per trial
+    best, scores = ridge_cv(X, Y, alphas=[1e-3, 1.0], groups=groups, score_mask=mask)
+    assert set(scores) == {1e-3, 1.0} and scores[best] > 0.8

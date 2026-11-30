@@ -36,7 +36,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events
-from cortex.models.config import CORTEX_S
+from cortex.models.config import CORTEX_S, config_from_checkpoint
 from cortex.training.baselines import WienerFilter, history_features, ridge_cv
 from cortex.training.eval import r2_score, r2_score_per_dim
 from cortex.utils.device import select_device
@@ -57,11 +57,20 @@ def _features(ds: TrialAlignedDataset, n_hist: int) -> tuple[torch.Tensor, torch
 
 
 def run_wiener(
-    train_ds: TrialAlignedDataset, val_ds: TrialAlignedDataset, n_hist: int
+    train_ds: TrialAlignedDataset,
+    val_ds: TrialAlignedDataset,
+    n_hist: int,
+    eval_offset_ms: int | None = None,
 ) -> dict[str, Any]:
+    """Ridge with CV alpha. With several windows per training trial (augmented),
+    pass eval_offset_ms: CV folds then split by trial and score that offset only."""
     X_tr, Y_tr = _features(train_ds, n_hist)
     X_va, Y_va = _features(val_ds, n_hist)
-    alpha, cv = ridge_cv(X_tr, Y_tr, ALPHAS)
+    groups = mask = None
+    if eval_offset_ms is not None:
+        groups = np.asarray(train_ds.trial_ids)
+        mask = np.asarray(train_ds.offsets_ms) == eval_offset_ms
+    alpha, cv = ridge_cv(X_tr, Y_tr, ALPHAS, groups=groups, score_mask=mask)
     model = WienerFilter(X_tr.shape[1], Y_tr.shape[1], alpha=alpha)
     model.fit_closed_form(X_tr, Y_tr)
     with torch.no_grad():
@@ -76,6 +85,7 @@ def run_wiener(
         "cv_r2": cv,
         "n_features": int(X_tr.shape[1]),
         "n_history_bins": n_hist,
+        "n_train_windows": int(X_tr.shape[0]),
     }
 
 
@@ -144,16 +154,17 @@ def run_cortex(
 ) -> dict[str, Any]:
     """Score one Cortex checkpoint; its architecture comes from the checkpoint itself."""
     from cortex.models import CortexModel
+    from cortex.models.cortex import load_weights, unwrap_state_dict
     from cortex.training.eval import evaluate
 
     state = torch.load(str(checkpoint), map_location=device, weights_only=False)
-    config = state.get("config", CORTEX_S)
+    config = config_from_checkpoint(state.get("config"))
     model = CortexModel(config).to(device)
     meta = state.get("protocol") if isinstance(state, dict) else None
     expected = _protocol_of(val_ds)
     if meta is not None and {k: meta.get(k) for k in expected} != expected:
         log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
-    model.load_state_dict(state.get("model_state_dict", state), strict=True)
+    load_weights(model, unwrap_state_dict(state))
     loader = DataLoader(val_ds, batch_size=64, shuffle=False, collate_fn=collate_events)
     return {
         "model": SIZES.get(config.latent_dim, "Cortex"),
@@ -192,6 +203,17 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
         f"| {res['wiener_history']['r2']:.4f} | {res['wiener_history']['n_features']} "
         f"features, CV alpha = {res['wiener_history']['alpha']:g} |",
     ]
+    for key, label in (
+        ("wiener_mean_rate_aug", "mean-rate"),
+        ("wiener_history_aug", "12×50 ms history"),
+    ):
+        if key in res:
+            w = res[key]
+            rows.append(
+                f"| Wiener, {label}, augmented training windows | {w['r2']:.4f} | "
+                f"{w['n_train_windows']} training windows ({res['wiener_train_offsets_ms']}), "
+                f"trial-grouped CV alpha = {w['alpha']:g} |"
+            )
     names = {
         "gru": "GRU (2-layer bidirectional, 128 hidden, lr 1e-3)",
         "transformer": "Vanilla Transformer (4 layers, 256 dim, lr 3e-4)",
@@ -265,6 +287,12 @@ def main() -> None:
         action="store_true",
         help="reuse GRU/Transformer results already in the output JSON (same protocol) instead of retraining",
     )
+    parser.add_argument(
+        "--wiener-train-offsets",
+        default=None,
+        help="start:stop:step ms; also fit Wiener on these extra causal windows per training "
+        "trial (the same augmentation train_benchmark --train-offsets gives Cortex)",
+    )
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--seeds", type=int, default=3)
     args = parser.parse_args()
@@ -305,6 +333,22 @@ def main() -> None:
         "wiener_mean_rate": run_wiener(train_ds, val_ds, n_hist=1),
         "wiener_history": run_wiener(train_ds, val_ds, n_hist=12),
     }
+    if args.wiener_train_offsets:
+        lo, hi, st = (int(x) for x in args.wiener_train_offsets.split(":"))
+        offsets = list(range(lo, hi + 1, st))
+        aug_train, _ = build_trial_aligned_datasets(
+            nwb_path=nwb_path,
+            bin_size_ms=BIN_MS,
+            train_target_offsets_ms=offsets,
+            window_ms=window_ms,
+            target_offset_ms=args.target_offset_ms,
+            post_target_ms=post_target_ms,
+            max_neurons=CORTEX_S.max_neurons,
+            spike_value_buckets=CORTEX_S.spike_value_buckets,
+        )
+        res["wiener_train_offsets_ms"] = args.wiener_train_offsets
+        for key, n_hist in (("wiener_mean_rate_aug", 1), ("wiener_history_aug", 12)):
+            res[key] = run_wiener(aug_train, val_ds, n_hist, eval_offset_ms=args.target_offset_ms)
     if args.neural_baselines:
         for kind in ("gru", "transformer"):
             res[kind] = run_neural_baseline(kind, train_ds, val_ds, args.epochs, args.seeds, device)
