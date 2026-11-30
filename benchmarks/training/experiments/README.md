@@ -79,7 +79,9 @@ representation, not the architecture.
 
 Cortex-XS, 50 ms tokens, no extra regularisation:
 `python scripts/train_benchmark.py --model xs --token-bin-ms 50 --seed {0,1,2}`.
-Checkpoints `../cortex_xs_tok50_seed{0,1,2}_final.pt` (gitignored, ~19 MB
-each), scored officially in `../trial_aligned_causal.md`. INT8 on seed 0:
+Checkpoints `../cortex_xs_tok50_seed{0,1,2}_final.pt` (19 MB each) and
+`../cortex_s_tok50_seed0_final.pt` (99 MB) are stored with git-lfs: after
+cloning, `git lfs pull` fetches them (SHA-256 is the LFS object id). They are
+scored officially in `../trial_aligned_causal.md`. INT8 on seed 0:
 weight-only 0.7096 and W8A8 0.7100 vs bf16 0.7096
 (`../../quantization/results_causal_xs_tok50.md`).
