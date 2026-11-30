@@ -123,3 +123,10 @@ def test_sharded_checkpoint_dir_gets_a_clear_error(tmp_path: Path) -> None:
     (tmp_path / "shards").mkdir()
     with pytest.raises(ValueError, match="sharded"):
         load_model(CORTEX_XS, checkpoint_path=str(tmp_path), device=torch.device("cpu"))
+
+
+def test_lfs_pointer_gets_a_clear_error(tmp_path: Path) -> None:
+    ptr = tmp_path / "ckpt.pt"
+    ptr.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n")
+    with pytest.raises(FileNotFoundError, match="make checkpoints"):
+        load_model(CORTEX_XS, str(ptr), torch.device("cpu"))

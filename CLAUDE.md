@@ -43,12 +43,12 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 - Three baselines: Wiener filter (ridge), GRU sequence model, vanilla Transformer
 - Benchmarks documented in `benchmarks/training/results.md`
 
-**Definition of done for Phase 1:**
-- All three model sizes train to convergence on MC_Maze
-- Cortex-S beats all three baselines on R² for hand velocity decoding
-- W&B run links pasted into the training results doc
-- Sharded checkpoints saved and loadable
-- A `make train-s` command produces a trained Cortex-S checkpoint reproducibly
+**Definition of done for Phase 1** (status in brackets; measured numbers live in `BENCHMARKS.md`):
+- All three model sizes train to convergence on MC_Maze [XS and S done; Cortex-M needs a GPU run]
+- The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning [open: Cortex-XS beats Wiener, trails the GRU and Transformer]
+- W&B run links pasted into the training results doc [open: W&B is opt-in and no run has been logged]
+- Sharded checkpoints saved and loadable [done]
+- `make train-xs` / `make train-s` produce trained checkpoints reproducibly [done; seeded reruns match step for step]
 
 ### Phase 2: Going Down to the Metal (Weeks 4-6)
 

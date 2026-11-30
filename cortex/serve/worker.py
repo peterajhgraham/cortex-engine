@@ -32,6 +32,7 @@ from cortex.utils.logging import get_logger
 log = get_logger(__name__)
 
 Payload = dict[str, Any]
+_LFS_POINTER = b"version https://git-lfs"  # what a clone holds until `make checkpoints`
 
 
 def load_model(
@@ -46,7 +47,8 @@ def load_model(
     weights. Without it the model keeps its random init (latency tests only).
 
     Raises:
-        FileNotFoundError: checkpoint_path is set but missing.
+        FileNotFoundError: checkpoint_path is set but missing, or is an unfetched
+            git-lfs pointer.
         RuntimeError: checkpoint does not match the architecture.
     """
     device = device or select_device()
@@ -69,6 +71,11 @@ def load_model(
             f"checkpoint not found at {checkpoint_path!r}; refusing to serve random weights. "
             "Unset CORTEX_CHECKPOINT to run with random weights deliberately."
         )
+    with path.open("rb") as f:
+        if f.read(len(_LFS_POINTER)) == _LFS_POINTER:
+            raise FileNotFoundError(
+                f"{checkpoint_path!r} is a git-lfs pointer, not weights; run `make checkpoints`"
+            )
     payload = torch.load(path, map_location=device, weights_only=False)
     load_weights(model, unwrap_state_dict(payload))
     log.info("checkpoint_loaded", path=str(path), device=str(device))

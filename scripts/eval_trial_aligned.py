@@ -185,6 +185,16 @@ def run_cortex(
     }
 
 
+def _is_lfs_pointer(path: Path) -> bool:
+    """A git-lfs pointer file, which a clone holds until `make checkpoints`."""
+    with path.open("rb") as f:
+        return f.read(23) == b"version https://git-lfs"
+
+
+def _has_weights(path: Path) -> bool:
+    return path.exists() and not _is_lfs_pointer(path)
+
+
 def _protocol_of(ds: TrialAlignedDataset) -> dict[str, Any]:
     return {
         "window_ms": ds.window_bins * ds.bin_size_ms,
@@ -238,7 +248,12 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
     for c in res.get("cortex", []):
         rows.append(
             f"| {c['model']} ({c['params_M']} M params), {c.get('token_bin_ms', BIN_MS)} ms tokens "
-            f"| {c['r2']:.4f} | checkpoint `{c['checkpoint']}` |"
+            f"| {c['r2']:.4f} | checkpoint `{c['checkpoint']}`"
+            + (
+                f" (not fetched; carried over from {c['carried_over_from']}) |"
+                if "carried_over_from" in c
+                else " |"
+            )
         )
     if not res.get("cortex"):
         rows.append("| Cortex | not evaluated | pass `--checkpoint` |")
@@ -296,7 +311,8 @@ def main() -> None:
     parser.add_argument(
         "--keep-neural-baselines",
         action="store_true",
-        help="reuse GRU/Transformer results already in the output JSON (same protocol) instead of retraining",
+        help="reuse GRU/Transformer results already in the output JSON (same protocol) instead of "
+        "retraining, and keep Cortex rows whose checkpoint file is absent (e.g. not in git-lfs)",
     )
     parser.add_argument(
         "--wiener-train-offsets",
@@ -386,7 +402,21 @@ def main() -> None:
     for ckpt in map(Path, args.checkpoint):
         if not ckpt.exists():
             raise FileNotFoundError(f"checkpoint not found: {ckpt}")
+        if _is_lfs_pointer(ckpt):
+            log.warning("checkpoint_not_fetched", checkpoint=str(ckpt), fix="make checkpoints")
+            continue
         res["cortex"].append(run_cortex(val_ds, ckpt, device))
+    prev_json = out.with_suffix(".json")
+    if args.keep_neural_baselines and prev_json.exists():
+        prev = json.loads(prev_json.read_text())
+        scored = {c["checkpoint"] for c in res["cortex"]}
+        if prev["protocol"] == res["protocol"]:
+            res["cortex"] += [
+                {**c, "carried_over_from": c.get("carried_over_from", prev["date"])}
+                for c in prev.get("cortex", [])
+                if c["checkpoint"] not in scored and not _has_weights(Path(c["checkpoint"]))
+            ]
+    res["cortex"].sort(key=lambda c: c["checkpoint"])
 
     write_results_md(out, res)
     print(
