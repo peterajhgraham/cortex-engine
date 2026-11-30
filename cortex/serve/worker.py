@@ -24,6 +24,7 @@ from torch import nn
 
 from cortex.models import CortexModel
 from cortex.models.config import CortexConfig
+from cortex.models.cortex import load_weights, unwrap_state_dict
 from cortex.serve.metrics import BATCH_SIZE, GPU_MEMORY_USED, GPU_UTILIZATION, INFERENCE_LATENCY
 from cortex.utils.device import select_device
 from cortex.utils.logging import get_logger
@@ -55,6 +56,12 @@ def load_model(
         return model
 
     path = Path(checkpoint_path)
+    if path.is_dir() and not (path / "checkpoint.pt").exists() and (path / "shards").exists():
+        raise ValueError(
+            f"{checkpoint_path!r} is a sharded (multi-GPU) checkpoint; load it under "
+            "torch.distributed with training.checkpoint.load_checkpoint, or point "
+            "CORTEX_CHECKPOINT at a single-file checkpoint"
+        )
     if path.is_dir():
         path = path / "checkpoint.pt"
     if not path.is_file():
@@ -62,11 +69,8 @@ def load_model(
             f"checkpoint not found at {checkpoint_path!r}; refusing to serve random weights. "
             "Unset CORTEX_CHECKPOINT to run with random weights deliberately."
         )
-    # Accepts train_benchmark ({"model_state_dict": ...}), training.checkpoint
-    # ({"model": ...}) and bare state dicts.
     payload = torch.load(path, map_location=device, weights_only=False)
-    state = payload.get("model_state_dict") or payload.get("model") or payload
-    model.load_state_dict(state, strict=True)
+    load_weights(model, unwrap_state_dict(payload))
     log.info("checkpoint_loaded", path=str(path), device=str(device))
     return model
 
@@ -89,6 +93,8 @@ class InferenceWorker:
         # torch.cuda.Stream is untyped in some stub versions; bind through Any.
         stream_cls: Any = torch.cuda.Stream
         self._stream = stream_cls(device=device) if device.type == "cuda" else None
+        if self._stream is not None:  # weights were copied on the default stream
+            self._stream.wait_stream(torch.cuda.current_stream(device))
 
     def warmup(self, n_iters: int = 3) -> None:
         """Run dummy batches so allocator growth and autotuning happen before traffic."""
