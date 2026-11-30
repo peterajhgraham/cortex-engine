@@ -36,7 +36,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events
+from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events, rebin
 from cortex.models.config import CORTEX_S, config_from_checkpoint
 from cortex.training.baselines import WienerFilter, history_features, ridge_cv
 from cortex.training.eval import r2_score, r2_score_per_dim
@@ -97,8 +97,12 @@ def run_neural_baseline(
     epochs: int,
     seeds: int,
     device: torch.device,
+    bin_ms: int = BIN_MS,
 ) -> dict[str, Any]:
     """Train the GRU or vanilla Transformer on dense trial windows, over several seeds.
+
+    bin_ms sums the counts into coarser time steps (the same view
+    --token-bin-ms gives Cortex), so binning gains are tested on baselines too.
 
     Fixed hyperparameters and epoch count, no early stopping: val is touched
     once per seed, after training, exactly like the Wiener and Cortex rows.
@@ -106,7 +110,8 @@ def run_neural_baseline(
     from cortex.training.baselines import dense_loader, train_gru, train_transformer
 
     def dense(ds: TrialAlignedDataset) -> tuple[torch.Tensor, torch.Tensor]:
-        x = np.stack([ds.window_counts(i) for i in range(len(ds))]).astype(np.float32)
+        x = np.stack([rebin(ds.window_counts(i), bin_ms // BIN_MS) for i in range(len(ds))])
+        x = x.astype(np.float32)
         return torch.from_numpy(x), torch.from_numpy(ds._targets_normalized)
 
     (X_tr, Y_tr), (X_va, Y_va) = dense(train_ds), dense(val_ds)
@@ -144,6 +149,7 @@ def run_neural_baseline(
         "r2_seeds": r2s,
         "epochs": epochs,
         "n_params": n_params,
+        "bin_ms": bin_ms,
     }
 
 
@@ -221,13 +227,13 @@ def write_results_md(out: Path, res: dict[str, Any]) -> None:
         "gru": "GRU (2-layer bidirectional, 128 hidden, lr 1e-3)",
         "transformer": "Vanilla Transformer (4 layers, 256 dim, lr 3e-4)",
     }
-    for kind, name in names.items():
-        if kind in res:
-            r = res[kind]
-            rows.append(
-                f"| {name} | {r['r2']:.4f} ± {r['r2_std']:.4f} | {r['n_params'] / 1e3:.0f} K params, "
-                f"{r['epochs']} epochs, mean ± std over {len(r['r2_seeds'])} seeds |"
-            )
+    for key in sorted(k for k in res if k.split("_")[0] in names):
+        r = res[key]
+        rows.append(
+            f"| {names[key.split('_')[0]]}, {r.get('bin_ms', BIN_MS)} ms bins | {r['r2']:.4f} ± "
+            f"{r['r2_std']:.4f} | {r['n_params'] / 1e3:.0f} K params, {r['epochs']} epochs, "
+            f"mean ± std over {len(r['r2_seeds'])} seeds |"
+        )
     for c in res.get("cortex", []):
         rows.append(
             f"| {c['model']} ({c['params_M']} M params) | {c['r2']:.4f} | checkpoint `{c['checkpoint']}` |"
@@ -297,6 +303,9 @@ def main() -> None:
         "trial (the same augmentation train_benchmark --train-offsets gives Cortex)",
     )
     parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument(
+        "--baseline-bin-ms", type=int, default=BIN_MS, help="GRU/Transformer time step"
+    )
     parser.add_argument("--seeds", type=int, default=3)
     args = parser.parse_args()
 
@@ -353,13 +362,19 @@ def main() -> None:
         for key, n_hist in (("wiener_mean_rate_aug", 1), ("wiener_history_aug", 12)):
             res[key] = run_wiener(aug_train, val_ds, n_hist, eval_offset_ms=args.target_offset_ms)
     if args.neural_baselines:
+        suffix = "" if args.baseline_bin_ms == BIN_MS else f"_{args.baseline_bin_ms}ms"
+        if args.keep_neural_baselines and out.with_suffix(".json").exists():  # keep other bin sizes
+            prev = json.loads(out.with_suffix(".json").read_text())
+            res.update({k: v for k, v in prev.items() if k.split("_")[0] in ("gru", "transformer")})
         for kind in ("gru", "transformer"):
-            res[kind] = run_neural_baseline(kind, train_ds, val_ds, args.epochs, args.seeds, device)
+            res[kind + suffix] = run_neural_baseline(
+                kind, train_ds, val_ds, args.epochs, args.seeds, device, args.baseline_bin_ms
+            )
     elif args.keep_neural_baselines and out.with_suffix(".json").exists():
         prev = json.loads(out.with_suffix(".json").read_text())
         if prev["protocol"] != res["protocol"]:
             raise ValueError("--keep-neural-baselines: previous results used a different protocol")
-        for kind in ("gru", "transformer"):
+        for kind in [k for k in prev if k.split("_")[0] in ("gru", "transformer")]:
             if kind in prev:
                 res[kind] = {
                     **prev[kind],
