@@ -114,6 +114,16 @@ def _sample(
     }
 
 
+def rebin(counts: np.ndarray, factor: int) -> np.ndarray:
+    """(T, N) counts -> (T // factor, N) by summing each run of `factor` bins."""
+    if factor == 1:
+        return counts
+    T, N = counts.shape
+    if T % factor:
+        raise ValueError(f"window of {T} bins does not split into bins of {factor}")
+    return cast(np.ndarray, counts.reshape(T // factor, factor, N).sum(axis=1))
+
+
 def _zscore_stats(targets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Mean and std (std floored at 1e-6) of (N, D) targets, ignoring rows with NaN."""
     rows = targets[np.isfinite(targets).all(axis=1)]
@@ -270,6 +280,8 @@ class TrialAlignedDataset(Dataset[Sample]):
     the val split so it is normalised like the training windows at that offset.
     Trials whose window leaves the recording, or whose target falls in a
     velocity gap (> max_target_gap_ms from any sample), are skipped.
+    token_bin_ms coarsens the time axis of the model's tokens (counts summed
+    into bins of that width); window_counts() always returns the native bins.
     """
 
     def __init__(
@@ -286,6 +298,7 @@ class TrialAlignedDataset(Dataset[Sample]):
         behavior_std: np.ndarray | None = None,
         max_target_gap_ms: float = 10.0,
         reference_offset_ms: int | None = None,
+        token_bin_ms: int | None = None,
     ) -> None:
         if split not in ("train", "val"):
             raise ValueError(f"split must be 'train' or 'val', got {split!r}")
@@ -297,6 +310,7 @@ class TrialAlignedDataset(Dataset[Sample]):
 
         self.bin_size_ms = bin_size_ms
         self.window_bins = window_ms // bin_size_ms
+        self.token_bin_ms = token_bin_ms or bin_size_ms
         self.post_target_bins = post_target_ms // bin_size_ms
         self.causal = post_target_ms == 0
         self.max_neurons = max_neurons
@@ -364,7 +378,7 @@ class TrialAlignedDataset(Dataset[Sample]):
 
     def __getitem__(self, idx: int) -> Sample:
         return _sample(
-            self.window_counts(idx),
+            rebin(self.window_counts(idx), self.token_bin_ms // self.bin_size_ms),
             self._targets_normalized[idx],
             self.spike_value_buckets,
             self.max_neurons,
@@ -412,9 +426,11 @@ class SpikeWindowDataset(Dataset[Sample]):
         windows: list[tuple[int, int]],
         max_neurons: int = 512,
         spike_value_buckets: int = 8,
+        rebin_factor: int = 1,
     ) -> None:
         self._bin_counts = source.bin_counts
         self._windows = windows
+        self.rebin_factor = rebin_factor
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
 
@@ -424,7 +440,7 @@ class SpikeWindowDataset(Dataset[Sample]):
     def __getitem__(self, idx: int) -> Sample:
         start, end = self._windows[idx]
         return _sample(
-            self._bin_counts[start:end],
+            rebin(self._bin_counts[start:end], self.rebin_factor),
             np.zeros(2, np.float32),
             self.spike_value_buckets,
             self.max_neurons,

@@ -48,7 +48,12 @@ def pretrain(
 ) -> list[dict[str, float]]:
     """Masked-spike pretraining on unlabelled windows that avoid every val/test trial."""
     windows = unlabeled_windows(train_ds.source, train_ds.window_bins, stride_bins=10)
-    ds = SpikeWindowDataset(train_ds.source, windows, model.config.max_neurons)
+    ds = SpikeWindowDataset(
+        train_ds.source,
+        windows,
+        model.config.max_neurons,
+        rebin_factor=train_ds.token_bin_ms // train_ds.bin_size_ms,
+    )
     loader = DataLoader(ds, args.batch_size, shuffle=True, collate_fn=collate_events)
     optim_cfg = OmegaConf.create(
         {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
@@ -102,6 +107,7 @@ def main() -> None:
         "per trial (val always uses the single eval offset)",
     )
     p.add_argument("--dropout", type=float, default=0.0)
+    p.add_argument("--token-bin-ms", type=int, default=5, help="time resolution of model tokens")
     p.add_argument("--event-dropout", type=float, default=0.0, help="drop each spike event w.p.")
     p.add_argument("--weight-decay", type=float, default=0.01)
     p.add_argument(
@@ -135,6 +141,7 @@ def main() -> None:
         "window_ms": 600 if args.legacy_acausal else args.window_ms,
         "target_offset_ms": args.target_offset_ms,
         "post_target_ms": 500 if args.legacy_acausal else 0,
+        "token_bin_ms": args.token_bin_ms,
     }
     protocol["causal"] = protocol["post_target_ms"] == 0
     device = select_device(args.device)
@@ -145,6 +152,7 @@ def main() -> None:
         window_ms=protocol["window_ms"],
         target_offset_ms=protocol["target_offset_ms"],
         post_target_ms=protocol["post_target_ms"],
+        token_bin_ms=args.token_bin_ms,
         max_neurons=config.max_neurons,
         spike_value_buckets=config.spike_value_buckets,
     )
