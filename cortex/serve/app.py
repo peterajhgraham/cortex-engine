@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import torch
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from prometheus_client import make_asgi_app
 from pydantic import ValidationError
@@ -34,6 +36,7 @@ from cortex.serve.scheduler import (
     RequestTimeoutError,
     Scheduler,
     SchedulerNotRunningError,
+    WorkerError,
 )
 from cortex.serve.schemas import (
     DecodeRequest,
@@ -72,6 +75,19 @@ class ServerSettings(BaseSettings):
     otel_endpoint: str | None = None
 
 
+def _resolve_device(pref: str) -> torch.device:
+    """'auto' | 'cpu' | 'cuda' | 'cuda:N' | 'mps' -> device.
+
+    An explicitly requested accelerator that is unavailable fails startup: a
+    GPU deployment silently serving on CPU would pass readiness and blow the SLO.
+    """
+    kind, _, index = pref.lower().partition(":")
+    device = select_device(kind, local_rank=int(index or 0))
+    if kind not in ("auto", "cpu") and device.type != kind:
+        raise RuntimeError(f"CORTEX_DEVICE={pref!r} requested but {kind} is unavailable")
+    return device
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     s = ServerSettings()
@@ -80,7 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     instrument_fastapi(app)
 
     config = MODELS[s.model]
-    device = select_device(s.device)
+    device = _resolve_device(s.device)
     checkpoint = s.checkpoint or None
     worker = InferenceWorker(load_model(config, checkpoint, device), config, device, s.max_batch)
     await asyncio.to_thread(worker.warmup, s.warmup_iters)
@@ -109,6 +125,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.ready = False
     await scheduler.stop()
+    # Let the batch in flight finish (its callers get answers), then cancel.
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout=s.request_timeout_ms / 1000)
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
@@ -166,7 +185,7 @@ async def _infer(
         )
     except (QueueFullError, SchedulerNotRunningError, RequestTimeoutError) as exc:
         raise HTTPException(status_code=_STATUS[type(exc)], detail=str(exc)) from exc
-    except (RuntimeError, ValueError) as exc:  # worker failures (CUDA errors are RuntimeError)
+    except WorkerError as exc:
         ERROR_COUNTER.labels(error_type="inference_error").inc()
         log.error("inference_error", request_id=request_id, error=repr(exc))
         raise HTTPException(status_code=500, detail="inference failed") from exc
@@ -208,9 +227,14 @@ async def stream(ws: WebSocket) -> None:
     REQUEST_COUNTER.labels(endpoint="stream_connect").inc()
     try:
         while True:
-            data = await ws.receive_json()
+            text = await ws.receive_text()
             t0 = time.perf_counter()
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                data = None
             seq = data.get("sequence_number") if isinstance(data, dict) else None
+            seq = seq if isinstance(seq, int) and not isinstance(seq, bool) else None
             try:
                 frame = StreamFrame.model_validate(data)
                 REQUEST_COUNTER.labels(endpoint="stream").inc()

@@ -104,3 +104,35 @@ def test_missing_checkpoint_fails_startup(monkeypatch: pytest.MonkeyPatch, tmp_p
 
     with pytest.raises(FileNotFoundError), TestClient(app):
         pass
+
+
+def test_stream_non_int_sequence_and_non_json_frames_get_422(client: TestClient) -> None:
+    with client.websocket_connect("/stream") as ws:
+        ws.send_json({"sequence_number": "abc", "events": []})
+        err = ws.receive_json()
+        assert err["status"] == 422 and err["sequence_number"] is None
+        ws.send_text("this is not json")
+        assert ws.receive_json()["status"] == 422
+        ws.send_json({"sequence_number": 7, "events": _events()})
+        assert ws.receive_json()["sequence_number"] == 7  # session survived both
+
+
+def test_explicit_unavailable_device_fails_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from cortex.serve.app import _resolve_device
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(RuntimeError, match="requested but cuda is unavailable"):
+        _resolve_device("cuda:1")
+    assert _resolve_device("cpu").type == "cpu"
+    assert _resolve_device("auto").type in ("cpu", "mps")
+
+
+def test_device_index_is_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from cortex.serve.app import _resolve_device
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert _resolve_device("cuda:1") == torch.device("cuda:1")
