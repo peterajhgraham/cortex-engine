@@ -368,3 +368,34 @@ def test_sliding_windows_drop_unlabelled_targets() -> None:
     for i in range(len(ds)):
         assert np.isfinite(ds[i]["behavior"].numpy()).all()
     assert len(ds) == 391 - 100  # 391 windows, 100 have a target in the gap
+
+
+def test_trial_aligned_multiple_offsets_per_trial() -> None:
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0, 4.0], ["train", "train"])
+    ds = TrialAlignedDataset(src, "train", window_ms=600, target_offset_ms=[-100, 0, 250])
+    assert len(ds) == 6
+    assert ds.trial_ids == [0, 0, 0, 1, 1, 1]
+    assert ds.offsets_ms == [-100, 0, 250, -100, 0, 250]
+    # every window stays causal: it ends at its own target time
+    for (start, end), trial, off in zip(ds._windows, ds.trial_ids, ds.offsets_ms, strict=True):
+        assert end == int((src.trial_onsets_s[trial] + off / 1000) / 0.005)
+        assert end - start == 120
+    raw = ds._targets_normalized * ds._behavior_std + ds._behavior_mean
+    np.testing.assert_allclose(raw[:3, 0], [1.9, 2.0, 2.25], atol=1e-3)  # vel == time
+
+
+def test_unlabeled_windows_never_touch_excluded_trials() -> None:
+    from dataclasses import replace
+
+    from cortex.data.nlb import SpikeWindowDataset, unlabeled_windows
+
+    src = _trial_source([2.0, 6.0], ["train", "val"])
+    src = replace(src, trial_spans_s=np.array([[1.0, 3.0], [5.0, 7.5]]))
+    wins = unlabeled_windows(src, window_bins=120, stride_bins=10)
+    val_lo, val_hi = int(5.0 / 0.005), int(7.5 / 0.005)
+    assert wins and all(e <= val_lo or s >= val_hi for s, e in wins)
+    assert any(s < int(3.0 / 0.005) for s, _ in wins)  # train trial time is usable
+    sample = SpikeWindowDataset(src, wins)[0]
+    assert sample["behavior"].shape == (2,) and len(sample["neuron_ids"]) > 0

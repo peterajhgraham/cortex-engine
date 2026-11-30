@@ -107,36 +107,100 @@ def build_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
+_EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
+
+
+def _keep_one_per_row(keep: torch.Tensor, bidx: torch.Tensor) -> torch.Tensor:
+    """Force-keep the first event of any batch element that would otherwise lose all of them."""
+    first = torch.ones_like(keep)
+    first[1:] = bidx[1:] != bidx[:-1]
+    kept = torch.zeros(int(bidx.max()) + 1, dtype=torch.long, device=bidx.device)
+    kept.index_add_(0, bidx, keep.long())
+    return keep | (first & (kept[bidx] == 0))
+
+
+def drop_events(
+    batch: dict[str, torch.Tensor], p: float, generator: torch.Generator | None = None
+) -> dict[str, torch.Tensor]:
+    """Augmentation: drop each spike event with probability p (training only).
+
+    Every batch element keeps at least one event, so the batch size the model
+    infers from batch_indices never changes. Non-event keys pass through.
+
+    Args:
+        batch: collate_events output; event tensors are (E,), batch_indices sorted
+        p:     drop probability in [0, 1)
+    """
+    if p <= 0:
+        return batch
+    bidx = batch["batch_indices"]
+    keep = torch.rand(bidx.shape, generator=generator, device=bidx.device) >= p
+    keep = _keep_one_per_row(keep, bidx)
+    return {k: (v[keep] if k in _EVENT_KEYS else v) for k, v in batch.items()}
+
+
+def mask_spikes(
+    batch: dict[str, torch.Tensor], frac: float, generator: torch.Generator | None = None
+) -> tuple[dict[str, torch.Tensor], tuple[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]:
+    """Masked-spike objective: hide `frac` of the events and ask for them back.
+
+    Returns (visible batch, queries, targets). Queries are the hidden events
+    (target: their value bucket) plus as many random empty (neuron, time)
+    positions in the same windows (target: bucket 0), so the model must learn
+    where spikes are absent as well as present. Queries are batch-sorted.
+    """
+    n, t, v, b = (batch[k] for k in _EVENT_KEYS)
+    hide = torch.rand(b.shape, generator=generator, device=b.device) < frac
+    visible = _keep_one_per_row(~hide, b)
+    hide = ~visible
+
+    # Empty positions: one per hidden event, in the same window, not on any event.
+    n_max, t_max = int(n.max()) + 1, int(t.max()) + 1
+    eb = b[hide]
+    en = torch.randint(0, n_max, eb.shape, generator=generator, device=b.device)
+    et = torch.randint(0, t_max, eb.shape, generator=generator, device=b.device)
+    occupied = torch.isin((eb * n_max + en) * t_max + et, (b * n_max + n) * t_max + t)
+    eb, en, et = eb[~occupied], en[~occupied], et[~occupied]
+
+    qb = torch.cat([b[hide], eb])
+    order = torch.argsort(qb, stable=True)
+    queries = (torch.cat([n[hide], en])[order], torch.cat([t[hide], et])[order], qb[order])
+    targets = torch.cat([v[hide], torch.zeros_like(eb)])[order]
+    out = {k: (val[visible] if k in _EVENT_KEYS else val) for k, val in batch.items()}
+    return out, queries, targets
+
+
 def compute_loss(
     model: nn.Module,
     batch: dict[str, torch.Tensor],
     *,
     behavior_weight: float,
     masked_spike_weight: float,
+    mask_frac: float = 0.15,
+    generator: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Weighted behavior MSE (+ masked-spike CE when the head, weight and targets exist).
+    """behavior_weight * velocity MSE + masked_spike_weight * masked-spike CE.
 
-    Returns (loss, {component_name: value}).
+    The masked-spike term needs the model's masked_spike_head (config
+    use_masked_spike_head) and a positive weight; otherwise only the behavior
+    term runs. behavior_weight=0 with masked_spike_weight>0 is pure
+    self-supervised pretraining. Returns (loss, {component: value}).
     """
-    use_aux = masked_spike_weight > 0.0 and getattr(model, "masked_spike_head", None) is not None
-    out = model(
-        neuron_ids=batch["neuron_ids"],
-        time_bins=batch["time_bins"],
-        values=batch["values"],
-        batch_indices=batch["batch_indices"],
-        return_aux=use_aux,
-    )
-    behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
-    components = {"behavior_loss": float(behavior_loss.detach().item())}
+    queries = targets = None
+    if masked_spike_weight > 0 and getattr(model, "masked_spike_head", None) is not None:
+        batch, queries, targets = mask_spikes(batch, mask_frac, generator)
+    out = model(*(batch[k] for k in _EVENT_KEYS), queries=queries)
 
-    total: torch.Tensor = behavior_weight * behavior_loss
-    if use_aux and "masked_spike_logits" in out and "masked_spike_targets" in batch:
-        spike_loss = nn.functional.cross_entropy(
-            out["masked_spike_logits"], batch["masked_spike_targets"]
-        )
+    components: dict[str, float] = {}
+    total = torch.zeros((), device=out["behavior"].device)
+    if behavior_weight > 0:
+        behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
+        total = total + behavior_weight * behavior_loss
+        components["behavior_loss"] = behavior_loss.item()
+    if targets is not None:
+        spike_loss = nn.functional.cross_entropy(out["spike_logits"], targets)
         total = total + masked_spike_weight * spike_loss
-        components["masked_spike_loss"] = float(spike_loss.detach().item())
-
+        components["masked_spike_loss"] = spike_loss.item()
     return total, components
 
 

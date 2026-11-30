@@ -193,12 +193,31 @@ def history_features(window_counts: np.ndarray, n_history_bins: int) -> np.ndarr
 
 
 def ridge_cv(
-    X: Tensor, Y: Tensor, alphas: Iterable[float], n_folds: int = 5, seed: int = 0
+    X: Tensor,
+    Y: Tensor,
+    alphas: Iterable[float],
+    n_folds: int = 5,
+    seed: int = 0,
+    groups: np.ndarray | None = None,
+    score_mask: np.ndarray | None = None,
 ) -> tuple[float, dict[float, float]]:
-    """Choose alpha by k-fold CV R² on the training data; returns (best alpha, {alpha: CV R²})."""
+    """Choose alpha by k-fold CV R² on the training data; returns (best alpha, {alpha: CV R²}).
+
+    groups: optional (N,) group id per row (e.g. trial). Folds then split whole
+        groups, so overlapping windows of one trial never sit on both sides.
+    score_mask: optional (N,) bool; fold R² is computed only on these rows
+        (e.g. the evaluation offset), while fitting uses every row.
+    """
     if len(X) < n_folds:
         raise ValueError(f"need at least n_folds={n_folds} samples, got {len(X)}")
-    folds = torch.chunk(torch.from_numpy(np.random.default_rng(seed).permutation(len(X))), n_folds)
+    rng = np.random.default_rng(seed)
+    if groups is None:
+        folds = torch.chunk(torch.from_numpy(rng.permutation(len(X))), n_folds)
+    else:
+        fold_of_group = {g: k % n_folds for k, g in enumerate(rng.permutation(np.unique(groups)))}
+        fold = np.array([fold_of_group[g] for g in groups])
+        folds = tuple(torch.from_numpy(np.flatnonzero(fold == k)) for k in range(n_folds))
+    scored = None if score_mask is None else torch.from_numpy(np.asarray(score_mask, dtype=bool))
     scores: dict[float, float] = {}
     for alpha in alphas:
         fold_r2 = []
@@ -206,6 +225,8 @@ def ridge_cv(
             train_idx = torch.cat([f for j, f in enumerate(folds) if j != k])
             model = WienerFilter(X.shape[1], Y.shape[1], alpha)
             model.fit_closed_form(X[train_idx], Y[train_idx])
+            if scored is not None:
+                val_idx = val_idx[scored[val_idx]]
             with torch.no_grad():
                 fold_r2.append(r2_score(Y[val_idx], model(X[val_idx])))
         scores[float(alpha)] = float(np.mean(fold_r2))
