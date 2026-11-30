@@ -108,6 +108,7 @@ pip install -e ".[dev,baselines]"   # or: make dev-install
 make test-fast                      # CPU test suite
 make demo                           # start the server, send REST + WebSocket requests
 make data                           # download MC_Maze (~690 MB)
+git lfs pull                        # trained checkpoints (157 MB) into benchmarks/training/
 make eval                           # Wiener baselines + every trained Cortex checkpoint
 make train-xs                       # train Cortex-XS, selected recipe (also train-s, train-m)
 make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
