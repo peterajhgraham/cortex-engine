@@ -265,7 +265,9 @@ class TrialAlignedDataset(Dataset[Sample]):
     -100..+500 ms, target at onset) is window_ms=600, post_target_ms=500; it
     sees the future and is kept for comparison only.
 
-    Pass the train split's behavior_mean / behavior_std to the val split.
+    Targets are z-scored per offset; behavior_mean / behavior_std report the
+    statistics at reference_offset_ms (default: the first offset). Pass them to
+    the val split so it is normalised like the training windows at that offset.
     Trials whose window leaves the recording, or whose target falls in a
     velocity gap (> max_target_gap_ms from any sample), are skipped.
     """
@@ -283,6 +285,7 @@ class TrialAlignedDataset(Dataset[Sample]):
         behavior_mean: np.ndarray | None = None,
         behavior_std: np.ndarray | None = None,
         max_target_gap_ms: float = 10.0,
+        reference_offset_ms: int | None = None,
     ) -> None:
         if split not in ("train", "val"):
             raise ValueError(f"split must be 'train' or 'val', got {split!r}")
@@ -333,13 +336,22 @@ class TrialAlignedDataset(Dataset[Sample]):
             raise ValueError(f"No valid trial windows found for split={split!r}")
 
         raw = np.stack(targets)
-        if behavior_mean is None or behavior_std is None:
-            behavior_mean, behavior_std = _zscore_stats(raw)
-        self._behavior_mean = behavior_mean.astype(np.float32)
+        if behavior_mean is not None and behavior_std is not None:
+            mean, std = behavior_mean[None, :], behavior_std[None, :]
+        else:
+            # z-score each offset separately: around movement onset, speed grows
+            # ~10x within 50 ms, so one global scale would let the late, fast
+            # windows dominate the loss. Per offset, every window counts equally.
+            offs = np.asarray(self.offsets_ms)
+            mean, std = np.empty_like(raw), np.empty_like(raw)
+            for off in np.unique(offs):
+                m, sd = _zscore_stats(raw[offs == off])
+                mean[offs == off], std[offs == off] = m, sd
+            ref = offsets[0] if reference_offset_ms is None else reference_offset_ms
+            behavior_mean, behavior_std = _zscore_stats(raw[offs == ref])
+        self._behavior_mean = behavior_mean.astype(np.float32)  # stats at the reference offset
         self._behavior_std = behavior_std.astype(np.float32)
-        self._targets_normalized = ((raw - self._behavior_mean) / self._behavior_std).astype(
-            np.float32
-        )
+        self._targets_normalized = ((raw - mean) / std).astype(np.float32)
         log.info("trial_aligned_dataset_built", split=split, n_trials=len(self), causal=self.causal)
 
     def __len__(self) -> int:
@@ -436,6 +448,7 @@ def build_trial_aligned_datasets(
     train_kwargs = dict(kwargs)
     if train_target_offsets_ms is not None:
         train_kwargs["target_offset_ms"] = list(train_target_offsets_ms)
+        train_kwargs["reference_offset_ms"] = kwargs.get("target_offset_ms", 0)
     train = TrialAlignedDataset(source, "train", bin_size_ms, **train_kwargs)
     val = TrialAlignedDataset(
         source,
