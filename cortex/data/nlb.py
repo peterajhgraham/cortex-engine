@@ -45,7 +45,10 @@ def bin_spikes(
     if bin_size_s <= 0 or n_bins <= 0:
         raise ValueError(f"bin_size_s ({bin_size_s}) and n_bins ({n_bins}) must be positive")
     edges = t0_s + np.arange(n_bins + 1) * bin_size_s
-    return np.histogram(spike_times_s, bins=edges)[0].astype(np.int32)
+    # Typed local, not cast(): numpy's stubs type this as ndarray in some
+    # releases and Any in others, and cast() is "redundant" in the former.
+    counts: np.ndarray = np.histogram(spike_times_s, bins=edges)[0].astype(np.int32)
+    return counts
 
 
 def bucket_values(counts: np.ndarray, n_buckets: int) -> np.ndarray:
@@ -121,7 +124,9 @@ def rebin(counts: np.ndarray, factor: int) -> np.ndarray:
     T, N = counts.shape
     if T % factor:
         raise ValueError(f"window of {T} bins does not split into bins of {factor}")
-    return cast(np.ndarray, counts.reshape(T // factor, factor, N).sum(axis=1))
+    # Typed local, not cast(): see bin_spikes.
+    rebinned: np.ndarray = counts.reshape(T // factor, factor, N).sum(axis=1)
+    return rebinned
 
 
 def _zscore_stats(targets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
