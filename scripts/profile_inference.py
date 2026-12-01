@@ -27,9 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
-import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +57,9 @@ def sync(device: torch.device) -> None:
     # CPU is always synchronous
 
 
-def timed_loop(fn: Any, args: tuple, device: torch.device, n_warmup: int = 5, n_timed: int = 30) -> float:
+def timed_loop(
+    fn: Any, args: tuple, device: torch.device, n_warmup: int = 5, n_timed: int = 30
+) -> float:
     """Return mean wall-clock time in ms over n_timed calls after n_warmup warmup calls."""
     for _ in range(n_warmup):
         with torch.no_grad():
@@ -94,16 +94,16 @@ def make_inputs(
 
     n_events = batch_size * events_per_sample
     neuron_ids = torch.randint(0, min(137, cfg.max_neurons), (n_events,), generator=rng)
-    time_bins  = torch.randint(0, 120, (n_events,), generator=rng)
-    values     = torch.randint(0, cfg.spike_value_buckets, (n_events,), generator=rng)
+    time_bins = torch.randint(0, 120, (n_events,), generator=rng)
+    values = torch.randint(0, cfg.spike_value_buckets, (n_events,), generator=rng)
 
     # Assign events to batch elements (uniform distribution)
     batch_indices = torch.arange(n_events) % batch_size
 
     return {
-        "neuron_ids":    neuron_ids.to(device),
-        "time_bins":     time_bins.to(device),
-        "values":        values.to(device),
+        "neuron_ids": neuron_ids.to(device),
+        "time_bins": time_bins.to(device),
+        "values": values.to(device),
         "batch_indices": batch_indices.to(device),
     }
 
@@ -118,10 +118,9 @@ def run_section_timings(
     n_timed: int = 30,
 ) -> dict[str, float]:
     """Time each model section independently. Returns ms per call."""
-    cfg = model.config
     tokenizer = model.tokenizer
-    encoder   = model.encoder
-    beh_head  = model.behavior_head
+    encoder = model.encoder
+    beh_head = model.behavior_head
 
     # Pre-compute intermediates once (outside timers) so each section
     # receives correct inputs without including prior-section cost.
@@ -292,14 +291,10 @@ def write_report(
     )
     other_ms = max(full - accounted, 0.0)
 
-    device_str = str(device)
-    if device.type == "mps":
-        device_str = f"Apple M-series MPS (synchronize-fenced)"
-
     total_events = batch_size * events_per_sample
     latent_size = cfg.num_latents
-    hidden_dim  = cfg.hidden_dim
-    latent_dim  = cfg.latent_dim
+    hidden_dim = cfg.hidden_dim
+    latent_dim = cfg.latent_dim
 
     # Bottleneck analysis
     candidates = {k: v for k, v in timings.items() if v / full > 0.05}
@@ -329,8 +324,8 @@ def write_report(
     if timings.get("tokenizer", 0) / full > 0.05:
         kernel_plan.append(
             "**Fused spike tokenizer** (Phase 2.1): "
-            f"Three separate embedding lookups + two additions. "
-            f"A single fused kernel eliminates two intermediate write-backs to HBM."
+            "Three separate embedding lookups + two additions. "
+            "A single fused kernel eliminates two intermediate write-backs to HBM."
         )
     if not kernel_plan:
         kernel_plan.append(
@@ -451,9 +446,12 @@ python scripts/profile_inference.py --device auto --batch-size {batch_size} --ev
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+
 def _now() -> str:
     from datetime import datetime
+
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
 
 def _hardware_desc(device: torch.device) -> str:
     if device.type == "mps":
@@ -461,6 +459,7 @@ def _hardware_desc(device: torch.device) -> str:
     if device.type == "cuda":
         return torch.cuda.get_device_name(device)
     return f"CPU — {platform.processor()}"
+
 
 def _sync_fn(device: torch.device) -> str:
     if device.type == "mps":
@@ -477,10 +476,15 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--events-per-sample", type=int, default=512,
-                        help="Spike events per batch element. Typical MC_Maze density ~512.")
-    parser.add_argument("--n-iters", type=int, default=30,
-                        help="Timed iterations per section (after 5 warmup).")
+    parser.add_argument(
+        "--events-per-sample",
+        type=int,
+        default=512,
+        help="Spike events per batch element. Typical MC_Maze density ~512.",
+    )
+    parser.add_argument(
+        "--n-iters", type=int, default=30, help="Timed iterations per section (after 5 warmup)."
+    )
     args = parser.parse_args()
 
     device = select_device(preference=args.device)
@@ -494,8 +498,10 @@ def main() -> None:
 
     inputs = make_inputs(args.batch_size, args.events_per_sample, device, CORTEX_S)
     total_events = args.batch_size * args.events_per_sample
-    print(f"Input: batch={args.batch_size}, events/sample={args.events_per_sample}, "
-          f"total events={total_events:,}")
+    print(
+        f"Input: batch={args.batch_size}, events/sample={args.events_per_sample}, "
+        f"total events={total_events:,}"
+    )
     print()
 
     # ── Section timings ───────────────────────────────────────────────────────
@@ -509,13 +515,18 @@ def main() -> None:
         print(f"  {k:<26}  {v:7.2f} ms  {v/full*100:5.1f}%  {bar}")
 
     timings_path = OUT_DIR / "section_timings.json"
-    timings_path.write_text(json.dumps({
-        "device": str(device),
-        "batch_size": args.batch_size,
-        "events_per_sample": args.events_per_sample,
-        "n_timed_iters": args.n_iters,
-        "timings_ms": timings,
-    }, indent=2))
+    timings_path.write_text(
+        json.dumps(
+            {
+                "device": str(device),
+                "batch_size": args.batch_size,
+                "events_per_sample": args.events_per_sample,
+                "n_timed_iters": args.n_iters,
+                "timings_ms": timings,
+            },
+            indent=2,
+        )
+    )
     print(f"\nTimings saved: {timings_path}")
 
     # ── torch.profiler trace ──────────────────────────────────────────────────
