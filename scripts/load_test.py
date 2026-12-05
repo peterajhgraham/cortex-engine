@@ -356,7 +356,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--events", type=int, default=256)
     parser.add_argument("--max-batch", type=int, default=32)
-    parser.add_argument("--batch-timeout-ms", type=float, default=5.0)
+    parser.add_argument("--batch-timeout-ms", type=float, default=0.0)
     parser.add_argument("--request-timeout-ms", type=float, default=10_000.0)
     parser.add_argument("--output", type=Path, default=None, help="write markdown + json report")
     args = parser.parse_args()

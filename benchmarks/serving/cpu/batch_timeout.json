@@ -1,0 +1,170 @@
+{
+  "measured": "2026-12-05",
+  "hardware": "cpu (x86_64, 4 threads), torch 2.15.0",
+  "note": "runs alternate between settings in the order listed, on one machine in one session",
+  "stream_ws_cortex_xs_checkpoint": {
+    "batch_timeout_5ms_run1": {
+      "full_forward": {
+        "mean_ms": 6.979954225000711,
+        "p50_ms": 6.67616350000344,
+        "p99_ms": 12.766589479992941
+      },
+      "ws_round_trip": {
+        "mean_ms": 19.26273349473514,
+        "p50_ms": 18.638743499991506,
+        "p99_ms": 29.74740100999497
+      },
+      "ws_server_latency": {
+        "mean_ms": 18.454665789473683,
+        "p50_ms": 17.771,
+        "p99_ms": 28.945959999999996
+      }
+    },
+    "batch_timeout_0ms": {
+      "full_forward": {
+        "mean_ms": 6.966609310001104,
+        "p50_ms": 6.632221000018035,
+        "p99_ms": 10.742759360057331
+      },
+      "ws_round_trip": {
+        "mean_ms": 13.971285560527827,
+        "p50_ms": 13.565056499999173,
+        "p99_ms": 21.323278330029297
+      },
+      "ws_server_latency": {
+        "mean_ms": 13.16975,
+        "p50_ms": 12.743500000000001,
+        "p99_ms": 20.325739999999993
+      }
+    },
+    "batch_timeout_5ms_run2": {
+      "full_forward": {
+        "mean_ms": 6.724119270005531,
+        "p50_ms": 6.631967500027258,
+        "p99_ms": 9.215777850063203
+      },
+      "ws_round_trip": {
+        "mean_ms": 18.915711260524702,
+        "p50_ms": 18.48950099997637,
+        "p99_ms": 24.715486120039706
+      },
+      "ws_server_latency": {
+        "mean_ms": 18.114294736842105,
+        "p50_ms": 17.65,
+        "p99_ms": 23.76181999999999
+      }
+    },
+    "worker_inference_mean_ms": {
+      "batch_timeout_5ms_run1": 12.2,
+      "batch_timeout_0ms": 12.4,
+      "batch_timeout_5ms_run2": 12.0
+    }
+  },
+  "load_test_xs_c1": {
+    "5ms": [
+      {
+        "mean_batch": 1.0,
+        "throughput_rps": 58.0,
+        "p50_ms": 16.58,
+        "p95_ms": 20.65,
+        "p99_ms": 21.83
+      },
+      {
+        "mean_batch": 1.0,
+        "throughput_rps": 55.5,
+        "p50_ms": 17.29,
+        "p95_ms": 20.65,
+        "p99_ms": 23.84
+      }
+    ],
+    "0ms": [
+      {
+        "mean_batch": 1.0,
+        "throughput_rps": 84.6,
+        "p50_ms": 11.14,
+        "p95_ms": 14.23,
+        "p99_ms": 15.88
+      },
+      {
+        "mean_batch": 1.0,
+        "throughput_rps": 81.8,
+        "p50_ms": 11.51,
+        "p95_ms": 15.21,
+        "p99_ms": 18.01
+      }
+    ]
+  },
+  "load_test_xs_c8": {
+    "5ms": [
+      {
+        "throughput_rps": 157.2,
+        "p50_ms": 46.8,
+        "p99_ms": 68.75
+      },
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 146.9,
+        "p50_ms": 50.9,
+        "p95_ms": 70.86,
+        "p99_ms": 94.76
+      }
+    ],
+    "0ms": [
+      {
+        "throughput_rps": 173.4,
+        "p50_ms": 42.95,
+        "p99_ms": 130.23
+      },
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 185.2,
+        "p50_ms": 41.75,
+        "p95_ms": 54.29,
+        "p99_ms": 59.27
+      }
+    ]
+  },
+  "load_test_s_c8": {
+    "5ms": [
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 26.0,
+        "p50_ms": 292.0,
+        "p95_ms": 387.66,
+        "p99_ms": 409.91
+      },
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 26.5,
+        "p50_ms": 292.34,
+        "p95_ms": 351.63,
+        "p99_ms": 355.29
+      }
+    ],
+    "0ms": [
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 26.7,
+        "p50_ms": 290.79,
+        "p95_ms": 358.01,
+        "p99_ms": 373.27
+      },
+      {
+        "mean_batch": 8.0,
+        "throughput_rps": 28.0,
+        "p50_ms": 282.01,
+        "p95_ms": 336.56,
+        "p99_ms": 398.59
+      }
+    ]
+  },
+  "bug_before_fix_xs_c8_batch_timeout_0": [
+    {
+      "mean_batch": 1.0,
+      "throughput_rps": 76.3,
+      "p50_ms": 100.53,
+      "p95_ms": 128.01,
+      "p99_ms": 137.24
+    }
+  ]
+}
