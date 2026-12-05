@@ -20,7 +20,7 @@ services:
       - CORTEX_DEVICE=auto
       - CORTEX_MAX_BATCH=32
       - CORTEX_DEADLINE_MS=30
-      - CORTEX_BATCH_TIMEOUT_MS=5
+      - CORTEX_BATCH_TIMEOUT_MS=0
       - CORTEX_OTEL_ENDPOINT=http://otel-collector:4317
     depends_on:
       prometheus:

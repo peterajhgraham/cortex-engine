@@ -82,9 +82,11 @@ than the run-to-run spread. Two things cost more and are untouched by any cache:
 - **Batch timeout on a lone stream.** Mean batch size was 1.01 (409 requests in 403 batches), so
   almost every frame waited the full `batch_timeout_ms` = 5 ms for company that never came.
 - **Worker time inside the server.** The worker's `cortex_inference_latency_seconds` averaged
-  23 ms per batch, against 10 ms for the same forward in a standalone process. The cause is not yet
-  diagnosed. Thread contention between the event loop and the inference executor is the first
-  suspect. See ROADMAP item 5.
+  23 ms per batch, against 10 ms for the same forward in a standalone process.
+
+Follow-up (2026-12-05, [serving results](../serving/results.md#batch-timeout-5-ms-vs-0)): the
+default batch timeout is now 0, which cut the paired `/stream` round trip from about 19 ms to 14 ms.
+The worker gap is CPU threads waking up after idling between paced frames, not server overhead.
 
 ## Reproduce
 

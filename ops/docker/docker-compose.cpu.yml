@@ -23,7 +23,7 @@ services:
       - CORTEX_LOG_LEVEL=INFO
       - CORTEX_MAX_BATCH=8
       - CORTEX_DEADLINE_MS=200
-      - CORTEX_BATCH_TIMEOUT_MS=10
+      - CORTEX_BATCH_TIMEOUT_MS=0
       # No OTel collector in CPU-only stack
       - CORTEX_OTEL_ENDPOINT=
     depends_on:
