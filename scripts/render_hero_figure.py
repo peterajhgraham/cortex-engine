@@ -55,7 +55,7 @@ def collect(d: dict[str, Any]) -> dict[str, dict[int, Point]]:
         return list(entry.get("r2_seeds") or [entry["r2"]])
 
     wh = d["wiener_history"]
-    wiener = f"Wiener filter\n({wh['n_history_bins']}×50 ms history)"  # noqa: RUF001
+    wiener = f"Wiener filter\n({wh['n_history_bins']}×50 ms history)"
     rows[wiener][50] = Point([wh["r2"]])
     for key, name in (("gru", "GRU"), ("transformer", "Transformer")):
         label = f"{name}\n({d[key]['n_params'] / 1e6:.1f} M)"

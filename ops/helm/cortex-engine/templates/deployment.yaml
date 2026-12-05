@@ -38,9 +38,9 @@ spec:
             - name: CORTEX_DEADLINE_MS
               value: "{{ .Values.config.deadlineMs }}"
             - name: CORTEX_DEVICE
-              value: "{{ .Values.config.device | default \"cuda\" }}"
+              value: {{ .Values.config.device | default "cuda" | quote }}
             - name: CORTEX_LOG_LEVEL
-              value: "{{ .Values.config.logLevel | default \"INFO\" }}"
+              value: {{ .Values.config.logLevel | default "INFO" | quote }}
             {{- if .Values.config.otelEndpoint }}
             - name: CORTEX_OTEL_ENDPOINT
               value: "{{ .Values.config.otelEndpoint }}"

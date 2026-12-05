@@ -191,8 +191,13 @@ class Scheduler:
                 raise RuntimeError(
                     f"worker returned {len(results)} results for a batch of {len(batch)}"
                 )
-        # Batch-isolation boundary: whatever the worker raised (CUDA error, bad
-        # payload, bug) goes to this batch's callers unchanged; the loop survives.
+        # Deliberately broad (an exception to the "catch specific exceptions" rule):
+        # this is the batch-isolation boundary. The worker can fail in ways we cannot
+        # enumerate (CUDA errors, OOM, a malformed payload, a plain bug), and letting
+        # any of them escape would kill run() and strand every queued request. So the
+        # error is logged, counted, and handed to this batch's callers as WorkerError
+        # (original on __cause__); the loop keeps serving. BaseException
+        # (CancelledError, KeyboardInterrupt) is not caught, so shutdown still works.
         except Exception as exc:
             log.error("worker_error", error=repr(exc), batch_size=len(batch))
             ERROR_COUNTER.labels(error_type="worker_error").inc()
