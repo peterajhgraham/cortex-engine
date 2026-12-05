@@ -91,7 +91,7 @@ flowchart LR
     V -->|422 if invalid| C
     V --> Q[Scheduler: deadline-ordered queue]
     Q -->|429 if full| C
-    Q --> B[Collect batch: up to 32 requests or 5 ms]
+    Q --> B[Collect batch: everything queued, up to 32]
     B --> W[Worker thread: pack events, forward on CUDA stream]
     W --> R[Split results per request]
     R -->|504 on timeout, 500 on failure| C
@@ -101,6 +101,12 @@ flowchart LR
 The scheduler is torch-free and owns batching, deadlines and failure isolation. The
 worker owns the model and runs every forward pass on a single thread, so the event
 loop stays responsive and at most one batch is on the GPU at a time.
+
+Batches form from whatever queued while the previous batch ran; the scheduler does
+not wait for more by default. It used to wait 5 ms, which a single live stream paid on
+every frame for company that never came. Dropping the wait cut that stream's round trip
+from about 19 ms to 14 ms on CPU and did not cost throughput at concurrency 8
+([measurements](../benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)).
 
 ---
 
