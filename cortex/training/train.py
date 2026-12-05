@@ -148,6 +148,10 @@ def mask_spikes(
     (target: their value bucket) plus as many random empty (neuron, time)
     positions in the same windows (target: bucket 0), so the model must learn
     where spikes are absent as well as present. Queries are batch-sorted.
+
+    With a `unit_range` (B, 2) entry (multi-session batches), empty queries are
+    drawn from each window's own session's units, never from units another
+    session recorded.
     """
     n, t, v, b = (batch[k] for k in _EVENT_KEYS)
     hide = torch.rand(b.shape, generator=generator, device=b.device) < frac
@@ -157,7 +161,13 @@ def mask_spikes(
     # Empty positions: one per hidden event, in the same window, not on any event.
     n_max, t_max = int(n.max()) + 1, int(t.max()) + 1
     eb = b[hide]
-    en = torch.randint(0, n_max, eb.shape, generator=generator, device=b.device)
+    if "unit_range" in batch:
+        lo, hi = batch["unit_range"][eb].unbind(-1)
+        u = torch.rand(eb.shape, generator=generator, device=b.device)
+        en = lo + (u * (hi - lo)).long().clamp(max=(hi - lo - 1).clamp(min=0))
+        n_max = max(n_max, int(batch["unit_range"][:, 1].max()))
+    else:
+        en = torch.randint(0, n_max, eb.shape, generator=generator, device=b.device)
     et = torch.randint(0, t_max, eb.shape, generator=generator, device=b.device)
     occupied = torch.isin((eb * n_max + en) * t_max + et, (b * n_max + n) * t_max + t)
     eb, en, et = eb[~occupied], en[~occupied], et[~occupied]
@@ -193,7 +203,14 @@ def compute_loss(
 
     components: dict[str, float] = {}
     total = torch.zeros((), device=out["behavior"].device)
-    if behavior_weight > 0:
+    if behavior_weight > 0 and "behavior_mask" in batch:
+        # Multi-session windows without a velocity target contribute nothing.
+        keep = batch["behavior_mask"]
+        sq = (out["behavior"] - batch["behavior"]).pow(2).mean(-1)
+        behavior_loss = (sq * keep).sum() / keep.sum().clamp(min=1)
+        total = total + behavior_weight * behavior_loss
+        components["behavior_loss"] = behavior_loss.item()
+    elif behavior_weight > 0:
         behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
         total = total + behavior_weight * behavior_loss
         components["behavior_loss"] = behavior_loss.item()
