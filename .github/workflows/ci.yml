@@ -25,11 +25,11 @@ jobs:
           pip install --upgrade pip
           pip install ruff black isort
       - name: Ruff
-        run: ruff check cortex tests
+        run: ruff check cortex tests scripts
       - name: Black
-        run: black --check cortex tests
+        run: black --check cortex tests scripts
       - name: Isort
-        run: isort --check-only cortex tests
+        run: isort --check-only cortex tests scripts
 
   typecheck:
     name: mypy --strict
@@ -67,6 +67,35 @@ jobs:
         with:
           file: ./coverage.xml
           fail_ci_if_error: false
+
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    env:
+      CHART: ops/helm/cortex-engine
+      KUBECONFORM_VERSION: v0.6.7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: Install kubeconform
+        run: |
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP" kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: helm lint
+        run: helm lint --strict "$CHART"
+      - name: helm template | kubeconform
+        # The ServiceMonitor CRD schema comes from the datreeio CRDs catalog.
+        # An explicit `shell: bash` runs with -o pipefail, so a template error
+        # fails the step instead of kubeconform passing on empty input.
+        shell: bash
+        run: |
+          helm template cortex-engine "$CHART" \
+            | kubeconform -strict -summary \
+                -schema-location default \
+                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
   docker:
     name: Docker build

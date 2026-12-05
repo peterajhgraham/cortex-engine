@@ -84,6 +84,9 @@ from cortex.kernels.sparse_xattn import (  # noqa: E402
     sparse_cross_attention,
     sparse_cross_attention_reference,
 )
+from cortex.utils.logging import configure_logging, get_logger  # noqa: E402
+
+log = get_logger(__name__)
 
 # ── Timing helpers ────────────────────────────────────────────────────────────
 
@@ -172,18 +175,16 @@ def run(
     device = "cuda"
     results: list[dict[str, Any]] = []
 
-    print(f"\n{'='*88}")
-    print(f"  Block-Sparse Cross-Attention Benchmark  |  device: {torch.cuda.get_device_name()}")
-    print(f"  dtype: {dtype}  |  warmup={warmup}  iters={iters}")
-    print(f"  BLOCK_L={BLOCK_L}  BLOCK_E={BLOCK_E}")
-    print(f"{'='*88}")
-    header = (
-        f"{'B':>3}  {'H':>2}  {'L':>4}  {'E':>5}  {'Dh':>3}  {'dens':>5}"
-        f"  {'ref_ms':>8}  {'sdpa_ms':>8}  {'sdpaM_ms':>8}  {'tri_ms':>8}"
-        f"  {'vs_sdpa':>8}  {'vs_ref':>8}  {'bw_tri':>8}  label"
+    log.info(
+        "bench_start",
+        benchmark="sparse_cross_attention",
+        device=torch.cuda.get_device_name(),
+        dtype=str(dtype),
+        warmup=warmup,
+        iters=iters,
+        block_l=BLOCK_L,
+        block_e=BLOCK_E,
     )
-    print(header)
-    print("-" * len(header))
 
     for B, H, L, E, Dh, label in SHAPES:
         for density in DENSITIES:
@@ -257,13 +258,7 @@ def run(
                 "triton_bw_gbs": round(bw_tri, 1),
             }
             results.append(row)
-            print(
-                f"{B:>3}  {H:>2}  {L:>4}  {E:>5}  {Dh:>3}  {act_dens:>5.2f}"
-                f"  {t_ref:>8.3f}  {t_sdpa:>8.3f}  {t_sdpa_masked:>8.3f}  {t_triton:>8.3f}"
-                f"  {speedup_vs_sdpa:>7.2f}x  {speedup_vs_ref:>7.2f}x  {bw_tri:>7.1f}  {label}"
-            )
-
-    print(f"{'='*88}\n")
+            log.info("bench_row", **row)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = {
@@ -275,7 +270,7 @@ def run(
         "results": results,
     }
     output.write_text(json.dumps(meta, indent=2))
-    print(f"Results written to {output}")
+    log.info("results_written", path=str(output))
     return results
 
 
@@ -288,13 +283,16 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=25)
     parser.add_argument("--iters", type=int, default=100)
     args = parser.parse_args()
+    configure_logging()
 
     if not torch.cuda.is_available():
-        print(_REQUIRES_CUDA, file=sys.stderr)
+        log.error("cuda_required", detail=_REQUIRES_CUDA)
         sys.exit(1)
 
     if not _TRITON_AVAILABLE:
-        print("Triton not installed — cannot benchmark kernel path.", file=sys.stderr)
+        log.error(
+            "triton_unavailable", detail="Triton not installed; cannot benchmark kernel path."
+        )
         sys.exit(1)
 
     dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32

@@ -86,6 +86,9 @@ except ImportError:
     _TRITON_AVAILABLE = False
 
 from cortex.kernels.fused_rmsnorm import rms_norm_linear, rms_norm_linear_reference  # noqa: E402
+from cortex.utils.logging import configure_logging, get_logger  # noqa: E402
+
+log = get_logger(__name__)
 
 # ── Timing helpers ────────────────────────────────────────────────────────────
 
@@ -143,17 +146,14 @@ def run(
     device = "cuda"
     results: list[dict[str, Any]] = []
 
-    print(f"\n{'='*80}")
-    print(f"  Fused RMSNorm+Linear Benchmark  |  device: {torch.cuda.get_device_name()}")
-    print(f"  dtype: {dtype}  |  warmup={warmup}  iters={iters}")
-    print(f"{'='*80}")
-    header = (
-        f"{'M':>6}  {'K':>4}  {'N':>5}"
-        f"  {'ref_ms':>8}  {'tri_ms':>8}  {'speedup':>8}"
-        f"  {'ref_bw':>8}  {'tri_bw':>8}  label"
+    log.info(
+        "bench_start",
+        benchmark="fused_rmsnorm_linear",
+        device=torch.cuda.get_device_name(),
+        dtype=str(dtype),
+        warmup=warmup,
+        iters=iters,
     )
-    print(header)
-    print("-" * len(header))
 
     for M, K, N, label in SHAPES:
         torch.manual_seed(0)
@@ -181,13 +181,7 @@ def run(
             "triton_bw_gbs": round(bw_tri, 1),
         }
         results.append(row)
-        print(
-            f"{M:>6}  {K:>4}  {N:>5}"
-            f"  {t_ref:>8.3f}  {t_triton:>8.3f}  {speedup:>7.2f}x"
-            f"  {bw_ref:>7.1f}  {bw_tri:>7.1f}  {label}"
-        )
-
-    print(f"{'='*80}\n")
+        log.info("bench_row", **row)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = {
@@ -197,7 +191,7 @@ def run(
         "results": results,
     }
     output.write_text(json.dumps(meta, indent=2))
-    print(f"Results written to {output}")
+    log.info("results_written", path=str(output))
     return results
 
 
@@ -210,13 +204,16 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=25)
     parser.add_argument("--iters", type=int, default=100)
     args = parser.parse_args()
+    configure_logging()
 
     if not torch.cuda.is_available():
-        print(_REQUIRES_CUDA, file=sys.stderr)
+        log.error("cuda_required", detail=_REQUIRES_CUDA)
         sys.exit(1)
 
     if not _TRITON_AVAILABLE:
-        print("Triton not installed — cannot benchmark kernel path.", file=sys.stderr)
+        log.error(
+            "triton_unavailable", detail="Triton not installed; cannot benchmark kernel path."
+        )
         sys.exit(1)
 
     dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32
