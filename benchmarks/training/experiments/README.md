@@ -75,6 +75,56 @@ representation, not the architecture.
   objective is meant to pay off across sessions, which this repo does not
   have yet.
 
+## Multi-session pretraining, Tier A (2026-12)
+
+Design: [`docs/multi_session_pretraining.md`](../../../docs/multi_session_pretraining.md).
+Pretraining mix: the five NLB sessions with hand or finger velocity (MC_Maze,
+MC_Maze L/M/S, MC_RTT; 412 units in total). MC_Maze val and test trials and the
+fine-tuning holdout of the paired seed are never read; a manifest audit checks
+every span before training. Pretraining is 3,000 steps of Cortex-XS (per-session
+vectors added to the neuron embeddings, sessions sampled by sqrt of size), then
+the normal fine-tuning run (`scripts/train_benchmark.py --token-bin-ms 50
+--init-checkpoint ...`). Raw numbers: `../multisession/*.json`.
+
+**A0 was retrained here.** With the torch build on this machine the committed
+recipe trains to a slightly different trajectory (the original code gives the
+same losses as the refactor here, step for step, and the committed checkpoints
+rescore exactly), so all arms are compared with A0 trained on this machine.
+
+| Arm | Pretraining | Val R² (3 seeds) | Holdout R² (mean) |
+|---|---|---|---|
+| A0 | none | 0.695 ± 0.023 (0.690 / 0.669 / 0.726) | 0.692 |
+| A1 | masked spikes only, MC_Maze train spans in mix | 0.678 (seed 0 only) | 0.725 |
+| A2 | masked spikes + velocity, MC_Maze train spans in mix | 0.696 ± 0.020 (0.722 / 0.673 / 0.692) | 0.694 |
+| A2′ | A2 without MC_Maze; 500 steps fitting MC_Maze's new neuron rows first | 0.685 ± 0.011 (0.689 / 0.670 / 0.695) | 0.705 |
+
+Label-scarce runs (seed 0; holdout carved from the subset, so 17 and 43 trials):
+
+| MC_Maze train trials used | A0 val R² | A2′ val R² |
+|---|---|---|
+| 10% | 0.466 | 0.316 |
+| 25% | 0.498 | 0.483 |
+
+**Verdict: no arm adopted.** The rule was "mean val beats A0 by more than its
+seed std and the holdout agrees". A2 ties A0 (+0.001), A2′ is 0.010 below, A1 is
+below on its one seed, and pretraining does not help with fewer labels either.
+
+What the logs show:
+
+- Pretraining learns velocity across sessions (held-out behavior loss 0.96 → 0.68
+  in z-units) but barely moves the masked-spike loss (0.88 → 0.87), the same
+  plateau seen on one session.
+- A2 selects step 500 on every seed: the fine-tune peaks early and then drifts
+  back to where training from scratch ends up. The pretrained start is reached
+  faster, not exceeded.
+- In A2′ the new-neuron fitting stage does not reduce its masked-spike loss
+  (0.83 → 0.84 over 500 steps), so MC_Maze's neurons enter fine-tuning with
+  near-random identities; at 10% labels this costs more than the shared weights
+  give back.
+- Tier A is small: the four extra sessions add ~64 k windows from 275 units,
+  and three are other days of the same monkey and task. Whether more and more
+  varied data (Tiers B and C, a GPU job) changes this is still open.
+
 ## Selected recipe
 
 Cortex-XS, 50 ms tokens, no extra regularisation:

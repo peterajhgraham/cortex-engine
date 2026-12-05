@@ -295,7 +295,7 @@ Estimates, to be replaced by measurements.
 - Tier B adds ~7× events per window on 000070 and more than 20 h of recording (the four Jenkins days alone are 13.8 h). That, and Tier C,
   is a GPU job. Measure tokens/s on the A10 run in ROADMAP item 1 before sizing it.
 
-## 6. Code this will need (not written in this PR)
+## 6. Code this needed (Tier A is now implemented; see the results section)
 
 1. A unit registry and session manifest (`cortex/data/registry.py`), with `max_neurons`
    derived from it and saved in checkpoints.
@@ -315,6 +315,16 @@ Estimates, to be replaced by measurements.
 Per the project rule, the data refactor in items 2 and 5 must reproduce the committed
 MC_Maze results exactly (0.7095 / 0.6803 / 0.7254 for seeds 0–2) before any
 pretraining run lands.
+
+## Tier A results (2026-12)
+
+Run on CPU: A0 0.695 ± 0.023, A2 0.696 ± 0.020, A2′ 0.685 ± 0.011 val R² over
+3 seeds, A1 0.678 (seed 0). No arm passes the adoption rule, and A2′ is worse
+than A0 at 10% of the labels. Details and caveats:
+[experiment log](../benchmarks/training/experiments/README.md#multi-session-pretraining-tier-a-2026-12).
+Implementation: `cortex/data/multisession.py`, `scripts/pretrain_multisession.py`,
+`--init-checkpoint` / `--unit-id-steps` / `--train-fraction` in
+`scripts/train_benchmark.py`.
 
 ## Open questions
 
