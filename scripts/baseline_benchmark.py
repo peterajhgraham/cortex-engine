@@ -29,7 +29,6 @@ from cortex.training.baselines import (
     VanillaTransformer,
     WienerFilter,
     collate_dense,
-    make_dense_loader,
 )
 from cortex.training.eval import r2_score
 from cortex.utils.device import select_device
@@ -47,12 +46,12 @@ def build_datasets(data_root: str) -> tuple[NLBDataset, NLBDataset]:
     return train, val
 
 
-def _sub_loader(
-    dense_ds: DenseWindowDataset, n: int, batch_size: int, shuffle: bool
-) -> DataLoader:
+def _sub_loader(dense_ds: DenseWindowDataset, n: int, batch_size: int, shuffle: bool) -> DataLoader:
     rng = random.Random(42)
     idx = rng.sample(range(len(dense_ds)), min(n, len(dense_ds)))
-    return DataLoader(Subset(dense_ds, idx), batch_size=batch_size, shuffle=shuffle, collate_fn=collate_dense)
+    return DataLoader(
+        Subset(dense_ds, idx), batch_size=batch_size, shuffle=shuffle, collate_fn=collate_dense
+    )
 
 
 def main() -> None:
@@ -75,7 +74,9 @@ def main() -> None:
     total_neurons = dense_train.total_neurons
     log.info("data_loaded", train=len(train_ds), val=len(val_ds), neurons=total_neurons)
 
-    val_loader = DataLoader(dense_val, batch_size=args.batch_size, shuffle=False, collate_fn=collate_dense)
+    val_loader = DataLoader(
+        dense_val, batch_size=args.batch_size, shuffle=False, collate_fn=collate_dense
+    )
 
     results: dict = {
         "device": str(device),
@@ -95,7 +96,9 @@ def main() -> None:
 
     # Collect mean-rate features from the subsampled train set
     rng_np = np.random.default_rng(42)
-    train_idx = rng_np.choice(len(train_ds), min(args.train_subsample, len(train_ds)), replace=False)
+    train_idx = rng_np.choice(
+        len(train_ds), min(args.train_subsample, len(train_ds)), replace=False
+    )
     X_train_list, Y_train_list = [], []
     for i in train_idx:
         sess_idx, start, end = train_ds._windows[i]
@@ -105,7 +108,7 @@ def main() -> None:
         # Place in global neuron space
         feat = np.zeros(total_neurons, dtype=np.float32)
         off = sess.neuron_id_offset
-        feat[off:off + mean_rates.shape[0]] = mean_rates
+        feat[off : off + mean_rates.shape[0]] = mean_rates
         raw_beh = sess.behavior[end - 1].astype(np.float32)
         beh = (raw_beh - train_ds._behavior_mean) / train_ds._behavior_std
         X_train_list.append(feat)
@@ -123,7 +126,7 @@ def main() -> None:
         mean_rates = window.mean(axis=0)
         feat = np.zeros(total_neurons, dtype=np.float32)
         off = sess.neuron_id_offset
-        feat[off:off + mean_rates.shape[0]] = mean_rates
+        feat[off : off + mean_rates.shape[0]] = mean_rates
         raw_beh = sess.behavior[end - 1].astype(np.float32)
         beh = (raw_beh - val_ds._behavior_mean) / val_ds._behavior_std
         X_val_list.append(feat)
@@ -148,18 +151,24 @@ def main() -> None:
     log.info("gru_start", epochs=args.gru_epochs, subsample=args.train_subsample)
     t0 = time.time()
     gru_train_loader = _sub_loader(dense_train, args.train_subsample, args.batch_size, shuffle=True)
-    gru = GRUDecoder(n_neurons=total_neurons, hidden_dim=256, num_layers=2, behavior_dim=2).to(device)
+    gru = GRUDecoder(n_neurons=total_neurons, hidden_dim=256, num_layers=2, behavior_dim=2).to(
+        device
+    )
     opt = torch.optim.AdamW(gru.parameters(), lr=1e-3)
     loss_fn = torch.nn.MSELoss()
     for ep in range(args.gru_epochs):
         gru.train()
-        running = 0.0; nb = 0
+        running = 0.0
+        nb = 0
         for batch in gru_train_loader:
             x, y = batch.features.to(device), batch.behavior.to(device)
             pred = gru(x)
             loss = loss_fn(pred, y)
-            opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
-            running += float(loss.detach()); nb += 1
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            running += float(loss.detach())
+            nb += 1
         log.info("gru_epoch", epoch=ep, loss=f"{running/nb:.4f}")
     gru.eval()
     gru_preds, gru_targets = [], []
@@ -181,19 +190,27 @@ def main() -> None:
     t0 = time.time()
     tfm_train_loader = _sub_loader(dense_train, args.train_subsample, args.batch_size, shuffle=True)
     tfm = VanillaTransformer(
-        n_neurons=total_neurons, hidden_dim=256, num_layers=4, num_heads=4,
-        max_time_bins=train_ds.window_bins + 1, behavior_dim=2,
+        n_neurons=total_neurons,
+        hidden_dim=256,
+        num_layers=4,
+        num_heads=4,
+        max_time_bins=train_ds.window_bins + 1,
+        behavior_dim=2,
     ).to(device)
     opt_t = torch.optim.AdamW(tfm.parameters(), lr=1e-3)
     for ep in range(args.transformer_epochs):
         tfm.train()
-        running = 0.0; nb = 0
+        running = 0.0
+        nb = 0
         for batch in tfm_train_loader:
             x, y = batch.features.to(device), batch.behavior.to(device)
             pred = tfm(x)
             loss = loss_fn(pred, y)
-            opt_t.zero_grad(set_to_none=True); loss.backward(); opt_t.step()
-            running += float(loss.detach()); nb += 1
+            opt_t.zero_grad(set_to_none=True)
+            loss.backward()
+            opt_t.step()
+            running += float(loss.detach())
+            nb += 1
         log.info("transformer_epoch", epoch=ep, loss=f"{running/nb:.4f}")
     tfm.eval()
     tfm_preds, tfm_targets = [], []
@@ -215,7 +232,9 @@ def main() -> None:
     out_path.write_text(json.dumps(results, indent=2))
     log.info(
         "baselines_complete",
-        wiener=f"{wiener_r2:.4f}", gru=f"{gru_r2:.4f}", transformer=f"{tfm_r2:.4f}",
+        wiener=f"{wiener_r2:.4f}",
+        gru=f"{gru_r2:.4f}",
+        transformer=f"{tfm_r2:.4f}",
         out=str(out_path),
     )
 
