@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
+import hypothesis.extra.numpy as hnp
+import numpy as np
 import pytest
 import torch
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
+from cortex.data.nlb import events_from_bin_matrix, rebin
 from cortex.models.config import CORTEX_XS
-from cortex.serve.worker import InferenceWorker, load_model
+from cortex.serve.worker import (
+    InferenceWorker,
+    load_model,
+    load_model_with_protocol,
+    rebin_events,
+    rebin_factor,
+)
 
 
 @pytest.fixture(scope="module")
@@ -130,3 +142,75 @@ def test_lfs_pointer_gets_a_clear_error(tmp_path: Path) -> None:
     ptr.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n")
     with pytest.raises(FileNotFoundError, match="make checkpoints"):
         load_model(CORTEX_XS, str(ptr), torch.device("cpu"))
+
+
+# ── Re-binning to the checkpoint's token width ────────────────────────────────
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    counts=hnp.arrays(np.int64, (120, 6), elements=st.integers(0, 4)),
+    factor=st.sampled_from([1, 2, 10, 12]),
+)
+def test_rebin_events_matches_training_pipeline(counts: np.ndarray, factor: int) -> None:
+    """Server-side re-binning of native events == nlb.rebin + events_from_bin_matrix."""
+    n_buckets = CORTEX_XS.spike_value_buckets
+    t, n = np.nonzero(counts)
+    native = [
+        {"neuron_id": int(ni), "time_bin": int(ti), "value": int(counts[ti, ni])}
+        for ti, ni in zip(t, n, strict=True)
+    ]
+    want_n, want_t, want_v = events_from_bin_matrix(rebin(counts, factor), n_buckets)
+    got = rebin_events(native, factor)
+    expected = sorted(zip(want_t.tolist(), want_n.tolist(), want_v.tolist(), strict=True))
+    clipped = [(e["time_bin"], e["neuron_id"], min(e["value"], n_buckets - 1)) for e in got]
+    assert sorted(clipped) == expected
+
+
+def test_rebin_events_sums_duplicates_before_clipping() -> None:
+    events = [{"neuron_id": 3, "time_bin": t, "value": 5} for t in range(10)]
+    assert rebin_events(events, 10) == [{"neuron_id": 3, "time_bin": 0, "value": 50}]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "expected"),
+    [({}, 1), ({"token_bin_ms": 5}, 1), ({"token_bin_ms": 50}, 10), ({"token_bin_ms": None}, 1)],
+)
+def test_rebin_factor(protocol: dict[str, Any], expected: int) -> None:
+    assert rebin_factor(protocol, 5) == expected
+
+
+def test_rebin_factor_rejects_non_multiple() -> None:
+    with pytest.raises(ValueError, match="multiple"):
+        rebin_factor({"token_bin_ms": 12}, 5)
+
+
+def test_load_model_with_protocol_returns_saved_protocol(tmp_path: Path) -> None:
+    from cortex.models.cortex import CortexModel
+
+    path = tmp_path / "ckpt.pt"
+    protocol = {"window_ms": 600, "token_bin_ms": 50, "causal": True}
+    torch.save(
+        {"model_state_dict": CortexModel(CORTEX_XS).state_dict(), "protocol": protocol}, path
+    )
+    _, got = load_model_with_protocol(CORTEX_XS, str(path), torch.device("cpu"))
+    assert got == protocol
+    _, none = load_model_with_protocol(CORTEX_XS, None, torch.device("cpu"))
+    assert none == {}
+
+
+def test_worker_rebins_native_events(worker: InferenceWorker) -> None:
+    """A time_rebin=10 worker on 5 ms events == a plain worker on pre-binned 50 ms events."""
+    coarse = InferenceWorker(worker.model, CORTEX_XS, worker.device, time_rebin=10)
+    native = _events(240)  # time_bin in [0, 120): a 600 ms window of 5 ms bins
+    got = coarse.infer([{"request_id": "n", "events": native}])[0]["behavior"]
+    pre = worker.infer([{"request_id": "p", "events": rebin_events(native, 10)}])[0]["behavior"]
+    assert got == pytest.approx(pre, abs=1e-6)
+
+
+def test_time_bin_limit_is_in_native_bins(worker: InferenceWorker) -> None:
+    coarse = InferenceWorker(worker.model, CORTEX_XS, worker.device, time_rebin=10)
+    top = CORTEX_XS.max_time_bins * 10
+    coarse.validate_events([{"neuron_id": 0, "time_bin": top - 1, "value": 1}])
+    with pytest.raises(ValueError, match="time_bin"):
+        coarse.validate_events([{"neuron_id": 0, "time_bin": top, "value": 1}])
