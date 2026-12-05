@@ -18,7 +18,7 @@ References: Pei et al. 2021; https://github.com/neurallatents/nlb_tools
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -282,6 +282,8 @@ class TrialAlignedDataset(Dataset[Sample]):
     velocity gap (> max_target_gap_ms from any sample), are skipped.
     token_bin_ms coarsens the time axis of the model's tokens (counts summed
     into bins of that width); window_counts() always returns the native bins.
+    neuron_id_offset places this session's units in a shared multi-session
+    embedding table (0 for a single-session model).
     """
 
     def __init__(
@@ -299,6 +301,7 @@ class TrialAlignedDataset(Dataset[Sample]):
         max_target_gap_ms: float = 10.0,
         reference_offset_ms: int | None = None,
         token_bin_ms: int | None = None,
+        neuron_id_offset: int = 0,
     ) -> None:
         if split not in ("train", "val"):
             raise ValueError(f"split must be 'train' or 'val', got {split!r}")
@@ -315,6 +318,7 @@ class TrialAlignedDataset(Dataset[Sample]):
         self.causal = post_target_ms == 0
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
+        self.neuron_id_offset = neuron_id_offset
         self.source = source
         self._bin_counts = source.bin_counts
 
@@ -382,6 +386,7 @@ class TrialAlignedDataset(Dataset[Sample]):
             self._targets_normalized[idx],
             self.spike_value_buckets,
             self.max_neurons,
+            self.neuron_id_offset,
         )
 
 
@@ -391,19 +396,24 @@ def unlabeled_windows(
     stride_bins: int,
     exclude_splits: Sequence[str] = ("val", "test"),
     bin_size_ms: int = 5,
+    exclude_trials: Collection[int] = (),
 ) -> list[tuple[int, int]]:
     """Sliding (start, end) bin windows for self-supervised pretraining.
 
-    Windows overlapping any trial of `exclude_splits` (plus one window length
-    before it, so no window ends inside it either) are dropped, so pretraining
-    never sees evaluation spikes.
+    Windows overlapping any trial of `exclude_splits` or any trial index in
+    `exclude_trials` (e.g. the train trials held out for checkpoint selection),
+    plus one window length before it so no window ends inside it either, are
+    dropped, so pretraining never sees evaluation spikes.
     """
     if source.trial_spans_s is None:
         raise ValueError("source has no trial spans; reload it with load_trial_aligned_source")
     blocked = np.zeros(len(source.bin_counts) + 1, dtype=np.int64)
     b = bin_size_ms / 1000
-    for (t0, t1), split in zip(source.trial_spans_s, source.trial_splits, strict=True):
-        if split in exclude_splits:
+    excluded = set(exclude_trials)
+    for trial, ((t0, t1), split) in enumerate(
+        zip(source.trial_spans_s, source.trial_splits, strict=True)
+    ):
+        if split in exclude_splits or trial in excluded:
             lo = max(int((t0 - source.t0_s) / b) - window_bins, 0)
             hi = min(int(np.ceil((t1 - source.t0_s) / b)), len(source.bin_counts))
             blocked[lo] += 1
@@ -488,6 +498,9 @@ def collate_events(batch: list[Sample]) -> Sample:
         [torch.full((len(b["neuron_ids"]),), i, dtype=torch.int64) for i, b in enumerate(batch)]
     )
     out["behavior"] = torch.stack([b["behavior"] for b in batch])
+    for k in ("behavior_mask", "unit_range"):  # per-window extras of multi-session samples
+        if k in batch[0]:
+            out[k] = torch.stack([b[k] for b in batch])
     return out
 
 
@@ -580,8 +593,14 @@ def load_sessions(
     return sessions
 
 
-def load_trial_aligned_source(nwb_path: Path, bin_size_ms: int) -> TrialAlignedSource:
-    """Read spikes, raw velocity and the trials table from one NWB file."""
+def load_trial_aligned_source(
+    nwb_path: Path, bin_size_ms: int, velocity_key: str = "hand_vel"
+) -> TrialAlignedSource:
+    """Read spikes, raw velocity and the trials table from one NWB file.
+
+    velocity_key names the behavior series to decode (MC_RTT has `finger_vel`).
+    Files without `move_onset_time` (continuous tasks) get NaN onsets.
+    """
     from pynwb import NWBHDF5IO
 
     with NWBHDF5IO(str(nwb_path), mode="r", load_namespaces=True) as io:
@@ -589,20 +608,25 @@ def load_trial_aligned_source(nwb_path: Path, bin_size_ms: int) -> TrialAlignedS
         if nwb.trials is None:
             raise ValueError(f"NWB file {nwb_path} has no trials table")
         trials = nwb.trials.to_dataframe()
-        bin_counts, _, t0_s, vel_data, vel_ts = _read_nwb(nwb, bin_size_ms)
+        bin_counts, _, t0_s, vel_data, vel_ts = _read_nwb(nwb, bin_size_ms, velocity_key)
+    onsets = (
+        trials["move_onset_time"].to_numpy(dtype=np.float64)
+        if "move_onset_time" in trials
+        else np.full(len(trials), np.nan)
+    )
     return TrialAlignedSource(
         bin_counts=bin_counts,
         t0_s=t0_s,
         vel_data=vel_data,
         vel_timestamps=vel_ts,
-        trial_onsets_s=trials["move_onset_time"].to_numpy(dtype=np.float64),
+        trial_onsets_s=onsets,
         trial_splits=trials["split"].to_numpy(dtype=str),
         trial_spans_s=trials[["start_time", "stop_time"]].to_numpy(dtype=np.float64),
     )
 
 
 def _read_nwb(
-    nwb: Any, bin_size_ms: int
+    nwb: Any, bin_size_ms: int, velocity_key: str = "hand_vel"
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]:
     """Held-in spikes and hand velocity from an MC_Maze NWB file.
 
@@ -615,9 +639,13 @@ def _read_nwb(
     spikes = [np.asarray(units["spike_times"][int(i)], dtype=np.float64) for i in heldin]
 
     behavior = nwb.processing.get("behavior")
-    if behavior is not None and "hand_vel" in behavior.data_interfaces:
-        vel = np.asarray(behavior["hand_vel"].data, dtype=np.float32)
-        vel_ts = np.asarray(behavior["hand_vel"].timestamps, dtype=np.float64)
+    if behavior is not None and velocity_key in behavior.data_interfaces:
+        series = behavior[velocity_key]
+        vel = np.asarray(series.data, dtype=np.float32)
+        if series.timestamps is not None:
+            vel_ts = np.asarray(series.timestamps, dtype=np.float64)
+        else:  # regularly sampled (MC_RTT): starting_time + i / rate
+            vel_ts = float(series.starting_time) + np.arange(len(vel)) / float(series.rate)
         t0_s, t_end = float(vel_ts[0]), float(vel_ts[-1])
     else:
         vel, vel_ts = np.zeros((0, 2), np.float32), np.zeros(0)

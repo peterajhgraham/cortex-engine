@@ -12,6 +12,10 @@ You are building a real-time inference engine for transformer-based neural decod
 - 4x memory reduction via INT8 quantization with <1% accuracy regression
 - Greater than 80% GPU utilization at peak throughput
 
+## Talking to the User
+
+Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short.
+
 ## Core Engineering Principles
 
 1. **Profile before optimizing.** Never write a Triton kernel for an op that takes less than 5% of inference time. Always measure first, document the bottleneck, then optimize.

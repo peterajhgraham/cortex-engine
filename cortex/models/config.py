@@ -19,6 +19,9 @@ class CortexConfig(BaseModel, frozen=True):
     max_neurons: int = Field(..., gt=0)
     max_time_bins: int = Field(..., gt=0)
     spike_value_buckets: int = Field(8, gt=0)
+    # Multi-session: one learned vector per session, added to every token of that
+    # session's units (0 = single-session model, no session table).
+    num_sessions: int = Field(0, ge=0)
 
     # Perceiver latent array
     num_latents: int = Field(..., gt=0)
