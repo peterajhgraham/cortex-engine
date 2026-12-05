@@ -60,6 +60,18 @@ async def test_results_route_to_the_right_caller() -> None:
     await _stop(sched, task)
 
 
+async def test_zero_timeout_still_batches_what_is_queued() -> None:
+    """batch_timeout_ms=0 means "don't wait for more", not "batch size 1":
+    requests that queued up while the worker was busy go out together."""
+    worker = FakeWorker(delay_s=0.01)
+    sched, task = await _start(worker, max_batch_size=8, batch_timeout_ms=0)
+    first = asyncio.create_task(sched.submit({"x": -1}))
+    await asyncio.sleep(0.002)  # the worker is now busy with the first request
+    await asyncio.gather(first, *[sched.submit({"x": i}) for i in range(6)])
+    assert worker.batch_sizes == [1, 6]
+    await _stop(sched, task)
+
+
 async def test_concurrent_requests_are_batched() -> None:
     worker = FakeWorker(delay_s=0.005)
     sched, task = await _start(worker, max_batch_size=8, batch_timeout_ms=10)
