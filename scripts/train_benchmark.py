@@ -94,17 +94,29 @@ def unit_identification(
     args: argparse.Namespace,
     device: torch.device,
     gen: torch.Generator,
+    labelled: DataLoader[Any] | None = None,
 ) -> list[dict[str, float]]:
     """Learn only the new session's neuron rows and session vector (doc §2).
 
-    Everything else is frozen; the loss is masked-spike prediction on MC_Maze
-    train windows that avoid val, test and the holdout trials.
+    Everything else is frozen. Objective `ssl`: masked-spike prediction on
+    MC_Maze train windows that avoid val, test and the holdout trials. It fits
+    the spikes (loss falls to the level of rows learned in pretraining within
+    ~100 steps) but the identities it finds do not help decoding; see
+    benchmarks/training/experiments/README.md. Objective `sup`: velocity loss
+    on `labelled`, the same fit-trial windows the fine-tune then uses.
     """
-    windows = unlabeled_windows(
-        train_ds.source, train_ds.window_bins, stride_bins=10, exclude_trials=exclude
-    )
-    ds = _OffsetWindows(train_ds, windows, model.config.max_neurons)
-    loader = DataLoader(ds, args.batch_size, shuffle=True, collate_fn=collate_events)
+    if args.unit_id_objective == "sup":
+        if labelled is None:
+            raise ValueError("unit_id_objective 'sup' needs the labelled loader")
+        loader = labelled
+        weights = {"behavior_weight": 1.0, "masked_spike_weight": 0.0}
+    else:
+        windows = unlabeled_windows(
+            train_ds.source, train_ds.window_bins, stride_bins=10, exclude_trials=exclude
+        )
+        ds = _OffsetWindows(train_ds, windows, model.config.max_neurons)
+        loader = DataLoader(ds, args.batch_size, shuffle=True, collate_fn=collate_events)
+        weights = {"behavior_weight": 0.0, "masked_spike_weight": 1.0}
     tok = model.tokenizer
     assert tok.session_emb is not None
     for p in model.parameters():
@@ -122,13 +134,11 @@ def unit_identification(
     ]
     optimizer = torch.optim.AdamW(trainable, lr=args.lr * 3, weight_decay=0.0)
     history, step = [], 0
-    log.info("unit_id_start", windows=len(ds), steps=args.unit_id_steps)
+    log.info("unit_id_start", objective=args.unit_id_objective, steps=args.unit_id_steps)
     while step < args.unit_id_steps:
         for batch in loader:
             batch = {k: v.to(device) for k, v in batch.items()}
-            loss, parts = compute_loss(
-                model, batch, behavior_weight=0.0, masked_spike_weight=1.0, generator=gen
-            )
+            loss, parts = compute_loss(model, batch, generator=gen, **weights)
             loss.backward()
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -234,7 +244,14 @@ def main() -> None:
         type=int,
         default=0,
         help="with --init-checkpoint: first train only MC_Maze's neuron rows and session "
-        "vector (masked-spike loss, encoder frozen)",
+        "vector (everything else frozen)",
+    )
+    p.add_argument(
+        "--unit-id-objective",
+        choices=("ssl", "sup"),
+        default="ssl",
+        help="loss for --unit-id-steps: masked spikes on unlabelled windows, or velocity "
+        "on the fit trials",
     )
     p.add_argument(
         "--train-fraction",
@@ -330,6 +347,7 @@ def main() -> None:
                 args,
                 device,
                 gen,
+                labelled=train_loader,
             )
     else:
         model = CortexModel(config).to(device)
@@ -443,6 +461,7 @@ def main() -> None:
         "pretrain_log": pretrain_log,
         "train_fraction": args.train_fraction,
         "unit_id_steps": args.unit_id_steps,
+        "unit_id_objective": args.unit_id_objective,
         "unit_id_log": unit_id_log,
         **init_info,
         "loss_log": loss_log,
