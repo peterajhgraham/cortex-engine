@@ -44,7 +44,7 @@ def main() -> None:
         spike_value_buckets=CORTEX_S.spike_value_buckets,
     )
     config, device = CONFIGS[args.model], torch.device("cpu")
-    model, protocol = load_model_with_protocol(config, args.checkpoint, device)
+    model, config, protocol = load_model_with_protocol(config, args.checkpoint, device)
 
     payloads = []
     for i in range(len(val)):
