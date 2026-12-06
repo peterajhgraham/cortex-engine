@@ -46,10 +46,6 @@ BATCH_SIZE = Histogram(
 GPU_MEMORY_USED = Gauge("cortex_gpu_memory_used_bytes", "GPU memory currently allocated")
 GPU_UTILIZATION = Gauge("cortex_gpu_utilization_percent", "Estimated GPU utilization")
 
-# Cache
-KV_CACHE_PAGES_USED = Gauge("cortex_kv_cache_pages_used", "Currently allocated KV cache pages")
-KV_CACHE_HIT_RATE = Gauge("cortex_kv_cache_hit_rate", "Rolling KV cache hit rate")
-
 # Errors
 ERROR_COUNTER = Counter(
     "cortex_errors_total",

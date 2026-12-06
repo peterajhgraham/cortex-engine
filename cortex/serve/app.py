@@ -67,7 +67,7 @@ class ServerSettings(BaseSettings):
     checkpoint: str | None = None  # must exist if set; unset = random weights
     device: str = "auto"
     max_batch: int = 32
-    batch_timeout_ms: float = 5.0
+    batch_timeout_ms: float = 0.0  # wait for more requests after draining the queue; 0 = none
     deadline_ms: float = 30.0
     request_timeout_ms: float = 2000.0
     warmup_iters: int = 3

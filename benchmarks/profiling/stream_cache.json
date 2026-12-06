@@ -1,0 +1,101 @@
+{
+  "checkpoint": "benchmarks/training/cortex_xs_tok50_seed0_final.pt",
+  "protocol": {
+    "window_ms": 600,
+    "target_offset_ms": 0,
+    "post_target_ms": 0,
+    "token_bin_ms": 50,
+    "causal": true
+  },
+  "hardware": "cpu (x86_64, 4 threads), torch 2.15.0+cu132",
+  "windows": 400,
+  "events_per_window": {
+    "mean": 200.61,
+    "p50": 187.0,
+    "max": 304
+  },
+  "reuse": {
+    "same_spike_in_previous_window": 0.9172231810109802,
+    "same_token_in_previous_window": 0.2147269953227783,
+    "same_token_in_any_earlier_window": 0.9598309196868513,
+    "distinct_tokens_seen": 3494.0
+  },
+  "kv_table_mb": 25.6875,
+  "kv_memo_max_abs_err": 0.0,
+  "sections": {
+    "tokenizer": {
+      "mean_ms": 0.06949570499912738,
+      "p50_ms": 0.05328250000502521,
+      "p99_ms": 0.37396037998803405
+    },
+    "pack_events": {
+      "mean_ms": 0.14770210499932546,
+      "p50_ms": 0.10637749997499668,
+      "p99_ms": 0.645300689999999
+    },
+    "cross_attn_kv (norm_kv + kv_proj)": {
+      "mean_ms": 0.2628541850042154,
+      "p50_ms": 0.21706250001329863,
+      "p99_ms": 0.8158343199966104
+    },
+    "cross_attn_rest (q, sdpa, out)": {
+      "mean_ms": 0.7414082675019529,
+      "p50_ms": 0.6565890000160834,
+      "p99_ms": 2.427564269983689
+    },
+    "kv_memo_gather + pack": {
+      "mean_ms": 0.3385814975000301,
+      "p50_ms": 0.26742250000211243,
+      "p99_ms": 1.1828965799997992
+    },
+    "self_attn_all": {
+      "mean_ms": 8.364810492497554,
+      "p50_ms": 7.768605500018566,
+      "p99_ms": 17.164216299942147
+    },
+    "behavior_head": {
+      "mean_ms": 0.34979702000043744,
+      "p50_ms": 0.3067385000008471,
+      "p99_ms": 0.9654600899557403
+    },
+    "full_forward": {
+      "mean_ms": 9.98038460833404,
+      "p50_ms": 9.750671000062994,
+      "p99_ms": 16.567021409989586
+    },
+    "full_forward_kv_memo": {
+      "mean_ms": 9.735637089999804,
+      "p50_ms": 9.323017999975036,
+      "p99_ms": 15.900464710044842
+    },
+    "paired_delta (uncached - memo)": {
+      "mean_ms": 0.24474751833423625,
+      "p50_ms": 0.34891649994506224,
+      "p99_ms": 5.622370179953572
+    },
+    "ws_round_trip": {
+      "mean_ms": 31.641214989473923,
+      "p50_ms": 30.438127999957487,
+      "p99_ms": 55.51513265003672
+    },
+    "ws_server_latency": {
+      "mean_ms": 30.120789473684216,
+      "p50_ms": 28.8925,
+      "p99_ms": 54.06041999999995
+    }
+  },
+  "share_of_forward": {
+    "tokenizer": 0.006963229146609796,
+    "pack_events": 0.014799239788413365,
+    "cross_attn_kv (norm_kv + kv_proj)": 0.02633707971381395,
+    "cross_attn_rest (q, sdpa, out)": 0.07428654271327839,
+    "kv_memo_gather + pack": 0.033924694366718126,
+    "self_attn_all": 0.8381250643900623,
+    "behavior_head": 0.03504845090923072,
+    "full_forward": 1.0,
+    "full_forward_kv_memo": 0.9754771456272475,
+    "paired_delta (uncached - memo)": 0.02452285437275251,
+    "ws_round_trip": 3.1703402455103964,
+    "ws_server_latency": 3.01799887035737
+  }
+}
