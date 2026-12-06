@@ -32,8 +32,9 @@ auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
   gain: pretrained arms tie or trail training from scratch, also at 10% and 25%
   of the labels ([log](benchmarks/training/experiments/README.md)). Tiers B and C
   of [the design](docs/multi_session_pretraining.md) need a GPU and a larger
-  download; worth running only with a fix for fitting new neurons' identities,
-  which did not train in the new-session arm.
+  download; worth running only once a new recording's neurons can be fitted well:
+  the masked-spike step learns firing rates, not tuning, and a supervised
+  step helps with 10–25% of labels but overfits with all of them.
 
 ## 3. Masked-spike self-supervision
 
