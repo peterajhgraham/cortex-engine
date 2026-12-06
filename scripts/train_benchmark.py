@@ -112,7 +112,10 @@ def main() -> None:
     p.add_argument("--event-dropout", type=float, default=0.0, help="drop each spike event w.p.")
     p.add_argument("--weight-decay", type=float, default=0.01)
     p.add_argument(
-        "--holdout-frac", type=float, default=0.1, help="train trials held out for selection"
+        "--holdout-frac",
+        type=float,
+        default=0.1,
+        help="train trials held out for selection (0 = refit on all, keep the last step)",
     )
     p.add_argument("--eval-every", type=int, default=500)
     # Architecture / averaging overrides (unset = the size preset; ema 0 = off)
@@ -246,20 +249,22 @@ def main() -> None:
                 )
             if step % args.eval_every == 0 or step == args.max_steps:
                 scored = model if ema is None else ema.module
-                h = evaluate(scored, hold_loader, device)
+                # With no holdout (--holdout-frac 0, a refit at a step count chosen
+                # earlier on the holdout) every eval replaces `best`: the last step wins.
+                h_r2 = evaluate(scored, hold_loader, device).r2_velocity if hold_idx else None
                 r = evaluate(scored, val_loader, device)
                 eval_log.append(
                     {
                         "step": step,
-                        "holdout_r2": h.r2_velocity,
+                        "holdout_r2": h_r2,
                         "r2_velocity": r.r2_velocity,
                         "mse_velocity": r.mse_velocity,
                     }
                 )
-                if h.r2_velocity > best["holdout_r2"]:
+                if h_r2 is None or h_r2 > best["holdout_r2"]:
                     state = {k: v.detach().clone() for k, v in scored.state_dict().items()}
                     best = {
-                        "holdout_r2": h.r2_velocity,
+                        "holdout_r2": h_r2,
                         "step": step,
                         "val_r2": r.r2_velocity,
                         "state": state,
@@ -310,7 +315,7 @@ def main() -> None:
     log.info(
         "train_done",
         selected_step=best["step"],
-        holdout_r2=round(best["holdout_r2"], 4),
+        holdout_r2=None if best["holdout_r2"] is None else round(best["holdout_r2"], 4),
         val_r2_at_selected=round(best["val_r2"], 4),
         checkpoint=str(ckpt),
     )
