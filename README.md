@@ -7,6 +7,10 @@ A closed-loop brain-computer interface has a hard latency budget: a decoder that
 Every number below links to a script that reproduces it. Where a result is negative or still pending, it says so. The engineering story, including what re-measuring everything changed, is in
 [`docs/writeup.md`](docs/writeup.md).
 
+![Val R² per model on MC_Maze, causal protocol, 5 ms vs 50 ms input bins, mean ± seed std](docs/figures/hero_r2.png)
+
+<sub>Rendered from [`trial_aligned_causal.json`](benchmarks/training/trial_aligned_causal.json) by `make figures`.</sub>
+
 ## Results
 
 **Decoding** (MC_Maze, one sample per reach trial, target = hand velocity at movement onset, val R²):
@@ -75,28 +79,30 @@ dequantizing in the forward pass means no runtime speedup until an INT8 GEMM is 
 
 ## Architecture
 
-```
-Spike events (neuron_id, time_bin, value)
-        │
-        ▼
-  SpikeTokenizer          3 embedding lookups, summed → (E, D) tokens
-        │                 (fused Triton kernel available, off by default)
-        ▼
-  Cross-attention         L latent queries × E spike tokens (SDPA)
-        │
-        ▼
-  Self-attention × N      LayerNorm → QKV → SDPA → MLP
-        │
-        ▼
-  Behavior head           hand velocity (x, y)
+```mermaid
+flowchart TD
+    A["Spike events<br/>(neuron_id, time_bin, value)"]
+    B["<b>SpikeTokenizer</b><br/>3 embedding lookups, summed → (E, D) tokens<br/>(fused Triton kernel available, off by default)"]
+    C["<b>Cross-attention</b><br/>L latent queries × E spike tokens (SDPA)"]
+    D["<b>Self-attention × N</b><br/>LayerNorm → QKV → SDPA → MLP"]
+    E["<b>Behavior head</b><br/>hand velocity (x, y)"]
+    A --> B --> C --> D --> E
 ```
 
-```
-client ─REST /decode─┐                       ┌─ InferenceWorker (1 thread, 1 GPU stream)
-       ─WS /stream ──┼─ validate ─ Scheduler ┤    pinned H2D → forward → split per request
-                     │  (bounds,   EDF queue,│
-                     │   schema)   batch ≤ 32│
-                     └── 422/429/503/504 ◄───┘  per-batch failure isolation, request timeout
+```mermaid
+flowchart LR
+    client(["client"])
+    validate["<b>validate</b><br/>(bounds, schema)"]
+    sched["<b>Scheduler</b><br/>EDF queue, batch ≤ 32"]
+    worker["<b>InferenceWorker</b><br/>1 thread, 1 GPU stream<br/>pinned H2D → forward → split per request"]
+    errors["<b>422 / 429 / 503 / 504</b><br/>per-batch failure isolation, request timeout"]
+    client -- "REST /decode" --> validate
+    client -- "WS /stream" --> validate
+    validate --> sched --> worker
+    validate -.-> errors
+    sched -.-> errors
+    worker -.-> errors
+    errors -.-> client
 ```
 
 The latent bottleneck makes the model independent of electrode count, so it can work across sessions. `StreamingEmbeddingCache` (paged, LRU) is implemented and tested but not yet wired into the request path.
@@ -115,6 +121,10 @@ make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
 make bench-serving                  # naive vs scheduler load test
 make docker-up                      # engine + Prometheus + Grafana
 ```
+
+![make demo on CPU with the trained Cortex-XS checkpoint](docs/figures/demo.gif)
+
+<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS, 50 ms tokens); re-record with `make demo-gif`.</sub>
 
 `make help` lists every target.
 

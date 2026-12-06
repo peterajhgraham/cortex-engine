@@ -86,7 +86,10 @@ def main() -> None:
         print(f"Starting server on {BASE} (Cortex-{env['CORTEX_MODEL'].upper()}) ...")
         _wait_ready(proc)
         health = httpx.get(f"{BASE}/health").json()
-        print(f"Ready. weights={health['weights_source']}  queue_depth={health['queue_depth']}")
+        print(
+            f"Ready. weights={health['weights_source']}  "
+            f"tokens={health['token_bin_ms']} ms (input {health['input_bin_ms']} ms bins)"
+        )
 
         print("\nREST /decode, one 600 ms window (256 spike events):")
         body = {"request_id": "demo-1", "session_id": "demo", "events": _window(1)}

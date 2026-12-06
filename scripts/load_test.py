@@ -105,13 +105,17 @@ def _hardware_label(device: Any) -> str:
 
 def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tuple[Any, Any]:
     from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
-    from cortex.serve.worker import InferenceWorker, load_model
+    from cortex.serve.app import ServerSettings
+    from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
     from cortex.utils.device import select_device
 
     config = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}[model_name]
     device = select_device()
-    model = load_model(config, checkpoint_path=checkpoint, device=device)
-    worker = InferenceWorker(model=model, config=config, device=device, max_batch_size=max_batch)
+    model, protocol = load_model_with_protocol(config, checkpoint_path=checkpoint, device=device)
+    time_rebin = rebin_factor(protocol, ServerSettings.model_fields["input_bin_ms"].default)
+    worker = InferenceWorker(
+        model=model, config=config, device=device, max_batch_size=max_batch, time_rebin=time_rebin
+    )
     worker.warmup(3)
     return worker, device
 
