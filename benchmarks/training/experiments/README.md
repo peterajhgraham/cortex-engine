@@ -125,6 +125,36 @@ What the logs show:
   and three are other days of the same monkey and task. Whether more and more
   varied data (Tiers B and C, a GPU job) changes this is still open.
 
+### Follow-up: why the new-neuron step failed, and a supervised version
+
+Diagnosis on the A2 seed-0 checkpoint (MC_Maze in the mix), masked-spike loss on
+MC_Maze windows: learned rows 0.845, rows shuffled between neurons 1.247, fresh
+random rows 1.017. So the pretrained model does use neuron identity. Re-learning
+MC_Maze's rows with the masked-spike step brings the loss back to 0.848 within
+100 steps, so the step does learn; but zero-shot holdout R² (no fine-tuning)
+falls from −1.46 to −2.62 by step 1,500. On the A2′ checkpoint the same step
+takes the loss from 1.027 to 0.839 and zero-shot R² goes from −0.40 to −0.43.
+The identities it finds explain *how often* neurons fire, not what movement they
+encode.
+
+Fix tried: `--unit-id-objective sup` trains only the new rows and session vector
+on the velocity labels of the fit trials (the ones fine-tuning uses next), 500
+steps. Results (A2′-sup, `cortex_xs_a2ps_*`):
+
+| | Scratch (A0) | A2′, masked-spike step | A2′, supervised step |
+|---|---|---|---|
+| All labels, 3 seeds | 0.695 ± 0.023 | 0.685 ± 0.011 | 0.651 ± 0.016 |
+| 25% of labels (seed 0) | 0.498 | 0.483 | 0.534 |
+| 10% of labels (seed 0) | 0.466 | 0.316 | 0.415 |
+
+The supervised step helps when labels are scarce (+0.10 at 10% and +0.05 at 25%
+over the masked-spike step; 25% is the only cell above scratch, by 0.036 on one
+seed), but with all labels it is worse than both. Its training loss falls to
+0.2–0.4 in 500 steps (about 10 passes over the fit windows), so the new rows
+likely memorise the fit trials before fine-tuning starts. **Not adopted.**
+Next things to try: far fewer supervised steps, or the frozen-probe variant
+from the design (§2) with early stopping on the holdout.
+
 ## Selected recipe
 
 Cortex-XS, 50 ms tokens, no extra regularisation:
