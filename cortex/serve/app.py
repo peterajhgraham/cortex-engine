@@ -48,7 +48,7 @@ from cortex.serve.schemas import (
     StreamResponse,
 )
 from cortex.serve.tracing import configure_tracing, get_tracer, instrument_fastapi
-from cortex.serve.worker import InferenceWorker, load_model
+from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
@@ -72,6 +72,7 @@ class ServerSettings(BaseSettings):
     request_timeout_ms: float = 2000.0
     warmup_iters: int = 3
     log_level: str = "INFO"
+    input_bin_ms: int = 5  # width of a request time_bin; coarser checkpoints are re-binned
     otel_endpoint: str | None = None
 
 
@@ -98,7 +99,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     config = MODELS[s.model]
     device = _resolve_device(s.device)
     checkpoint = s.checkpoint or None
-    worker = InferenceWorker(load_model(config, checkpoint, device), config, device, s.max_batch)
+    model, protocol = load_model_with_protocol(config, checkpoint, device)
+    time_rebin = rebin_factor(protocol, s.input_bin_ms)
+    worker = InferenceWorker(model, config, device, s.max_batch, time_rebin=time_rebin)
     await asyncio.to_thread(worker.warmup, s.warmup_iters)
 
     scheduler = Scheduler(
@@ -118,6 +121,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     task.add_done_callback(on_exit)
     app.state.worker, app.state.scheduler = worker, scheduler
     app.state.weights_source = "checkpoint" if checkpoint else "random"
+    app.state.input_bin_ms, app.state.token_bin_ms = s.input_bin_ms, s.input_bin_ms * time_rebin
     app.state.ready = True
     log.info("server_ready", device=str(device), model=s.model, weights=app.state.weights_source)
 
@@ -144,7 +148,11 @@ def _health(app_: FastAPI) -> HealthResponse:
     QUEUE_DEPTH.set(depth)
     weights = getattr(app_.state, "weights_source", "none")
     return HealthResponse(
-        model_loaded=weights == "checkpoint", weights_source=weights, queue_depth=depth
+        model_loaded=weights == "checkpoint",
+        weights_source=weights,
+        queue_depth=depth,
+        input_bin_ms=getattr(app_.state, "input_bin_ms", None),
+        token_bin_ms=getattr(app_.state, "token_bin_ms", None),
     )
 
 

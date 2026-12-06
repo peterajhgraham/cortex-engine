@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
-        bench-quant demo serve docker-build docker-up docker-down clean
+        bench-quant figures demo demo-gif serve docker-build docker-up docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
@@ -29,9 +29,11 @@ help:
 	@echo "    bench-serving  In-process load test: naive baseline vs scheduler"
 	@echo "    bench-serving-http  k6 against a running server"
 	@echo "    bench-quant    INT8 R² on a trained checkpoint (CKPT=path)"
+	@echo "    figures        Render the README hero figure from the eval JSON"
 	@echo ""
 	@echo "  Serving:"
 	@echo "    demo           Start server, send REST + WebSocket requests, stop"
+	@echo "    demo-gif       Record make demo (trained XS weights) to docs/figures/demo.gif"
 	@echo "    serve          Run inference server locally"
 	@echo "    docker-build   Build production Docker image"
 	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
@@ -41,7 +43,7 @@ install:
 	pip install -e .
 
 dev-install:
-	pip install -e ".[dev,baselines,notebooks,load-test]"
+	pip install -e ".[dev,baselines,notebooks,figures,load-test]"
 	pre-commit install
 
 lint:
@@ -107,8 +109,16 @@ bench-serving-http:
 bench-quant:
 	python scripts/eval_quantization.py --checkpoint $(CKPT)
 
+# Hero figure: every point is read from the causal eval JSON written by `make eval`.
+figures:
+	python scripts/render_hero_figure.py
+
 demo:
 	python scripts/demo.py
+
+# Needs asciinema + agg and `make checkpoints`.
+demo-gif:
+	scripts/record_demo.sh
 
 serve:
 	uvicorn cortex.serve.app:app --host 0.0.0.0 --port 8080 --reload
