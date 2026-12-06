@@ -117,10 +117,9 @@ What the logs show:
 - A2 selects step 500 on every seed: the fine-tune peaks early and then drifts
   back to where training from scratch ends up. The pretrained start is reached
   faster, not exceeded.
-- In A2′ the new-neuron fitting stage does not reduce its masked-spike loss
-  (0.83 → 0.84 over 500 steps), so MC_Maze's neurons enter fine-tuning with
-  near-random identities; at 10% labels this costs more than the shared weights
-  give back.
+- In A2′ the new-neuron fitting stage looked flat in its log (0.83 → 0.84 from
+  step 100 to 500), but it had already done its work by step 100 (from 1.03).
+  What it learns does not help decoding; see the follow-up below.
 - Tier A is small: the four extra sessions add ~64 k windows from 275 units,
   and three are other days of the same monkey and task. Whether more and more
   varied data (Tiers B and C, a GPU job) changes this is still open.
