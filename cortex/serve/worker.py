@@ -22,13 +22,13 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from torch import nn
 
 from cortex.models import CortexModel
-from cortex.models.config import CortexConfig
+from cortex.models.config import CortexConfig, config_from_checkpoint
 from cortex.models.cortex import load_weights, unwrap_state_dict
 from cortex.serve.metrics import BATCH_SIZE, GPU_MEMORY_USED, GPU_UTILIZATION, INFERENCE_LATENCY
 from cortex.utils.device import select_device
@@ -50,19 +50,30 @@ def load_model(
     See load_model_with_protocol, which also returns the checkpoint's training
     protocol; this drops it.
     """
-    return load_model_with_protocol(config, checkpoint_path, device)[0]
+    return load_model_with_protocol(config, checkpoint_path, device).model
+
+
+class LoadedModel(NamedTuple):
+    """A served model, the architecture it was built with, and its training protocol."""
+
+    model: nn.Module
+    config: CortexConfig
+    protocol: dict[str, Any]
 
 
 def load_model_with_protocol(
     config: CortexConfig,
     checkpoint_path: str | None = None,
     device: torch.device | None = None,
-) -> tuple[nn.Module, dict[str, Any]]:
-    """Build a CortexModel in eval mode and return it with the checkpoint's protocol.
+) -> LoadedModel:
+    """Build a CortexModel in eval mode; return it with its config and training protocol.
 
-    The protocol is the dict train_benchmark saves next to the weights (window,
-    token_bin_ms, ...); it is empty for random weights and for checkpoints that
-    carry none.
+    `config` is the size preset. A checkpoint that stores its own CortexConfig
+    (train_benchmark does) is built from that instead, so a checkpoint trained
+    with a non-preset architecture (e.g. --num-latents) serves as trained; the
+    preset is the fallback for checkpoints without one. The protocol is the
+    dict saved next to the weights (window, token_bin_ms, ...); it is empty for
+    random weights and for checkpoints that carry none.
 
     `checkpoint_path` may be a .pt file or a training checkpoint directory.
     If it is given it must exist: a typo must never silently serve random
@@ -74,10 +85,9 @@ def load_model_with_protocol(
         RuntimeError: checkpoint does not match the architecture.
     """
     device = device or select_device()
-    model = CortexModel(config).to(device).eval()
     if checkpoint_path is None:
         log.warning("model_random_weights", detail="no checkpoint; predictions are meaningless")
-        return model, {}
+        return LoadedModel(CortexModel(config).to(device).eval(), config, {})
 
     path = Path(checkpoint_path)
     if path.is_dir() and not (path / "checkpoint.pt").exists() and (path / "shards").exists():
@@ -99,10 +109,18 @@ def load_model_with_protocol(
                 f"{checkpoint_path!r} is a git-lfs pointer, not weights; run `make checkpoints`"
             )
     payload = torch.load(path, map_location=device, weights_only=False)
+    meta = payload if isinstance(payload, dict) else {}
+    stored = meta.get("config")
+    if stored is not None:
+        built = config_from_checkpoint(stored, default=config)
+        if built.model_dump(exclude={"use_kernels"}) != config.model_dump(exclude={"use_kernels"}):
+            log.warning("checkpoint_config_differs_from_preset", checkpoint=built.model_dump())
+        config = built.model_copy(update={"use_kernels": config.use_kernels})
+    model = CortexModel(config).to(device).eval()
     load_weights(model, unwrap_state_dict(payload))
-    protocol = payload.get("protocol") if isinstance(payload, dict) else None
+    protocol = meta.get("protocol")
     log.info("checkpoint_loaded", path=str(path), device=str(device), protocol=protocol)
-    return model, dict(protocol or {})
+    return LoadedModel(model, config, dict(protocol or {}))
 
 
 def rebin_factor(protocol: dict[str, Any], input_bin_ms: int) -> int:

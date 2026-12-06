@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     config = MODELS[s.model]
     device = _resolve_device(s.device)
     checkpoint = s.checkpoint or None
-    model, protocol = load_model_with_protocol(config, checkpoint, device)
+    model, config, protocol = load_model_with_protocol(config, checkpoint, device)
     time_rebin = rebin_factor(protocol, s.input_bin_ms)
     worker = InferenceWorker(model, config, device, s.max_batch, time_rebin=time_rebin)
     await asyncio.to_thread(worker.warmup, s.warmup_iters)
