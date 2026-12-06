@@ -1,9 +1,15 @@
 """Continuous-batching scheduler (torch-free).
 
 Requests wait in a priority queue ordered by deadline (earliest first). The
-loop takes one request, keeps draining for up to `batch_timeout_ms` or until
-`max_batch_size`, runs the batch on the worker, and resolves each caller's
-future with its result.
+loop takes one request plus everything queued behind it (up to
+`max_batch_size`), optionally waits up to `batch_timeout_ms` for more, runs
+the batch on the worker, and resolves each caller's future with its result.
+
+The default timeout is 0: batches form from what arrived while the previous
+batch ran, and a lone request (one live stream) is never held back. On a
+4-core CPU this was both faster for a single stream (about 7 ms per frame)
+and higher-throughput at concurrency 8 than a 5 ms wait
+(benchmarks/serving/results.md).
 
 Spike decoding is a one-shot forward pass per window, not autoregressive, so
 batching is purely for throughput: there are no per-request decode cursors as
@@ -78,7 +84,7 @@ class Scheduler:
         worker: BatchWorker,
         max_batch_size: int = 32,
         max_queue_size: int = 256,
-        batch_timeout_ms: float = 5.0,
+        batch_timeout_ms: float = 0.0,
         default_deadline_ms: float = 30.0,
         request_timeout_ms: float = 2000.0,
     ) -> None:
@@ -161,11 +167,18 @@ class Scheduler:
         self._stop.set()
 
     async def _collect_batch(self) -> list[Request]:
-        """Wait (100 ms watchdog) for one request, then drain for batch_timeout."""
+        """Wait (100 ms watchdog) for one request, take everything already
+        queued, then keep collecting for up to batch_timeout.
+
+        With batch_timeout_ms=0 nothing waits, but requests that queued while
+        the previous batch ran still go out together.
+        """
         try:
             batch = [await asyncio.wait_for(self.queue.get(), timeout=0.1)]
         except TimeoutError:
             return []
+        while len(batch) < self.max_batch_size and not self.queue.empty():
+            batch.append(self.queue.get_nowait())
         deadline = time.monotonic() + self.batch_timeout_s
         while len(batch) < self.max_batch_size and (remaining := deadline - time.monotonic()) > 0:
             try:

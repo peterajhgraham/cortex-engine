@@ -24,7 +24,8 @@ The harness ([`scripts/load_test.py`](../../scripts/load_test.py)):
 
 ## CPU (measured, 4-thread x86 container, random weights)
 
-400 measured requests after 32 warmup requests, 256 events per request, concurrency 8, max_batch 32, batch_timeout 5 ms.
+400 measured requests after 32 warmup requests, 256 events per request, concurrency 8, max_batch 32, batch_timeout 5 ms
+(the default then; it is now 0, see [Batch timeout](#batch-timeout-5-ms-vs-0) below).
 
 | Model | Mode | Mean batch | Throughput (req/s) | p50 ms | p99 ms |
 |---|---|---|---|---|---|
@@ -42,6 +43,42 @@ request leaves the hardware idle, which is the GPU case. These CPU numbers are n
 evidence for or against the A10 SLO. They show that the scheduler works
 (no failures, batches of 8 form as expected) and give the per-device
 baseline that a throughput claim has to be measured against.
+
+## Batch timeout: 5 ms vs 0
+
+Measured 2026-12-05, same 4-thread x86 container. Settings alternate run by run in one session,
+because this container's speed varies between days: the 5 ms Cortex-XS c=8 row above (184 req/s,
+2026-11-29) measured 147–157 req/s here. Raw numbers: [`cpu/batch_timeout.json`](cpu/batch_timeout.json).
+
+**A bug first.** With `batch_timeout_ms=0`, `_collect_batch` took one request and stopped, even
+with others already queued: Cortex-XS at c=8 ran at batch size 1.0 and 76–83 req/s. The
+scheduler now takes everything already queued before it waits for more
+(`test_zero_timeout_still_batches_what_is_queued`). The rows below are after that fix.
+
+| Workload | Metric | 5 ms wait (old default) | 0 ms (new default) |
+|---|---|---|---|
+| `/stream`, 1 session, Cortex-XS checkpoint, real MC_Maze windows every 50 ms | round trip mean / p50 / p99 | 19.3 / 18.6 / 29.7 and 18.9 / 18.5 / 24.7 ms | **14.0 / 13.6 / 21.3 ms** |
+| Load test, Cortex-XS, 1 client | throughput; p50 / p99 | 58.0, 55.5 req/s; 16.6–17.3 / 21.8–23.8 ms | **84.6, 81.8 req/s; 11.1–11.5 / 15.9–18.0 ms** |
+| Load test, Cortex-XS, 8 clients | throughput; p50 | 157.2, 146.9 req/s; 46.8, 50.9 ms | **173.4, 185.2 req/s; 43.0, 41.8 ms** |
+| Load test, Cortex-S, 8 clients | throughput; p50 | 26.0, 26.5 req/s; 292 ms | 26.7, 28.0 req/s; 282–291 ms |
+
+Each cell lists every run. Mean batch size was 8.0 at c=8 with either setting, because requests
+queue while the previous batch runs. p99 at 400 requests moves by ±40 ms between repeats of the
+same setting at c=8, so it is not compared there.
+
+So the default is now 0, in the scheduler, the server settings, `load_test.py`, docker-compose
+and the Helm values. A wait only helps when the device would otherwise idle between arrivals,
+which a closed-loop CPU test never shows. The A10 rerun (ROADMAP item 1) should run
+`--batch-timeout-ms 0` and `5` side by side before that default is trusted on GPU.
+
+**In-server worker time.** The worker's `cortex_inference_latency_seconds` averaged 12.0–12.4 ms
+per `/stream` frame against 6.7–7.0 ms for the same forward called back-to-back. That is not server
+overhead: the same forward paced at 50 ms is 12–13 ms in a plain script too, on the main thread or
+on an executor thread. Intra-op CPU threads go idle between frames and pay to wake up. 4 threads
+was the best paced setting (1: 17.9 ms, 2: 13.1, 3: 15.0, 4: 12.9), and `OMP_WAIT_POLICY=ACTIVE`
+made it 31 ms by starving the other threads. The 23 ms recorded on 2026-11-30 in
+[`../profiling/stream_cache.md`](../profiling/stream_cache.md) is the same effect on a slower
+container that day (its forward was 10 ms). This is a CPU artefact; it says nothing about the GPU path.
 
 ## Superseded: earlier A10 numbers (scheduler bypassed)
 
