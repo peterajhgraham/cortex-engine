@@ -1,0 +1,145 @@
+{
+ "args": {
+  "seed": "0",
+  "variant": "base",
+  "steps": "1000",
+  "warmup": "100",
+  "lr": "0.0003",
+  "latents": "32",
+  "layers": "2",
+  "out": "/tmp/claude-0/-home-user-cortex-engine/ba613944-d91d-5689-8df6-9ba093e0e0b6/scratchpad/plateau/base_s0.json"
+ },
+ "log": [
+  {
+   "step": 50,
+   "loss": 1.0669,
+   "grad_norm": 51.888,
+   "xattn_entropy": 0.9906
+  },
+  {
+   "step": 100,
+   "loss": 0.785,
+   "grad_norm": 14.218,
+   "xattn_entropy": 0.9789,
+   "holdout_r2": 0.4501
+  },
+  {
+   "step": 150,
+   "loss": 0.6128,
+   "grad_norm": 13.904,
+   "xattn_entropy": 0.9687
+  },
+  {
+   "step": 200,
+   "loss": 0.5918,
+   "grad_norm": 25.344,
+   "xattn_entropy": 0.9537,
+   "holdout_r2": 0.3954
+  },
+  {
+   "step": 250,
+   "loss": 0.5426,
+   "grad_norm": 14.661,
+   "xattn_entropy": 0.945
+  },
+  {
+   "step": 300,
+   "loss": 0.5875,
+   "grad_norm": 1.54,
+   "xattn_entropy": 0.9208,
+   "holdout_r2": 0.5674
+  },
+  {
+   "step": 350,
+   "loss": 0.5019,
+   "grad_norm": 12.455,
+   "xattn_entropy": 0.9106
+  },
+  {
+   "step": 400,
+   "loss": 0.5118,
+   "grad_norm": 2.09,
+   "xattn_entropy": 0.9067,
+   "holdout_r2": 0.572
+  },
+  {
+   "step": 450,
+   "loss": 0.4734,
+   "grad_norm": 5.144,
+   "xattn_entropy": 0.9051
+  },
+  {
+   "step": 500,
+   "loss": 0.5202,
+   "grad_norm": 3.178,
+   "xattn_entropy": 0.8729,
+   "holdout_r2": 0.5736
+  },
+  {
+   "step": 550,
+   "loss": 0.467,
+   "grad_norm": 3.187,
+   "xattn_entropy": 0.856
+  },
+  {
+   "step": 600,
+   "loss": 0.4267,
+   "grad_norm": 3.733,
+   "xattn_entropy": 0.8546,
+   "holdout_r2": 0.6524
+  },
+  {
+   "step": 650,
+   "loss": 0.3445,
+   "grad_norm": 10.786,
+   "xattn_entropy": 0.8461
+  },
+  {
+   "step": 700,
+   "loss": 0.2807,
+   "grad_norm": 6.611,
+   "xattn_entropy": 0.8514,
+   "holdout_r2": 0.7554
+  },
+  {
+   "step": 750,
+   "loss": 0.2332,
+   "grad_norm": 6.133,
+   "xattn_entropy": 0.8502
+  },
+  {
+   "step": 800,
+   "loss": 0.2127,
+   "grad_norm": 3.229,
+   "xattn_entropy": 0.8491,
+   "holdout_r2": 0.7643
+  },
+  {
+   "step": 850,
+   "loss": 0.1947,
+   "grad_norm": 1.132,
+   "xattn_entropy": 0.8497
+  },
+  {
+   "step": 900,
+   "loss": 0.1692,
+   "grad_norm": 1.915,
+   "xattn_entropy": 0.8505,
+   "holdout_r2": 0.7681
+  },
+  {
+   "step": 950,
+   "loss": 0.1794,
+   "grad_norm": 7.024,
+   "xattn_entropy": 0.8505
+  },
+  {
+   "step": 1000,
+   "loss": 0.1736,
+   "grad_norm": 3.487,
+   "xattn_entropy": 0.8504,
+   "holdout_r2": 0.7702
+  }
+ ],
+ "seconds": 107.0
+}

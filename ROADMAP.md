@@ -21,7 +21,19 @@ Holdout selection plus 50 ms token bins lifted Cortex-XS from 0.617 to
 The baselines gain from the same bins (GRU 0.725 ± 0.007, Transformer 0.711), so
 the GRU still leads by about one seed std. Tested and rejected: target-offset
 jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
-auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
+auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. A second sweep
+(2026-12-06: weight EMA, fewer latents/layers, learning rate, schedule length,
+refit on all train trials) found no gain in val R² but a cheaper equal model:
+32 latents, 2 layers, 1,000 steps scores 0.704 ± 0.007 with half the
+parameters and ~11× less training time. It also found the main source of seed
+variance: a loss plateau whose escape time depends on the seed. What is left:
+
+- **Early-phase optimisation: done (2026-12-07).** The plateau came from the
+  behaviour head: one shared readout for vx and vy, so the two predictions
+  were tied until attention broke the symmetry. `per_dim_readout` halves the
+  plateau on every seed and stops the all-train refit losing a seed, but val
+  R² is unchanged (0.702 ± 0.008). The gap is generalisation, not
+  optimisation.
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested

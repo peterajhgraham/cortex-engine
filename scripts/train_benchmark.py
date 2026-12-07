@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import torch
 from omegaconf import OmegaConf
+from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, Subset
 
 from cortex.data.nlb import (
@@ -111,9 +112,26 @@ def main() -> None:
     p.add_argument("--event-dropout", type=float, default=0.0, help="drop each spike event w.p.")
     p.add_argument("--weight-decay", type=float, default=0.01)
     p.add_argument(
-        "--holdout-frac", type=float, default=0.1, help="train trials held out for selection"
+        "--holdout-frac",
+        type=float,
+        default=0.1,
+        help="train trials held out for selection (0 = refit on all, keep the last step)",
     )
     p.add_argument("--eval-every", type=int, default=500)
+    # Architecture / averaging overrides (unset = the size preset; ema 0 = off)
+    p.add_argument("--num-latents", type=int, default=None, help="override the preset")
+    p.add_argument("--num-layers", type=int, default=None, help="self-attention layers")
+    p.add_argument(
+        "--per-dim-readout",
+        action="store_true",
+        help="one readout per behaviour dim (avoids the early training plateau)",
+    )
+    p.add_argument(
+        "--ema-decay",
+        type=float,
+        default=0.0,
+        help="evaluate and save an exponential moving average of the weights (0 = off)",
+    )
     p.add_argument("--tag", default="", help="suffix for output file names")
     p.add_argument(
         "--pretrain-steps",
@@ -129,8 +147,14 @@ def main() -> None:
     configure_logging(level="INFO")
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
+    overrides = {"num_latents": args.num_latents, "num_layers": args.num_layers}
     config = MODELS[args.model].model_copy(
-        update={"dropout": args.dropout, "use_masked_spike_head": use_head}
+        update={
+            "dropout": args.dropout,
+            "use_masked_spike_head": use_head,
+            "per_dim_readout": args.per_dim_readout,
+            **{k: v for k, v in overrides.items() if v is not None},
+        }
     )
     train_offsets = None
     if args.train_offsets:
@@ -187,6 +211,11 @@ def main() -> None:
     optimizer = build_optimizer(model, optim_cfg)
     scheduler = build_scheduler(optimizer, args.warmup_steps, args.max_steps)
     n_params = sum(p.numel() for p in model.parameters())
+    ema = (
+        AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(args.ema_decay), use_buffers=True)
+        if args.ema_decay > 0
+        else None
+    )
     log.info("train_start", device=str(device), params_m=round(n_params / 1e6, 2), **protocol)
 
     step, step_ms, loss_log, eval_log = 0, [], [], []
@@ -211,6 +240,8 @@ def main() -> None:
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             scheduler.step()
+            if ema is not None:
+                ema.update_parameters(model)
             step_ms.append((time.time() - t0) * 1000)
             step += 1
 
@@ -223,20 +254,23 @@ def main() -> None:
                     step_ms=round(step_ms[-1], 1),
                 )
             if step % args.eval_every == 0 or step == args.max_steps:
-                h = evaluate(model, hold_loader, device)
-                r = evaluate(model, val_loader, device)
+                scored = model if ema is None else ema.module
+                # With no holdout (--holdout-frac 0, a refit at a step count chosen
+                # earlier on the holdout) every eval replaces `best`: the last step wins.
+                h_r2 = evaluate(scored, hold_loader, device).r2_velocity if hold_idx else None
+                r = evaluate(scored, val_loader, device)
                 eval_log.append(
                     {
                         "step": step,
-                        "holdout_r2": h.r2_velocity,
+                        "holdout_r2": h_r2,
                         "r2_velocity": r.r2_velocity,
                         "mse_velocity": r.mse_velocity,
                     }
                 )
-                if h.r2_velocity > best["holdout_r2"]:
-                    state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                if h_r2 is None or h_r2 > best["holdout_r2"]:
+                    state = {k: v.detach().clone() for k, v in scored.state_dict().items()}
                     best = {
-                        "holdout_r2": h.r2_velocity,
+                        "holdout_r2": h_r2,
                         "step": step,
                         "val_r2": r.r2_velocity,
                         "state": state,
@@ -261,6 +295,11 @@ def main() -> None:
         "dropout": args.dropout,
         "event_dropout": args.event_dropout,
         "weight_decay": args.weight_decay,
+        "lr": args.lr,
+        "num_latents": config.num_latents,
+        "num_layers": config.num_layers,
+        "ema_decay": args.ema_decay,
+        "per_dim_readout": config.per_dim_readout,
         "final_r2_velocity": eval_log[-1]["r2_velocity"],
         "selected_step": best["step"],
         "selected_holdout_r2": best["holdout_r2"],
@@ -283,7 +322,7 @@ def main() -> None:
     log.info(
         "train_done",
         selected_step=best["step"],
-        holdout_r2=round(best["holdout_r2"], 4),
+        holdout_r2=None if best["holdout_r2"] is None else round(best["holdout_r2"], 4),
         val_r2_at_selected=round(best["val_r2"], 4),
         checkpoint=str(ckpt),
     )

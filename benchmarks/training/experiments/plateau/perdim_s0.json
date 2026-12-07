@@ -1,0 +1,425 @@
+{
+ "args": {
+  "seed": "0",
+  "variant": "perdim",
+  "steps": "1000",
+  "warmup": "100",
+  "lr": "0.0003",
+  "latents": "32",
+  "layers": "2",
+  "out": "/tmp/claude-0/-home-user-cortex-engine/ba613944-d91d-5689-8df6-9ba093e0e0b6/scratchpad/plateau/perdim_s0.json"
+ },
+ "log": [
+  {
+   "step": 50,
+   "loss": 0.9467,
+   "grad_norm": 58.566,
+   "xattn_entropy": 0.9911,
+   "groups": {
+    "tokenizer.neuron_emb": 7.5,
+    "tokenizer.time_emb": 17.0,
+    "tokenizer.value_emb": 44.34,
+    "encoder.latents": 1.04,
+    "encoder.cross_attn": 26.81,
+    "encoder.self_attn": 17.97,
+    "encoder.final_norm": 0.31,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.33,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 6.29,
+    "behavior_head.out_proj": 6.07
+   }
+  },
+  {
+   "step": 100,
+   "loss": 0.6875,
+   "grad_norm": 8.812,
+   "xattn_entropy": 0.9782,
+   "groups": {
+    "tokenizer.neuron_emb": 1.69,
+    "tokenizer.time_emb": 3.23,
+    "tokenizer.value_emb": 6.88,
+    "encoder.latents": 0.23,
+    "encoder.cross_attn": 3.53,
+    "encoder.self_attn": 1.75,
+    "encoder.final_norm": 0.04,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.04,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.88,
+    "behavior_head.out_proj": 0.84
+   },
+   "holdout_r2": 0.57
+  },
+  {
+   "step": 150,
+   "loss": 0.4367,
+   "grad_norm": 39.83,
+   "xattn_entropy": 0.9636,
+   "groups": {
+    "tokenizer.neuron_emb": 7.05,
+    "tokenizer.time_emb": 15.04,
+    "tokenizer.value_emb": 32.48,
+    "encoder.latents": 1.1,
+    "encoder.cross_attn": 12.83,
+    "encoder.self_attn": 3.84,
+    "encoder.final_norm": 0.22,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.24,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 6.01,
+    "behavior_head.out_proj": 6.24
+   }
+  },
+  {
+   "step": 200,
+   "loss": 0.3837,
+   "grad_norm": 13.465,
+   "xattn_entropy": 0.944,
+   "groups": {
+    "tokenizer.neuron_emb": 2.69,
+    "tokenizer.time_emb": 5.44,
+    "tokenizer.value_emb": 10.88,
+    "encoder.latents": 0.46,
+    "encoder.cross_attn": 3.85,
+    "encoder.self_attn": 0.95,
+    "encoder.final_norm": 0.08,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.08,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 2.25,
+    "behavior_head.out_proj": 2.26
+   },
+   "holdout_r2": 0.6904
+  },
+  {
+   "step": 250,
+   "loss": 0.3139,
+   "grad_norm": 3.399,
+   "xattn_entropy": 0.9353,
+   "groups": {
+    "tokenizer.neuron_emb": 0.55,
+    "tokenizer.time_emb": 1.08,
+    "tokenizer.value_emb": 2.28,
+    "encoder.latents": 0.07,
+    "encoder.cross_attn": 0.77,
+    "encoder.self_attn": 0.33,
+    "encoder.final_norm": 0.04,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.04,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.41,
+    "behavior_head.out_proj": 1.47
+   }
+  },
+  {
+   "step": 300,
+   "loss": 0.3073,
+   "grad_norm": 3.146,
+   "xattn_entropy": 0.9203,
+   "groups": {
+    "tokenizer.neuron_emb": 1.18,
+    "tokenizer.time_emb": 0.94,
+    "tokenizer.value_emb": 1.26,
+    "encoder.latents": 0.2,
+    "encoder.cross_attn": 0.77,
+    "encoder.self_attn": 0.52,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.56,
+    "behavior_head.out_proj": 1.64
+   },
+   "holdout_r2": 0.7314
+  },
+  {
+   "step": 350,
+   "loss": 0.2934,
+   "grad_norm": 2.124,
+   "xattn_entropy": 0.929,
+   "groups": {
+    "tokenizer.neuron_emb": 0.59,
+    "tokenizer.time_emb": 0.78,
+    "tokenizer.value_emb": 1.39,
+    "encoder.latents": 0.12,
+    "encoder.cross_attn": 0.52,
+    "encoder.self_attn": 0.21,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.78,
+    "behavior_head.out_proj": 0.82
+   }
+  },
+  {
+   "step": 400,
+   "loss": 0.2609,
+   "grad_norm": 4.551,
+   "xattn_entropy": 0.9184,
+   "groups": {
+    "tokenizer.neuron_emb": 0.92,
+    "tokenizer.time_emb": 1.67,
+    "tokenizer.value_emb": 3.21,
+    "encoder.latents": 0.18,
+    "encoder.cross_attn": 0.99,
+    "encoder.self_attn": 0.34,
+    "encoder.final_norm": 0.04,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.05,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.62,
+    "behavior_head.out_proj": 1.74
+   },
+   "holdout_r2": 0.7222
+  },
+  {
+   "step": 450,
+   "loss": 0.2841,
+   "grad_norm": 13.616,
+   "xattn_entropy": 0.8936,
+   "groups": {
+    "tokenizer.neuron_emb": 3.19,
+    "tokenizer.time_emb": 6.07,
+    "tokenizer.value_emb": 10.88,
+    "encoder.latents": 0.56,
+    "encoder.cross_attn": 3.25,
+    "encoder.self_attn": 0.55,
+    "encoder.final_norm": 0.06,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.07,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 2.03,
+    "behavior_head.out_proj": 2.16
+   }
+  },
+  {
+   "step": 500,
+   "loss": 0.2453,
+   "grad_norm": 5.298,
+   "xattn_entropy": 0.9032,
+   "groups": {
+    "tokenizer.neuron_emb": 1.23,
+    "tokenizer.time_emb": 2.08,
+    "tokenizer.value_emb": 4.16,
+    "encoder.latents": 0.25,
+    "encoder.cross_attn": 1.23,
+    "encoder.self_attn": 0.32,
+    "encoder.final_norm": 0.03,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.04,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.25,
+    "behavior_head.out_proj": 1.29
+   },
+   "holdout_r2": 0.7725
+  },
+  {
+   "step": 550,
+   "loss": 0.2303,
+   "grad_norm": 5.138,
+   "xattn_entropy": 0.894,
+   "groups": {
+    "tokenizer.neuron_emb": 1.05,
+    "tokenizer.time_emb": 2.0,
+    "tokenizer.value_emb": 3.72,
+    "encoder.latents": 0.27,
+    "encoder.cross_attn": 1.13,
+    "encoder.self_attn": 0.4,
+    "encoder.final_norm": 0.04,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.06,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.68,
+    "behavior_head.out_proj": 1.78
+   }
+  },
+  {
+   "step": 600,
+   "loss": 0.2127,
+   "grad_norm": 4.457,
+   "xattn_entropy": 0.8857,
+   "groups": {
+    "tokenizer.neuron_emb": 1.26,
+    "tokenizer.time_emb": 1.84,
+    "tokenizer.value_emb": 3.42,
+    "encoder.latents": 0.42,
+    "encoder.cross_attn": 1.09,
+    "encoder.self_attn": 0.3,
+    "encoder.final_norm": 0.03,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.91,
+    "behavior_head.out_proj": 0.97
+   },
+   "holdout_r2": 0.7721
+  },
+  {
+   "step": 650,
+   "loss": 0.1998,
+   "grad_norm": 2.173,
+   "xattn_entropy": 0.8839,
+   "groups": {
+    "tokenizer.neuron_emb": 0.79,
+    "tokenizer.time_emb": 0.83,
+    "tokenizer.value_emb": 1.33,
+    "encoder.latents": 0.26,
+    "encoder.cross_attn": 0.58,
+    "encoder.self_attn": 0.24,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.73,
+    "behavior_head.out_proj": 0.8
+   }
+  },
+  {
+   "step": 700,
+   "loss": 0.1855,
+   "grad_norm": 2.875,
+   "xattn_entropy": 0.8877,
+   "groups": {
+    "tokenizer.neuron_emb": 0.68,
+    "tokenizer.time_emb": 1.18,
+    "tokenizer.value_emb": 2.05,
+    "encoder.latents": 0.22,
+    "encoder.cross_attn": 0.69,
+    "encoder.self_attn": 0.27,
+    "encoder.final_norm": 0.03,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.87,
+    "behavior_head.out_proj": 0.93
+   },
+   "holdout_r2": 0.7569
+  },
+  {
+   "step": 750,
+   "loss": 0.1651,
+   "grad_norm": 2.357,
+   "xattn_entropy": 0.882,
+   "groups": {
+    "tokenizer.neuron_emb": 0.83,
+    "tokenizer.time_emb": 0.92,
+    "tokenizer.value_emb": 1.04,
+    "encoder.latents": 0.39,
+    "encoder.cross_attn": 0.7,
+    "encoder.self_attn": 0.35,
+    "encoder.final_norm": 0.03,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 1.0,
+    "behavior_head.out_proj": 1.07
+   }
+  },
+  {
+   "step": 800,
+   "loss": 0.1596,
+   "grad_norm": 2.566,
+   "xattn_entropy": 0.8853,
+   "groups": {
+    "tokenizer.neuron_emb": 0.62,
+    "tokenizer.time_emb": 1.07,
+    "tokenizer.value_emb": 1.82,
+    "encoder.latents": 0.23,
+    "encoder.cross_attn": 0.64,
+    "encoder.self_attn": 0.22,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.77,
+    "behavior_head.out_proj": 0.8
+   },
+   "holdout_r2": 0.7676
+  },
+  {
+   "step": 850,
+   "loss": 0.1375,
+   "grad_norm": 4.351,
+   "xattn_entropy": 0.8854,
+   "groups": {
+    "tokenizer.neuron_emb": 1.4,
+    "tokenizer.time_emb": 1.9,
+    "tokenizer.value_emb": 2.97,
+    "encoder.latents": 0.73,
+    "encoder.cross_attn": 1.44,
+    "encoder.self_attn": 0.5,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.02,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.9,
+    "behavior_head.out_proj": 0.95
+   }
+  },
+  {
+   "step": 900,
+   "loss": 0.1374,
+   "grad_norm": 2.604,
+   "xattn_entropy": 0.8851,
+   "groups": {
+    "tokenizer.neuron_emb": 0.79,
+    "tokenizer.time_emb": 1.01,
+    "tokenizer.value_emb": 1.86,
+    "encoder.latents": 0.24,
+    "encoder.cross_attn": 0.68,
+    "encoder.self_attn": 0.26,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.02,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.72,
+    "behavior_head.out_proj": 0.76
+   },
+   "holdout_r2": 0.7622
+  },
+  {
+   "step": 950,
+   "loss": 0.1275,
+   "grad_norm": 2.208,
+   "xattn_entropy": 0.8854,
+   "groups": {
+    "tokenizer.neuron_emb": 0.75,
+    "tokenizer.time_emb": 0.94,
+    "tokenizer.value_emb": 1.64,
+    "encoder.latents": 0.35,
+    "encoder.cross_attn": 0.64,
+    "encoder.self_attn": 0.16,
+    "encoder.final_norm": 0.01,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.01,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.29,
+    "behavior_head.out_proj": 0.31
+   }
+  },
+  {
+   "step": 1000,
+   "loss": 0.1343,
+   "grad_norm": 2.04,
+   "xattn_entropy": 0.8854,
+   "groups": {
+    "tokenizer.neuron_emb": 0.55,
+    "tokenizer.time_emb": 0.69,
+    "tokenizer.value_emb": 1.2,
+    "encoder.latents": 0.25,
+    "encoder.cross_attn": 0.52,
+    "encoder.self_attn": 0.32,
+    "encoder.final_norm": 0.02,
+    "behavior_head.query": 0.0,
+    "behavior_head.norm": 0.03,
+    "behavior_head.q_proj": 0.0,
+    "behavior_head.kv_proj": 0.86,
+    "behavior_head.out_proj": 0.88
+   },
+   "holdout_r2": 0.7629
+  }
+ ],
+ "seconds": 108.0
+}
