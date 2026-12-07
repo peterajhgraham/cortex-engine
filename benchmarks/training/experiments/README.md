@@ -75,6 +75,50 @@ representation, not the architecture.
   objective is meant to pay off across sessions, which this repo does not
   have yet.
 
+## Second sweep: averaging, size, learning rate, schedule (2026-12-06)
+
+Starting point: e6_tok50 (holdout 0.719, val 0.705 ± 0.019 over 3 seeds). The
+training curves showed val peaking near step 1,000 and decaying after, and a
+seed std almost three times the GRU's. Each row is 3 seeds (0, 1, 2), 50 ms
+tokens, everything else as e6. Flags: `--ema-decay`, `--num-latents`,
+`--num-layers`, `--lr`, `--max-steps`, `--holdout-frac` (all opt-in; the
+defaults reproduce e6 exactly, checked on seed 0 at every eval step).
+
+| Run | Change vs e6 | Params | Holdout R² (selects) | Val R² | CPU s/run |
+|---|---|---|---|---|---|
+| e6_tok50 | none | 4.83 M | 0.719 | 0.705 ± 0.019 | ~1,000 |
+| e12_ema999 | weight EMA, decay 0.999 | 4.83 M | 0.621 | 0.627 ± 0.062 | 750 |
+| e13_lat32 | 32 latents (from 128) | 4.80 M | 0.722 | 0.701 ± 0.007 | 258 |
+| e14_lat32l2 | 32 latents, 2 layers (from 5) | 2.44 M | 0.726 | 0.702 ± 0.016 | 166 |
+| e15_lr1e4 | lr 1e-4 | 4.83 M | 0.706 | 0.687 ± 0.017 | 673 |
+| e16_lr1e3 | lr 1e-3 | 4.83 M | 0.684 | 0.653 ± 0.021 | 798 |
+| **e17_lat32l2_s1000** | **e14, 1,000 steps (warmup 100)** | **2.44 M** | **0.728** | **0.704 ± 0.007** | **90** |
+| e18_lat32l2_s1500 | e14, 1,500 steps (warmup 150) | 2.44 M | 0.727 | 0.693 ± 0.008 | 122 |
+| e19_refit_all | e17 refit on all 1,721 train trials, last step kept | 2.44 M | — | 0.674 ± 0.065 | 78 |
+
+None of it closes the gap to the GRU (0.725 ± 0.007). What it does show:
+
+- **Smaller is as good.** A quarter of the latents and two of five layers
+  lose nothing (holdout 0.726 vs 0.719). With the cosine schedule cut to the
+  step where val used to peak, e17 has the best holdout of any recipe, val
+  equal to e6 (0.704 vs 0.705) at a third of e6's seed std, half the
+  parameters and about 11× less CPU training time. By the selection rule it
+  is the new holdout winner; it is not yet the shipped recipe (that needs
+  retrained checkpoints and the official eval in `../trial_aligned_causal.md`).
+- **EMA hurts here.** At decay 0.999 the average spans ~1,000 of 2,000 steps
+  and carries the weak early weights; its best step is always the last.
+- **The learning rate is already right.** 1e-4 and 1e-3 are both worse.
+- **More data did not help, because training has a plateau.** Refitting on
+  all train trials (the GRU's setup: 1,000 steps ≈ 19 epochs, close to its 20)
+  scored 0.705 and 0.718 on seeds 0 and 2, but seed 1 sat on a loss plateau
+  (~0.55) until step ~700 and ended at 0.600. Every config shows the same
+  shape: a few hundred steps flat, then a sudden drop whose timing depends on
+  the seed. That escape time, not capacity or regularisation, is where most
+  of Cortex's seed variance comes from, and holdout selection is what hides it
+  in the earlier rows. The next lever is optimisation of the early phase
+  (initialisation of the latents and cross-attention, input normalisation),
+  not more sweeps of the knobs above.
+
 ## Selected recipe
 
 Cortex-XS, 50 ms tokens, no extra regularisation:
