@@ -146,13 +146,31 @@ steps. Results (A2′-sup, `cortex_xs_a2ps_*`):
 | 25% of labels (seed 0) | 0.498 | 0.483 | 0.534 |
 | 10% of labels (seed 0) | 0.466 | 0.316 | 0.415 |
 
-The supervised step helps when labels are scarce (+0.10 at 10% and +0.05 at 25%
-over the masked-spike step; 25% is the only cell above scratch, by 0.036 on one
-seed), but with all labels it is worse than both. Its training loss falls to
-0.2–0.4 in 500 steps (about 10 passes over the fit windows), so the new rows
-likely memorise the fit trials before fine-tuning starts. **Not adopted.**
-Next things to try: far fewer supervised steps, or the frozen-probe variant
-from the design (§2) with early stopping on the holdout.
+With seed 0 only, the supervised step looked like it helped with few labels
+(25%: 0.534 vs scratch 0.498). Two more seeds and an early-stopped version
+(`--unit-id-eval-every 25 --unit-id-patience 4`, keeps the rows with the best
+holdout R²; `cortex_xs_a2pe_*`) settle it:
+
+| Val R², 3 seeds | Scratch (A0) | A2′, supervised step, early-stopped |
+|---|---|---|
+| All labels | 0.695 ± 0.023 | 0.654 ± 0.025 |
+| 25% of labels | 0.514 ± 0.012 | 0.507 ± 0.024 |
+| 10% of labels | 0.471 ± 0.010 | 0.320 ± 0.066 |
+
+- **Not memorisation.** With all labels the stage's holdout R² keeps rising to
+  step 400–500 (best 0.47–0.56 zero-shot, from −0.40), so it does not overfit;
+  that guess was wrong. With 10–25% of labels it stops at 150–275 steps.
+- **The seed-0 gain was noise.** Scratch at 25% averages 0.514 over 3 seeds.
+- **Label-scarce selection is unreliable.** The holdout is 17 trials at 10% and
+  43 at 25%. For the pretrained arm at 10%, holdout R² is 0.576 while val is 0.320,
+  so checkpoint and stopping choices are made on noise. Scratch's 10% curve
+  is flat enough that this matters less.
+
+**Verdict for the new-session arm: not adopted.** A Tier A-pretrained trunk
+is a worse starting point for an unseen session than random weights, however
+its neurons are introduced. A2 (MC_Maze in the mix) only ties scratch, so the
+shared weights carry little that MC_Maze decoding needs. Fixing the neuron
+step does not change that.
 
 ## Selected recipe
 
