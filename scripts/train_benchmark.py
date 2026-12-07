@@ -122,6 +122,11 @@ def main() -> None:
     p.add_argument("--num-latents", type=int, default=None, help="override the preset")
     p.add_argument("--num-layers", type=int, default=None, help="self-attention layers")
     p.add_argument(
+        "--per-dim-readout",
+        action="store_true",
+        help="one readout per behaviour dim (avoids the early training plateau)",
+    )
+    p.add_argument(
         "--ema-decay",
         type=float,
         default=0.0,
@@ -147,6 +152,7 @@ def main() -> None:
         update={
             "dropout": args.dropout,
             "use_masked_spike_head": use_head,
+            "per_dim_readout": args.per_dim_readout,
             **{k: v for k, v in overrides.items() if v is not None},
         }
     )
@@ -293,6 +299,7 @@ def main() -> None:
         "num_latents": config.num_latents,
         "num_layers": config.num_layers,
         "ema_decay": args.ema_decay,
+        "per_dim_readout": config.per_dim_readout,
         "final_r2_velocity": eval_log[-1]["r2_velocity"],
         "selected_step": best["step"],
         "selected_holdout_r2": best["holdout_r2"],
