@@ -31,6 +31,11 @@ class CortexConfig(BaseModel, frozen=True):
 
     # Heads
     behavior_dim: int = Field(..., gt=0)
+    # One readout vector per behaviour dimension. The default (False) shares one
+    # readout across dimensions, as every checkpoint before 2026-12 was trained;
+    # with near-uniform attention at init that predicts vx = vy and stalls
+    # training on a seed-dependent plateau (benchmarks/training/experiments).
+    per_dim_readout: bool = False
     use_masked_spike_head: bool = False  # self-supervised pretraining head (training only)
 
     # Triton kernels (CUDA only; PyTorch fallback elsewhere)
