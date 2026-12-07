@@ -95,6 +95,7 @@ def unit_identification(
     device: torch.device,
     gen: torch.Generator,
     labelled: DataLoader[Any] | None = None,
+    holdout: DataLoader[Any] | None = None,
 ) -> list[dict[str, float]]:
     """Learn only the new session's neuron rows and session vector (doc §2).
 
@@ -104,7 +105,15 @@ def unit_identification(
     ~100 steps) but the identities it finds do not help decoding; see
     benchmarks/training/experiments/README.md. Objective `sup`: velocity loss
     on `labelled`, the same fit-trial windows the fine-tune then uses.
+
+    With `args.unit_id_eval_every` > 0 and a `holdout` loader, the stage scores
+    holdout R² every that many steps (and at step 0), stops after
+    `args.unit_id_patience` scores without improvement, and restores the best
+    rows. Run unsupervised to the full step count, the supervised stage memorises
+    the fit trials (README follow-up), hence the early stop.
     """
+    eval_every = getattr(args, "unit_id_eval_every", 0)
+    patience = getattr(args, "unit_id_patience", 4)
     if args.unit_id_objective == "sup":
         if labelled is None:
             raise ValueError("unit_id_objective 'sup' needs the labelled loader")
@@ -133,9 +142,29 @@ def unit_identification(
         tok.session_emb.weight.register_hook(lambda g: g * sess_mask),
     ]
     optimizer = torch.optim.AdamW(trainable, lr=args.lr * 3, weight_decay=0.0)
-    history, step = [], 0
+    history: list[dict[str, float]] = []
+    step, stale, stop = 0, 0, False
+    best_r2, best_rows = float("-inf"), [p.detach().clone() for p in trainable]
+
+    def score() -> None:
+        nonlocal best_r2, best_rows, stale, stop
+        assert holdout is not None
+        r2 = evaluate(model, holdout, device).r2_velocity
+        model.train()
+        history.append({"step": float(step), "holdout_r2": r2})
+        log.info("unit_id_eval", step=step, holdout_r2=round(r2, 4))
+        if r2 > best_r2:
+            best_r2, best_rows, stale = r2, [p.detach().clone() for p in trainable], 0
+        else:
+            stale += 1
+            stop = stale >= patience
+
+    early = eval_every > 0 and holdout is not None
     log.info("unit_id_start", objective=args.unit_id_objective, steps=args.unit_id_steps)
-    while step < args.unit_id_steps:
+    if early:
+        score()
+    while step < args.unit_id_steps and not stop:
+        model.train()
         for batch in loader:
             batch = {k: v.to(device) for k, v in batch.items()}
             loss, parts = compute_loss(model, batch, generator=gen, **weights)
@@ -146,8 +175,15 @@ def unit_identification(
             if step % 100 == 0:
                 history.append({"step": step, **parts})
                 log.info("unit_id_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
-            if step >= args.unit_id_steps:
+            if early and step % eval_every == 0:
+                score()
+            if step >= args.unit_id_steps or stop:
                 break
+    if early:
+        with torch.no_grad():
+            for w, b in zip(trainable, best_rows, strict=True):
+                w.copy_(b)
+        log.info("unit_id_done", steps=step, best_holdout_r2=round(best_r2, 4))
     for h in hooks:
         h.remove()
     for p in model.parameters():
@@ -254,6 +290,15 @@ def main() -> None:
         "on the fit trials",
     )
     p.add_argument(
+        "--unit-id-eval-every",
+        type=int,
+        default=0,
+        help="score holdout R² this often during --unit-id-steps; stop early, keep the best",
+    )
+    p.add_argument(
+        "--unit-id-patience", type=int, default=4, help="scores without improvement to stop"
+    )
+    p.add_argument(
         "--train-fraction",
         type=float,
         default=1.0,
@@ -348,6 +393,7 @@ def main() -> None:
                 device,
                 gen,
                 labelled=train_loader,
+                holdout=hold_loader,
             )
     else:
         model = CortexModel(config).to(device)
@@ -462,6 +508,8 @@ def main() -> None:
         "train_fraction": args.train_fraction,
         "unit_id_steps": args.unit_id_steps,
         "unit_id_objective": args.unit_id_objective,
+        "unit_id_eval_every": args.unit_id_eval_every,
+        "unit_id_patience": args.unit_id_patience,
         "unit_id_log": unit_id_log,
         **init_info,
         "loss_log": loss_log,

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 import torch
 
 from cortex.models import CortexModel
@@ -72,3 +73,39 @@ def test_supervised_unit_identification_only_moves_the_new_session() -> None:
             torch.testing.assert_close(v, before[k], msg=k)
     assert all(p.requires_grad for p in model.parameters())
     assert log == []  # history is logged every 100 steps
+
+
+def test_unit_identification_stops_early_and_keeps_the_best_rows() -> None:
+    from cortex.training.eval import evaluate
+
+    tb = _script()
+    torch.manual_seed(0)
+    config = CORTEX_XS.model_copy(update={"max_neurons": 10, "num_sessions": 2})
+    model = CortexModel(config)
+    model.tokenizer.unit_session.copy_(torch.tensor([0] * 6 + [1] * 4))
+    fit, held = _labelled_batches(4), _labelled_batches(6)[4:]
+    args = argparse.Namespace(
+        unit_id_objective="sup",
+        unit_id_steps=200,
+        unit_id_eval_every=1,
+        unit_id_patience=2,
+        batch_size=4,
+        lr=0.3,
+    )
+    log = tb.unit_identification(
+        model,
+        train_ds=None,
+        exclude=set(),
+        first_row=6,
+        session=1,
+        args=args,
+        device=torch.device("cpu"),
+        gen=torch.Generator().manual_seed(0),
+        labelled=fit,
+        holdout=held,
+    )
+    scores = [e["holdout_r2"] for e in log if "holdout_r2" in e]
+    assert len(scores) < 200  # stopped early (random targets: holdout cannot keep improving)
+    assert scores[-3] == max(scores[-3:])  # two stale scores after the best one
+    final = evaluate(model, held, torch.device("cpu")).r2_velocity
+    assert final == pytest.approx(max(scores), abs=1e-5)
