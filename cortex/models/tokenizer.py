@@ -1,6 +1,7 @@
 """Spike tokenizer: each (neuron_id, time_bin, value) event becomes one token.
 
 token = neuron_emb[neuron_id] + time_emb[time_bin] + value_emb[value]
+        (+ session_emb[session of neuron_id] when config.num_sessions > 0)
 
 The same factorisation as POYO. Neuron identity is learned rather than tied
 to electrode geometry, which is what lets one model span sessions. With
@@ -9,6 +10,7 @@ to electrode geometry, which is what lets one model span sessions. With
 
 from __future__ import annotations
 
+import torch
 from torch import Tensor, nn
 
 from cortex.models.config import CortexConfig
@@ -25,6 +27,26 @@ class SpikeTokenizer(nn.Module):
         self.value_emb = nn.Embedding(config.spike_value_buckets, config.hidden_dim)
         for emb in (self.neuron_emb, self.time_emb, self.value_emb):
             nn.init.normal_(emb.weight, std=0.02)
+        # Created only for multi-session models, so single-session models (and
+        # their seeded initialisation) are unchanged.
+        self.session_emb: nn.Embedding | None = None
+        if config.num_sessions > 0:
+            self.session_emb = nn.Embedding(config.num_sessions, config.hidden_dim)
+            nn.init.normal_(self.session_emb.weight, std=0.02)
+            # Session index of every neuron row; set from a UnitRegistry.
+            self.register_buffer("unit_session", torch.zeros(config.max_neurons, dtype=torch.int64))
+
+    def _sessions_of(self, neuron_ids: Tensor) -> Tensor:
+        """(E,) neuron rows -> (E,) session index (multi-session models only)."""
+        unit_session: Tensor = self.get_buffer("unit_session")
+        return unit_session[neuron_ids]
+
+    def unit_embedding(self, neuron_ids: Tensor) -> Tensor:
+        """(E,) int64 -> (E, hidden_dim): neuron row plus its session vector, if any."""
+        out: Tensor = self.neuron_emb(neuron_ids)
+        if self.session_emb is not None:
+            out = out + self.session_emb(self._sessions_of(neuron_ids))
+        return out
 
     def forward(self, neuron_ids: Tensor, time_bins: Tensor, values: Tensor) -> Tensor:
         """(E,), (E,), (E,) int64 -> (E, hidden_dim)"""
@@ -36,7 +58,7 @@ class SpikeTokenizer(nn.Module):
         if self.use_kernels and neuron_ids.is_cuda:
             from cortex.kernels.tokenizer import fused_tokenizer
 
-            return fused_tokenizer(
+            fused: Tensor = fused_tokenizer(
                 self.neuron_emb.weight,
                 self.time_emb.weight,
                 self.value_emb.weight,
@@ -44,7 +66,10 @@ class SpikeTokenizer(nn.Module):
                 time_bins,
                 values,
             )
+            if self.session_emb is not None:
+                fused = fused + self.session_emb(self._sessions_of(neuron_ids))
+            return fused
         out: Tensor = (
-            self.neuron_emb(neuron_ids) + self.time_emb(time_bins) + self.value_emb(values)
+            self.unit_embedding(neuron_ids) + self.time_emb(time_bins) + self.value_emb(values)
         )
         return out

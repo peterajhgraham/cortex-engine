@@ -342,6 +342,49 @@ def test_mask_spikes_queries_and_targets() -> None:
         assert ((bi, ni, ti) in events) == (y > 0)  # empty queries really are empty
 
 
+def test_mask_spikes_empty_queries_stay_in_their_session() -> None:
+    """With unit_range, an empty query never names another session's unit."""
+    from cortex.training.train import mask_spikes
+
+    g = torch.Generator().manual_seed(1)
+    ranges = torch.tensor([[0, 10], [10, 40], [40, 45]])
+    b = torch.arange(3).repeat_interleave(100)
+    n = torch.cat([torch.randint(int(lo), int(hi), (100,), generator=g) for lo, hi in ranges])
+    batch = {
+        "neuron_ids": n,
+        "time_bins": torch.randint(0, 12, (300,), generator=g),
+        "values": torch.randint(1, 8, (300,), generator=g),
+        "batch_indices": b,
+        "behavior": torch.zeros(3, 2),
+        "unit_range": ranges,
+    }
+    _, (qn, _, qb), targets = mask_spikes(batch, frac=0.3, generator=g)
+    empty = targets == 0
+    assert empty.any()
+    lo, hi = ranges[qb].unbind(-1)
+    assert torch.all((qn >= lo) & (qn < hi))
+
+
+def test_behavior_mask_drops_unlabelled_windows_from_the_loss() -> None:
+    from cortex.models import CortexModel
+    from cortex.models.config import CORTEX_XS
+    from cortex.training.train import compute_loss
+
+    torch.manual_seed(0)
+    model = CortexModel(CORTEX_XS.model_copy(update={"max_neurons": 32}))
+    g = torch.Generator().manual_seed(0)
+    batch = {
+        "neuron_ids": torch.randint(0, 32, (60,), generator=g),
+        "time_bins": torch.randint(0, 12, (60,), generator=g),
+        "values": torch.randint(1, 8, (60,), generator=g),
+        "batch_indices": torch.arange(3).repeat_interleave(20),
+        "behavior": torch.tensor([[1.0, 1.0], [1e6, 1e6], [0.0, 0.0]]),
+        "behavior_mask": torch.tensor([True, False, True]),
+    }
+    loss, _ = compute_loss(model, batch, behavior_weight=1.0, masked_spike_weight=0.0)
+    assert loss.item() < 100  # the 1e6 target of the unlabelled window is ignored
+
+
 def test_masked_spike_pretraining_step_reduces_loss() -> None:
     torch.manual_seed(0)
     config = CORTEX_XS.model_copy(update={"use_masked_spike_head": True, "num_layers": 1})

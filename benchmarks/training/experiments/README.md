@@ -75,6 +75,103 @@ representation, not the architecture.
   objective is meant to pay off across sessions, which this repo does not
   have yet.
 
+## Multi-session pretraining, Tier A (2026-12)
+
+Design: [`docs/multi_session_pretraining.md`](../../../docs/multi_session_pretraining.md).
+Pretraining mix: the five NLB sessions with hand or finger velocity (MC_Maze,
+MC_Maze L/M/S, MC_RTT; 412 units in total). MC_Maze val and test trials and the
+fine-tuning holdout of the paired seed are never read; a manifest audit checks
+every span before training. Pretraining is 3,000 steps of Cortex-XS (per-session
+vectors added to the neuron embeddings, sessions sampled by sqrt of size), then
+the normal fine-tuning run (`scripts/train_benchmark.py --token-bin-ms 50
+--init-checkpoint ...`). Raw numbers: `../multisession/*.json`.
+
+**A0 was retrained here.** With the torch build on this machine the committed
+recipe trains to a slightly different trajectory (the original code gives the
+same losses as the refactor here, step for step, and the committed checkpoints
+rescore exactly), so all arms are compared with A0 trained on this machine.
+
+| Arm | Pretraining | Val R² (3 seeds) | Holdout R² (mean) |
+|---|---|---|---|
+| A0 | none | 0.695 ± 0.023 (0.690 / 0.669 / 0.726) | 0.692 |
+| A1 | masked spikes only, MC_Maze train spans in mix | 0.678 (seed 0 only) | 0.725 |
+| A2 | masked spikes + velocity, MC_Maze train spans in mix | 0.696 ± 0.020 (0.722 / 0.673 / 0.692) | 0.694 |
+| A2′ | A2 without MC_Maze; 500 steps fitting MC_Maze's new neuron rows first | 0.685 ± 0.011 (0.689 / 0.670 / 0.695) | 0.705 |
+
+Label-scarce runs (seed 0; holdout carved from the subset, so 17 and 43 trials):
+
+| MC_Maze train trials used | A0 val R² | A2′ val R² |
+|---|---|---|
+| 10% | 0.466 | 0.316 |
+| 25% | 0.498 | 0.483 |
+
+**Verdict: no arm adopted.** The rule was "mean val beats A0 by more than its
+seed std and the holdout agrees". A2 ties A0 (+0.001), A2′ is 0.010 below, A1 is
+below on its one seed, and pretraining does not help with fewer labels either.
+
+What the logs show:
+
+- Pretraining learns velocity across sessions (held-out behavior loss 0.96 → 0.68
+  in z-units) but barely moves the masked-spike loss (0.88 → 0.87), the same
+  plateau seen on one session.
+- A2 selects step 500 on every seed: the fine-tune peaks early and then drifts
+  back to where training from scratch ends up. The pretrained start is reached
+  faster, not exceeded.
+- In A2′ the new-neuron fitting stage looked flat in its log (0.83 → 0.84 from
+  step 100 to 500), but it had already done its work by step 100 (from 1.03).
+  What it learns does not help decoding; see the follow-up below.
+- Tier A is small: the four extra sessions add ~64 k windows from 275 units,
+  and three are other days of the same monkey and task. Whether more and more
+  varied data (Tiers B and C, a GPU job) changes this is still open.
+
+### Follow-up: why the new-neuron step failed, and a supervised version
+
+Diagnosis on the A2 seed-0 checkpoint (MC_Maze in the mix), masked-spike loss on
+MC_Maze windows: learned rows 0.845, rows shuffled between neurons 1.247, fresh
+random rows 1.017. So the pretrained model does use neuron identity. Re-learning
+MC_Maze's rows with the masked-spike step brings the loss back to 0.848 within
+100 steps, so the step does learn; but zero-shot holdout R² (no fine-tuning)
+falls from −1.46 to −2.62 by step 1,500. On the A2′ checkpoint the same step
+takes the loss from 1.027 to 0.839 and zero-shot R² goes from −0.40 to −0.43.
+The identities it finds explain *how often* neurons fire, not what movement they
+encode.
+
+Fix tried: `--unit-id-objective sup` trains only the new rows and session vector
+on the velocity labels of the fit trials (the ones fine-tuning uses next), 500
+steps. Results (A2′-sup, `cortex_xs_a2ps_*`):
+
+| | Scratch (A0) | A2′, masked-spike step | A2′, supervised step |
+|---|---|---|---|
+| All labels, 3 seeds | 0.695 ± 0.023 | 0.685 ± 0.011 | 0.651 ± 0.016 |
+| 25% of labels (seed 0) | 0.498 | 0.483 | 0.534 |
+| 10% of labels (seed 0) | 0.466 | 0.316 | 0.415 |
+
+With seed 0 only, the supervised step looked like it helped with few labels
+(25%: 0.534 vs scratch 0.498). Two more seeds and an early-stopped version
+(`--unit-id-eval-every 25 --unit-id-patience 4`, keeps the rows with the best
+holdout R²; `cortex_xs_a2pe_*`) settle it:
+
+| Val R², 3 seeds | Scratch (A0) | A2′, supervised step, early-stopped |
+|---|---|---|
+| All labels | 0.695 ± 0.023 | 0.654 ± 0.025 |
+| 25% of labels | 0.514 ± 0.012 | 0.507 ± 0.024 |
+| 10% of labels | 0.471 ± 0.010 | 0.320 ± 0.066 |
+
+- **Not memorisation.** With all labels the stage's holdout R² keeps rising to
+  step 400–500 (best 0.47–0.56 zero-shot, from −0.40), so it does not overfit;
+  that guess was wrong. With 10–25% of labels it stops at 150–275 steps.
+- **The seed-0 gain was noise.** Scratch at 25% averages 0.514 over 3 seeds.
+- **Label-scarce selection is unreliable.** The holdout is 17 trials at 10% and
+  43 at 25%. For the pretrained arm at 10%, holdout R² is 0.576 while val is 0.320,
+  so checkpoint and stopping choices are made on noise. Scratch's 10% curve
+  is flat enough that this matters less.
+
+**Verdict for the new-session arm: not adopted.** A Tier A-pretrained trunk
+is a worse starting point for an unseen session than random weights, however
+its neurons are introduced. A2 (MC_Maze in the mix) only ties scratch, so the
+shared weights carry little that MC_Maze decoding needs. Fixing the neuron
+step does not change that.
+
 ## Selected recipe
 
 Cortex-XS, 50 ms tokens, no extra regularisation:

@@ -29,9 +29,13 @@ auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
   a per-time-step readout (one behavior query per output bin) is the real version.
 - **Hyperparameters for 50 ms tokens.** Learning rate, steps and latent count were
   tuned for 5 ms. Sweep them on the holdout, as the baselines' were fixed in advance.
-- **Multi-session data.** The Perceiver's advantage over a GRU is unifying
-  sessions with different neurons; that, not one 137-neuron session, is where
-  masked-spike pretraining should pay off.
+- **Multi-session data.** Tier A (five NLB sessions, CPU) is done and gave no
+  gain: pretrained arms tie or trail training from scratch, also at 10% and 25%
+  of the labels ([log](benchmarks/training/experiments/README.md)). Tiers B and C
+  of [the design](docs/multi_session_pretraining.md) need a GPU and a larger
+  download; not worth a GPU yet: an unseen session fine-tuned from the Tier A trunk
+  is worse than training from scratch (0.654 vs 0.695; 0.320 vs 0.471 at 10%
+  of labels), with masked-spike, supervised and early-stopped neuron fitting alike.
 
 ## 3. Masked-spike self-supervision
 
@@ -39,7 +43,7 @@ Implemented: real `MaskedSpikeHead` (queries = neuron + time embeddings, query
 residual), `mask_spikes`, and `--pretrain-steps` / `--spike-loss-weight` in
 `scripts/train_benchmark.py`, on unlabelled windows that exclude every val/test
 trial. It trains (loss 1.00 → ~0.85) but gives no decoding gain on one session
-(item 2). Open: run it across sessions.
+(item 2), and across five NLB sessions it does not either (item 2).
 
 ## 4. Serving latency at batch 1–8
 

@@ -102,7 +102,7 @@ class CortexModel(nn.Module):
         out = {"behavior": self.behavior_head(latents)}
         if queries is not None and self.masked_spike_head is not None:
             qn, qt, qb = queries
-            q_tokens = self.tokenizer.neuron_emb(qn) + self.tokenizer.time_emb(qt)
+            q_tokens = self.tokenizer.unit_embedding(qn) + self.tokenizer.time_emb(qt)
             out["spike_logits"] = self.masked_spike_head(latents, q_tokens, qb)
         return out
 
@@ -163,3 +163,55 @@ def pack_events(flat: Tensor, batch_indices: Tensor) -> tuple[Tensor, Tensor]:
     tokens[rows, cols] = flat[order]
     mask[rows, cols] = True
     return tokens, mask
+
+
+def fold_session_embeddings(model: CortexModel) -> CortexModel:
+    """A single-session-format copy: each session vector added into its units' rows.
+
+    The result has no session table (num_sessions=0), so the fused tokenizer and
+    the serving path see an ordinary model, and its outputs are identical.
+    """
+    tok = model.tokenizer
+    if tok.session_emb is None:
+        return model
+    folded = CortexModel(model.config.model_copy(update={"num_sessions": 0}))
+    state = {k: v for k, v in model.state_dict().items() if k not in _SESSION_KEYS}
+    with torch.no_grad():
+        state["tokenizer.neuron_emb.weight"] = tok.neuron_emb.weight + tok.session_emb(
+            tok.get_buffer("unit_session")
+        )
+    folded.load_state_dict(state)
+    return folded
+
+
+def grow_embeddings(model: CortexModel, max_neurons: int, num_sessions: int) -> CortexModel:
+    """A copy with room for more neuron rows and sessions (e.g. a new fine-tuning session).
+
+    Existing rows and session vectors are copied unchanged. New neuron rows keep
+    the fresh model's random initialisation; each new session vector starts at
+    the mean of the existing ones (doc §2), so a new session begins at a shared,
+    learned offset rather than from noise.
+    """
+    old = model.config
+    if max_neurons < old.max_neurons or num_sessions < max(old.num_sessions, 1):
+        raise ValueError("grow_embeddings can only add rows and sessions")
+    grown = CortexModel(
+        old.model_copy(update={"max_neurons": max_neurons, "num_sessions": num_sessions})
+    )
+    new_state = grown.state_dict()
+    with torch.no_grad():
+        for k, v in model.state_dict().items():
+            if k == "tokenizer.neuron_emb.weight":
+                new_state[k][: v.shape[0]] = v
+            elif k == "tokenizer.session_emb.weight":
+                new_state[k][: v.shape[0]] = v
+                new_state[k][v.shape[0] :] = v.mean(0)
+            elif k == "tokenizer.unit_session":
+                new_state[k][: v.shape[0]] = v
+            else:
+                new_state[k] = v
+    grown.load_state_dict(new_state)
+    return grown
+
+
+_SESSION_KEYS = ("tokenizer.session_emb.weight", "tokenizer.unit_session")

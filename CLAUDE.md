@@ -12,6 +12,10 @@ You are building a real-time inference engine for transformer-based neural decod
 - 4x memory reduction via INT8 quantization with <1% accuracy regression
 - Greater than 80% GPU utilization at peak throughput
 
+## Talking to the User
+
+Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short.
+
 ## Core Engineering Principles
 
 1. **Profile before optimizing.** Never write a Triton kernel for an op that takes less than 5% of inference time. Always measure first, document the bottleneck, then optimize.
@@ -183,4 +187,4 @@ If any of those four checkpoints fails, the corresponding artifact (README, writ
 
 ## Current State
 
-All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol Cortex-XS with 50 ms tokens (the selected recipe, `make train-xs`) scores 0.705 ± 0.019 val R² over 3 seeds: above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter and masked-spike pretraining were tried and did not help (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
+All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol Cortex-XS with 50 ms tokens (the selected recipe, `make train-xs`) scores 0.705 ± 0.019 val R² over 3 seeds: above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter, masked-spike pretraining and multi-session pretraining on five NLB sessions (Tier A of `docs/multi_session_pretraining.md`) were tried and did not help (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
