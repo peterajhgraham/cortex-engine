@@ -50,3 +50,47 @@ def test_tokenizer_shape_validation() -> None:
     v = torch.zeros(10, dtype=torch.int64)
     with pytest.raises(ValueError, match="shape mismatch"):
         tok(n, t, v)
+
+
+def _tiny(per_dim: bool) -> CortexConfig:
+    return CORTEX_XS.model_copy(
+        update={"num_latents": 8, "num_layers": 1, "per_dim_readout": per_dim}
+    )
+
+
+def test_shared_readout_ties_behavior_dims_when_queries_match() -> None:
+    """The legacy shared readout cannot tell behaviour dims apart until the
+    queries' attention differs; the per-dim readout can from the first step.
+    This tie is what caused the seed-dependent training plateau."""
+    from cortex.models.cortex import BehaviorDecoder
+
+    latents = torch.randn(3, 8, CORTEX_XS.latent_dim)
+    for per_dim, tied in ((False, True), (True, False)):
+        torch.manual_seed(0)
+        head = BehaviorDecoder(_tiny(per_dim))
+        with torch.no_grad():
+            head.query[1] = head.query[0]
+            out = head(latents)
+        assert out.shape == (3, CORTEX_XS.behavior_dim)
+        assert torch.allclose(out[:, 0], out[:, 1]) is tied
+
+
+def test_per_dim_readout_off_by_default_for_old_checkpoints() -> None:
+    """A pickled config from before the field existed rebuilds with the shared
+    readout, so its (1, d) out_proj weight still loads strictly."""
+    from types import SimpleNamespace
+
+    from cortex.models.config import config_from_checkpoint
+    from cortex.models.cortex import load_weights
+
+    fields = _tiny(False).model_dump()
+    del fields["per_dim_readout"]
+    config = config_from_checkpoint(SimpleNamespace(**fields))
+    assert config.per_dim_readout is False
+    old = CortexModel(_tiny(False)).state_dict()
+    assert old["behavior_head.out_proj.weight"].shape == (1, CORTEX_XS.latent_dim)
+    load_weights(CortexModel(config), old)
+    import pytest
+
+    with pytest.raises(RuntimeError):
+        load_weights(CortexModel(_tiny(True)), old)

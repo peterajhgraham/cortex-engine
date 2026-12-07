@@ -12,9 +12,30 @@ from cortex.models.perceiver import PerceiverEncoder, attend
 from cortex.models.tokenizer import SpikeTokenizer
 
 
+class PerDimReadout(nn.Module):
+    """Project each behaviour query's output with its own weight vector.
+
+    weight: (behavior_dim, d), initialised like nn.Linear(d, 1).
+    """
+
+    def __init__(self, behavior_dim: int, d: int) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(behavior_dim, d))
+        bound = d**-0.5
+        nn.init.uniform_(self.weight, -bound, bound)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """(B, behavior_dim, d) -> (B, behavior_dim, 1)"""
+        return torch.einsum("bnd,nd->bn", x, self.weight).unsqueeze(-1)
+
+
 class BehaviorDecoder(nn.Module):
     """One learned query per behavioral dimension attends to the latents and
-    is projected to a scalar."""
+    is projected to a scalar.
+
+    With config.per_dim_readout each dimension has its own projection;
+    otherwise one projection is shared (the layout of older checkpoints).
+    """
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()
@@ -24,7 +45,11 @@ class BehaviorDecoder(nn.Module):
         self.norm = nn.LayerNorm(d)
         self.q_proj = nn.Linear(d, d, bias=False)
         self.kv_proj = nn.Linear(d, 2 * d, bias=False)
-        self.out_proj = nn.Linear(d, 1, bias=False)
+        self.out_proj: nn.Module = (
+            PerDimReadout(config.behavior_dim, d)
+            if config.per_dim_readout
+            else nn.Linear(d, 1, bias=False)
+        )
 
     def forward(self, latents: Tensor) -> Tensor:
         """(B, L, D) -> (B, behavior_dim)"""
