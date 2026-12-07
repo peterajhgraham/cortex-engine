@@ -31,8 +31,12 @@ or mis-measured, kept for the record.
 | Decoding | Sliding-window R² ≈ 0 (all models) | — | — | superseded: loader misalignment bug | [training](benchmarks/training/results.md) |
 | Serving | Cortex-S naive / scheduler throughput, c=8 | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S scheduler p50 / p99, c=8 | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-XS naive / scheduler, c=8 | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-XS naive / scheduler, c=8, 5 ms batch timeout | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S batch-1 forward | ≈ 3.9 ms | A10 | derived | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-XS `/stream` round trip p50 / p99, 1 session, MC_Maze windows, 5 ms batch timeout | 30.4 / 55.5 ms | 4-core CPU | measured, slower container day | [stream cache](benchmarks/profiling/stream_cache.md) |
+| Serving | Same, paired same session: 5 ms timeout vs 0 (new default) | 18.5–18.6 / 24.7–29.7 vs **13.6 / 21.3 ms** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
+| Serving | Cortex-XS scheduler throughput c=8, 5 ms vs 0 timeout (paired) | 147–157 vs **173–185 req/s** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
+| Serving | Exact per-token K/V cache, saving per window (Cortex-XS) | 0.25–0.35 ms of 10 ms (cache removed) | 4-core CPU | measured | [stream cache](benchmarks/profiling/stream_cache.md) |
 | Serving | Cortex-S p99 through scheduler | — | A10 | pending | [serving](benchmarks/serving/results.md) |
 | Serving | "255 req/s, p99 ≈ 28 ms" | — | A10 | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
 | Kernel | Sparse cross-attn vs SDPA | 0.27–0.9×; 1.57× at one shape | A10 | measured | [kernels](benchmarks/kernels/results.md) |

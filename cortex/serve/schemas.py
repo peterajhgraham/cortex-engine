@@ -46,6 +46,8 @@ class HealthResponse(BaseModel):
     model_loaded: bool = Field(..., description="True only when trained weights are loaded")
     weights_source: str = Field(..., description="checkpoint | random | none")
     queue_depth: int
+    input_bin_ms: int | None = Field(None, description="Width of a request time_bin")
+    token_bin_ms: int | None = Field(None, description="Model token width; input is re-binned")
 
 
 class StreamFrame(BaseModel):
