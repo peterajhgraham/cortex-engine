@@ -119,6 +119,66 @@ None of it closes the gap to the GRU (0.725 ± 0.007). What it does show:
   (initialisation of the latents and cross-attention, input normalisation),
   not more sweeps of the knobs above.
 
+## The early plateau: cause and fix (2026-12-07)
+
+**Diagnosis.** `plateau/diag.py` trains the e14 model (32 latents, 2 layers,
+1,000 steps) and logs, every 50 steps, train loss, cross-attention entropy
+and per-module gradient norms. Holdout only; val is never read. Three
+findings on the base model:
+
+- The behaviour head's `query` and `q_proj` gradients are ~0 (< 0.005 while
+  the total is 20–60). Both start at small scale, so the logits they produce
+  are ~0 and stay there: each behaviour query attends uniformly to the latents.
+- Every query was projected by one shared `out_proj` (`Linear(d, 1)`). With
+  uniform attention both queries read the same vector, so **vx and vy were
+  predicted identical** until that symmetry broke.
+- Cross-attention stays near uniform (entropy 0.85–0.9 of the maximum), and
+  the latents start at std 0.02, so they are near-copies of each other too.
+
+Train loss sat at ~0.5 until step 700–750 on all three seeds.
+
+**Fix.** `CortexConfig.per_dim_readout`: one readout vector per behaviour
+dimension (`PerDimReadout`, weight `(behavior_dim, d)`). Variants on the same
+model, 3 seeds (`plateau/*.json`):
+
+| Variant | Step loss < 0.3 | Holdout R² at step 500 | Holdout R² at step 1,000 |
+|---|---|---|---|
+| base | 700, 700, 750 | 0.574, 0.570, 0.597 | 0.717 |
+| embeddings at std 1 | 550, 750, 600 | 0.724, 0.420, 0.683 | 0.709 |
+| latents at std 1 | 550, 500, 450 | 0.722, 0.650, 0.718 | 0.723 |
+| **per-dim readout** | **350, 300, 350** | **0.773, 0.681, 0.724** | 0.721 |
+| per-dim + latents std 1 | 350, 350, 350 | 0.729, 0.681, 0.689 | 0.719 |
+| per-dim + latents + queries std 1 | 350, 350, 350 | 0.754, 0.696, 0.741 | 0.724 |
+
+The per-dim readout alone halves the plateau on every seed. The init-scale
+changes add nothing on top of it. The flag is off by default, so every
+existing checkpoint loads with the shared readout; `--per-dim-readout`
+turns it on. With the flag off, training reproduces e17 seed 0's eval log
+exactly.
+
+**Effect on the official runs** (`train_benchmark.py`, 3 seeds, holdout
+selection):
+
+| Run | Change | Holdout R² (selects) | Val R² | CPU s/run |
+|---|---|---|---|---|
+| e17_lat32l2_s1000 | shared readout | 0.728 | 0.704 ± 0.007 | 90 |
+| **e20_pd_lat32l2_s1000** | **e17 + per-dim readout** | **0.744** | **0.702 ± 0.008** | 115 |
+| e21_pd_lat32l2 | e14 (2,000 steps) + per-dim | 0.721 | 0.686 ± 0.023 | 192 |
+| e22_pd_xs | e6 (full XS) + per-dim | 0.736 | 0.679 ± 0.030 | 916 |
+| e19_refit_all | e17 refit on all train | — | 0.674 ± 0.065 (worst seed 0.600) | 78 |
+| e23_pd_refit_all | e20 refit on all train | — | 0.700 ± 0.026 (worst seed 0.680) | 98 |
+
+**What this shows.**
+- **The plateau is fixed.** Training fits faster and more reliably, and the
+  all-train refit no longer loses a seed to it (worst seed 0.680, was 0.600).
+- **Val R² does not improve.** e20 has the best holdout R² of any run, but its
+  val R² equals e17's. With the plateau gone the larger models peak sooner
+  and then overfit (e22 selects steps 500, 750 and 1,500 of 2,000, with val
+  falling after its peak on every seed). The 172-trial
+  holdout also ranks these configurations less reliably than val does.
+- **The plateau was not what kept Cortex below the GRU.** The gap
+  (0.725 vs ~0.70) is generalisation from 1,549–1,721 trials, not optimisation.
+
 ## Selected recipe
 
 Cortex-XS, 50 ms tokens, no extra regularisation:
