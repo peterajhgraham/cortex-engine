@@ -7,6 +7,10 @@ no copy/compute overlap yet: the scheduler waits for each batch before forming
 the next.
 
 Payload: {"request_id": str, "events": [{"neuron_id", "time_bin", "value"}, ...]}
+Requests always use the API's native time bins. A checkpoint trained on coarser
+tokens (its protocol's token_bin_ms) gets each window re-binned the way training
+did it: raw counts summed per (neuron, coarse bin), then clipped to the top value
+bucket (cortex.data.nlb.rebin + events_from_bin_matrix).
 Result:  {"request_id": str, "behavior": [float] * behavior_dim, "inference_ms": float}
 """
 
@@ -15,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -42,6 +47,23 @@ def load_model(
 ) -> nn.Module:
     """Build a CortexModel in eval mode, optionally loading weights strictly.
 
+    See load_model_with_protocol, which also returns the checkpoint's training
+    protocol; this drops it.
+    """
+    return load_model_with_protocol(config, checkpoint_path, device)[0]
+
+
+def load_model_with_protocol(
+    config: CortexConfig,
+    checkpoint_path: str | None = None,
+    device: torch.device | None = None,
+) -> tuple[nn.Module, dict[str, Any]]:
+    """Build a CortexModel in eval mode and return it with the checkpoint's protocol.
+
+    The protocol is the dict train_benchmark saves next to the weights (window,
+    token_bin_ms, ...); it is empty for random weights and for checkpoints that
+    carry none.
+
     `checkpoint_path` may be a .pt file or a training checkpoint directory.
     If it is given it must exist: a typo must never silently serve random
     weights. Without it the model keeps its random init (latency tests only).
@@ -55,7 +77,7 @@ def load_model(
     model = CortexModel(config).to(device).eval()
     if checkpoint_path is None:
         log.warning("model_random_weights", detail="no checkpoint; predictions are meaningless")
-        return model
+        return model, {}
 
     path = Path(checkpoint_path)
     if path.is_dir() and not (path / "checkpoint.pt").exists() and (path / "shards").exists():
@@ -78,8 +100,41 @@ def load_model(
             )
     payload = torch.load(path, map_location=device, weights_only=False)
     load_weights(model, unwrap_state_dict(payload))
-    log.info("checkpoint_loaded", path=str(path), device=str(device))
-    return model
+    protocol = payload.get("protocol") if isinstance(payload, dict) else None
+    log.info("checkpoint_loaded", path=str(path), device=str(device), protocol=protocol)
+    return model, dict(protocol or {})
+
+
+def rebin_factor(protocol: dict[str, Any], input_bin_ms: int) -> int:
+    """Native API time bins per model token for a checkpoint's protocol.
+
+    Raises:
+        ValueError: the checkpoint's token width is not a multiple of the API bin.
+    """
+    token_bin_ms = int(protocol.get("token_bin_ms") or input_bin_ms)
+    if token_bin_ms % input_bin_ms:
+        raise ValueError(
+            f"checkpoint token_bin_ms={token_bin_ms} is not a multiple of the "
+            f"API's input bin ({input_bin_ms} ms)"
+        )
+    return token_bin_ms // input_bin_ms
+
+
+def rebin_events(events: list[dict[str, int]], factor: int) -> list[dict[str, int]]:
+    """Coarsen native-bin events by `factor`: sum raw values per (neuron, coarse bin).
+
+    Values are summed before any clipping, matching nlb.rebin on the count
+    matrix. Zero-valued events are dropped, as training only emits nonzero bins.
+    Output is sorted by (time_bin, neuron_id).
+    """
+    if factor == 1:
+        return events
+    summed: defaultdict[tuple[int, int], int] = defaultdict(int)
+    for ev in events:
+        summed[(ev["time_bin"] // factor, ev["neuron_id"])] += ev["value"]
+    return [
+        {"neuron_id": n, "time_bin": t, "value": v} for (t, n), v in sorted(summed.items()) if v > 0
+    ]
 
 
 class InferenceWorker:
@@ -91,11 +146,15 @@ class InferenceWorker:
         config: CortexConfig,
         device: torch.device,
         max_batch_size: int = 32,
+        time_rebin: int = 1,
     ) -> None:
+        if time_rebin < 1:
+            raise ValueError(f"time_rebin must be >= 1, got {time_rebin}")
         self.model = model
         self.config = config
         self.device = device
         self.max_batch_size = max_batch_size
+        self.time_rebin = time_rebin  # native API bins per model token
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
         # torch.cuda.Stream is untyped in some stub versions; bind through Any.
         stream_cls: Any = torch.cuda.Stream
@@ -124,10 +183,9 @@ class InferenceWorker:
                 raise ValueError(
                     f"event {i}: neuron_id={ev['neuron_id']} outside [0, {cfg.max_neurons})"
                 )
-            if not 0 <= ev["time_bin"] < cfg.max_time_bins:
-                raise ValueError(
-                    f"event {i}: time_bin={ev['time_bin']} outside [0, {cfg.max_time_bins})"
-                )
+            limit = cfg.max_time_bins * self.time_rebin  # in native bins
+            if not 0 <= ev["time_bin"] < limit:
+                raise ValueError(f"event {i}: time_bin={ev['time_bin']} outside [0, {limit})")
             if ev["value"] < 0:
                 raise ValueError(f"event {i}: value={ev['value']} must be >= 0")
 
@@ -152,8 +210,9 @@ class InferenceWorker:
         for p in payloads:
             self.validate_events(p["events"])
 
-        nonempty = [i for i, p in enumerate(payloads) if p["events"]]
-        outputs = self._forward([payloads[i]["events"] for i in nonempty]) if nonempty else []
+        windows = [rebin_events(p["events"], self.time_rebin) for p in payloads]
+        nonempty = [i for i, w in enumerate(windows) if w]
+        outputs = self._forward([windows[i] for i in nonempty]) if nonempty else []
         behavior = dict(zip(nonempty, outputs, strict=True))
 
         inference_ms = (time.perf_counter() - t0) * 1000

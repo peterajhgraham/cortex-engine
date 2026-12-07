@@ -70,15 +70,26 @@ def main() -> None:
         "CORTEX_LOG_LEVEL": "WARNING",
     }
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "cortex.serve.app:app"]
-        + ["--port", str(PORT), "--log-level", "warning"],
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "cortex.serve.app:app",
+            "--port",
+            str(PORT),
+            "--log-level",
+            "warning",
+        ],
         env=env,
     )
     try:
         print(f"Starting server on {BASE} (Cortex-{env['CORTEX_MODEL'].upper()}) ...")
         _wait_ready(proc)
         health = httpx.get(f"{BASE}/health").json()
-        print(f"Ready. weights={health['weights_source']}  queue_depth={health['queue_depth']}")
+        print(
+            f"Ready. weights={health['weights_source']}  "
+            f"tokens={health['token_bin_ms']} ms (input {health['input_bin_ms']} ms bins)"
+        )
 
         print("\nREST /decode, one 600 ms window (256 spike events):")
         body = {"request_id": "demo-1", "session_id": "demo", "events": _window(1)}

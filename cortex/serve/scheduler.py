@@ -1,9 +1,15 @@
 """Continuous-batching scheduler (torch-free).
 
 Requests wait in a priority queue ordered by deadline (earliest first). The
-loop takes one request, keeps draining for up to `batch_timeout_ms` or until
-`max_batch_size`, runs the batch on the worker, and resolves each caller's
-future with its result.
+loop takes one request plus everything queued behind it (up to
+`max_batch_size`), optionally waits up to `batch_timeout_ms` for more, runs
+the batch on the worker, and resolves each caller's future with its result.
+
+The default timeout is 0: batches form from what arrived while the previous
+batch ran, and a lone request (one live stream) is never held back. On a
+4-core CPU this was both faster for a single stream (about 7 ms per frame)
+and higher-throughput at concurrency 8 than a 5 ms wait
+(benchmarks/serving/results.md).
 
 Spike decoding is a one-shot forward pass per window, not autoregressive, so
 batching is purely for throughput: there are no per-request decode cursors as
@@ -78,7 +84,7 @@ class Scheduler:
         worker: BatchWorker,
         max_batch_size: int = 32,
         max_queue_size: int = 256,
-        batch_timeout_ms: float = 5.0,
+        batch_timeout_ms: float = 0.0,
         default_deadline_ms: float = 30.0,
         request_timeout_ms: float = 2000.0,
     ) -> None:
@@ -161,11 +167,18 @@ class Scheduler:
         self._stop.set()
 
     async def _collect_batch(self) -> list[Request]:
-        """Wait (100 ms watchdog) for one request, then drain for batch_timeout."""
+        """Wait (100 ms watchdog) for one request, take everything already
+        queued, then keep collecting for up to batch_timeout.
+
+        With batch_timeout_ms=0 nothing waits, but requests that queued while
+        the previous batch ran still go out together.
+        """
         try:
             batch = [await asyncio.wait_for(self.queue.get(), timeout=0.1)]
         except TimeoutError:
             return []
+        while len(batch) < self.max_batch_size and not self.queue.empty():
+            batch.append(self.queue.get_nowait())
         deadline = time.monotonic() + self.batch_timeout_s
         while len(batch) < self.max_batch_size and (remaining := deadline - time.monotonic()) > 0:
             try:
@@ -191,8 +204,13 @@ class Scheduler:
                 raise RuntimeError(
                     f"worker returned {len(results)} results for a batch of {len(batch)}"
                 )
-        # Batch-isolation boundary: whatever the worker raised (CUDA error, bad
-        # payload, bug) goes to this batch's callers unchanged; the loop survives.
+        # Deliberately broad (an exception to the "catch specific exceptions" rule):
+        # this is the batch-isolation boundary. The worker can fail in ways we cannot
+        # enumerate (CUDA errors, OOM, a malformed payload, a plain bug), and letting
+        # any of them escape would kill run() and strand every queued request. So the
+        # error is logged, counted, and handed to this batch's callers as WorkerError
+        # (original on __cause__); the loop keeps serving. BaseException
+        # (CancelledError, KeyboardInterrupt) is not caught, so shutdown still works.
         except Exception as exc:
             log.error("worker_error", error=repr(exc), batch_size=len(batch))
             ERROR_COUNTER.labels(error_type="worker_error").inc()

@@ -11,6 +11,7 @@ Optional: about 30 minutes on one A10, no code changes. Nothing else in this lis
 - `make bench-serving`, then the same at concurrency 32: real p99 through the scheduler.
   This settles whether the 30 ms SLO holds with batching.
 - `make bench-kernels`: fills the new `sdpa_masked_ms` column.
+- `load_test.py --batch-timeout-ms 0` and `5` side by side: the new default of 0 was chosen on CPU.
 
 ## 2. Close the gap to the baselines
 
@@ -51,12 +52,26 @@ Triton kernel loses to vendor libraries there. Try `torch.compile(mode="reduce-o
 CUDA graphs with bucketed event counts before writing more kernels. A pipelined
 scheduler (form batch N+1 while batch N runs) would give the CUDA streams something to overlap.
 
-## 5. Streaming cache in the request path
+## 5. Streaming latency outside the model
 
-`StreamingEmbeddingCache` is tested in isolation but no request uses it. It also stores
-tokenizer embeddings, which are cheap (the tokenizer is about 1% of the forward pass). The cost
-is in cross-attention, so caching per-event K/V projections is where the win would be.
-Either wire it in with a hit-rate benchmark or remove it.
+**Streaming cache: removed (2026-11-30, [profile](benchmarks/profiling/stream_cache.md)).**
+On real MC_Maze streams through the Cortex-XS checkpoint, the tokenizer is 0.7% of the batch-1
+forward and cross-attention K/V projection is 2.6%. Tokens use window-relative time bins, so a
+spike's K/V changes when the window slides. Only 21.5% of tokens repeat from the previous window.
+An exact precomputed K/V table (25.7 MB, every lookup a hit) saves 0.25–0.35 ms of 10 ms, about 1%
+of the 30 ms `/stream` round trip. The cache, its tests, its two gauges and their dashboard panels
+are gone.
+
+The same run showed where `/stream` time actually goes. Both follow-ups are closed
+(2026-12-05, [serving results](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)):
+
+- **Batch timeout: default now 0.** `batch_timeout_ms=0` used to disable batching entirely
+  (a bug: queued requests were left behind). With that fixed, 0 beats the old 5 ms everywhere
+  it was measured on CPU: the `/stream` round trip falls from about 19 ms to 14 ms, and Cortex-XS
+  throughput at c=8 rises from 147–157 to 173–185 req/s.
+- **In-server worker time** is CPU intra-op threads waking up between paced frames (12 ms paced
+  against 7 ms back-to-back, in or out of the server). It is not a scheduler or event-loop problem,
+  and no thread setting fixed it.
 
 ## 6. True INT8 matmul
 
