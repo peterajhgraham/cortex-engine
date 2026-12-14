@@ -113,8 +113,16 @@ def load_model_with_protocol(
     stored = meta.get("config")
     if stored is not None:
         built = config_from_checkpoint(stored, default=config)
-        if built.model_dump(exclude={"use_kernels"}) != config.model_dump(exclude={"use_kernels"}):
-            log.warning("checkpoint_config_differs_from_preset", checkpoint=built.model_dump())
+        preset, ckpt = config.model_dump(), built.model_dump()
+        # Expected for recipes that resize the preset (e.g. `make train-xs`):
+        # the checkpoint's architecture wins, so log what differs.
+        changed = {
+            k: {"preset": preset[k], "checkpoint": v}
+            for k, v in ckpt.items()
+            if k != "use_kernels" and preset[k] != v
+        }
+        if changed:
+            log.info("checkpoint_config_differs_from_preset", changed=changed)
         config = built.model_copy(update={"use_kernels": config.use_kernels})
     model = CortexModel(config).to(device).eval()
     load_weights(model, unwrap_state_dict(payload))

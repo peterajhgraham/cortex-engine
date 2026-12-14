@@ -24,14 +24,18 @@ Every number below links to a script that reproduces it. Where a result is negat
 | Vanilla Transformer (3.2 M params, 3 seeds) | 0.700 ± 0.022 | 0.646 ± 0.030 |
 | Vanilla Transformer, 50 ms bins (3 seeds) | 0.711 ± 0.012 | — |
 | Cortex-S (24.8 M params), 5 ms / 50 ms tokens | 0.623 / 0.631 | 0.597 (5 ms) |
-| **Cortex-XS (4.8 M params), 50 ms tokens (3 seeds)** | **0.705 ± 0.019** | — |
+| **Cortex-XS, 32 latents × 2 layers (2.4 M params), 50 ms tokens (3 seeds)** | **0.702 ± 0.007** | — |
+| Cortex-XS (4.8 M params), 50 ms tokens (3 seeds) | 0.705 ± 0.019 | — |
 
 **Cortex beats the linear decoder now, but not the GRU.** With 5 ms tokens both
 Cortex sizes scored below every baseline (XS 0.617, S 0.623). Regularisation,
 target jitter and masked-spike pretraining did not fix that ([experiment
 log](benchmarks/training/experiments/README.md)). Coarser time tokens did: with
 50 ms tokens Cortex-XS reaches 0.705 ± 0.019, above the Wiener filter (0.671)
-on every seed. The baselines gain from the same 50 ms bins (GRU 0.725), so most
+on every seed. The selected recipe (`make train-xs`) cuts it to 32 latents and
+2 layers with one readout per velocity dimension: level on val (0.702 ± 0.007),
+best on the holdout that selects it, half the parameters, a third of the seed
+spread and ~9× less training time. The baselines gain from the same 50 ms bins (GRU 0.725), so most
 of the gain is the input representation, and a 0.5 M-parameter GRU still leads
 by about one seed std. The 5× larger Cortex-S stays at 0.631: with 1,721
 training trials, capacity is not the constraint. The earlier "0.60 vs 0.48" came
@@ -73,8 +77,9 @@ against an eager reference, not SDPA.
 | INT8 W8A8 (calibrated, fake-quant) | 0.5973 | +0.02% | 27.8 MB |
 
 Passes the <1% R² budget with a wide margin, and holds on the current best model:
-Cortex-XS with 50 ms tokens scores 0.7096 (weight-only) and 0.7100 (W8A8) against
-bf16 0.7096, in 6.2 MB instead of 19.3 MB ([details](benchmarks/quantization/results_causal_xs_tok50.md)). Memory savings are for storage only:
+the selected Cortex-XS scores 0.7071 (weight-only) and 0.7072 (W8A8) against
+bf16 0.7067, in 3.7 MB instead of 9.8 MB ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md);
+the 4.8 M XS: 0.7096 / 0.7100 vs 0.7096, [details](benchmarks/quantization/results_causal_xs_tok50.md)). Memory savings are for storage only:
 dequantizing in the forward pass means no runtime speedup until an INT8 GEMM is wired in.
 
 ## Architecture
@@ -124,7 +129,7 @@ make docker-up                      # engine + Prometheus + Grafana
 
 ![make demo on CPU with the trained Cortex-XS checkpoint](docs/figures/demo.gif)
 
-<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS, 50 ms tokens); re-record with `make demo-gif`.</sub>
+<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS selected recipe, 2.4 M params, 50 ms tokens); re-record with `make demo-gif`.</sub>
 
 `make help` lists every target.
 

@@ -80,21 +80,22 @@ representation, not the architecture.
 Starting point: e6_tok50 (holdout 0.719, val 0.705 ± 0.019 over 3 seeds). The
 training curves showed val peaking near step 1,000 and decaying after, and a
 seed std almost three times the GRU's. Each row is 3 seeds (0, 1, 2), 50 ms
-tokens, everything else as e6. Flags: `--ema-decay`, `--num-latents`,
+tokens, everything else as e6; ± is the seed std (ddof=0, as in
+`../trial_aligned_causal.json`). Flags: `--ema-decay`, `--num-latents`,
 `--num-layers`, `--lr`, `--max-steps`, `--holdout-frac` (all opt-in; the
 defaults reproduce e6 exactly, checked on seed 0 at every eval step).
 
 | Run | Change vs e6 | Params | Holdout R² (selects) | Val R² | CPU s/run |
 |---|---|---|---|---|---|
 | e6_tok50 | none | 4.83 M | 0.719 | 0.705 ± 0.019 | ~1,000 |
-| e12_ema999 | weight EMA, decay 0.999 | 4.83 M | 0.621 | 0.627 ± 0.062 | 750 |
-| e13_lat32 | 32 latents (from 128) | 4.80 M | 0.722 | 0.701 ± 0.007 | 258 |
-| e14_lat32l2 | 32 latents, 2 layers (from 5) | 2.44 M | 0.726 | 0.702 ± 0.016 | 166 |
-| e15_lr1e4 | lr 1e-4 | 4.83 M | 0.706 | 0.687 ± 0.017 | 673 |
-| e16_lr1e3 | lr 1e-3 | 4.83 M | 0.684 | 0.653 ± 0.021 | 798 |
-| **e17_lat32l2_s1000** | **e14, 1,000 steps (warmup 100)** | **2.44 M** | **0.728** | **0.704 ± 0.007** | **90** |
-| e18_lat32l2_s1500 | e14, 1,500 steps (warmup 150) | 2.44 M | 0.727 | 0.693 ± 0.008 | 122 |
-| e19_refit_all | e17 refit on all 1,721 train trials, last step kept | 2.44 M | — | 0.674 ± 0.065 | 78 |
+| e12_ema999 | weight EMA, decay 0.999 | 4.83 M | 0.621 | 0.627 ± 0.050 | 750 |
+| e13_lat32 | 32 latents (from 128) | 4.80 M | 0.722 | 0.701 ± 0.006 | 258 |
+| e14_lat32l2 | 32 latents, 2 layers (from 5) | 2.44 M | 0.726 | 0.702 ± 0.013 | 166 |
+| e15_lr1e4 | lr 1e-4 | 4.83 M | 0.706 | 0.687 ± 0.014 | 673 |
+| e16_lr1e3 | lr 1e-3 | 4.83 M | 0.684 | 0.653 ± 0.017 | 798 |
+| **e17_lat32l2_s1000** | **e14, 1,000 steps (warmup 100)** | **2.44 M** | **0.728** | **0.704 ± 0.006** | **90** |
+| e18_lat32l2_s1500 | e14, 1,500 steps (warmup 150) | 2.44 M | 0.727 | 0.693 ± 0.006 | 122 |
+| e19_refit_all | e17 refit on all 1,721 train trials, last step kept | 2.44 M | — | 0.674 ± 0.053 | 78 |
 
 None of it closes the gap to the GRU (0.725 ± 0.007). What it does show:
 
@@ -161,12 +162,12 @@ selection):
 
 | Run | Change | Holdout R² (selects) | Val R² | CPU s/run |
 |---|---|---|---|---|
-| e17_lat32l2_s1000 | shared readout | 0.728 | 0.704 ± 0.007 | 90 |
-| **e20_pd_lat32l2_s1000** | **e17 + per-dim readout** | **0.744** | **0.702 ± 0.008** | 115 |
-| e21_pd_lat32l2 | e14 (2,000 steps) + per-dim | 0.721 | 0.686 ± 0.023 | 192 |
-| e22_pd_xs | e6 (full XS) + per-dim | 0.736 | 0.679 ± 0.030 | 916 |
-| e19_refit_all | e17 refit on all train | — | 0.674 ± 0.065 (worst seed 0.600) | 78 |
-| e23_pd_refit_all | e20 refit on all train | — | 0.700 ± 0.026 (worst seed 0.680) | 98 |
+| e17_lat32l2_s1000 | shared readout | 0.728 | 0.704 ± 0.006 | 90 |
+| **e20_pd_lat32l2_s1000** | **e17 + per-dim readout** | **0.744** | **0.702 ± 0.007** | 115 |
+| e21_pd_lat32l2 | e14 (2,000 steps) + per-dim | 0.721 | 0.686 ± 0.019 | 192 |
+| e22_pd_xs | e6 (full XS) + per-dim | 0.736 | 0.679 ± 0.025 | 916 |
+| e19_refit_all | e17 refit on all train | — | 0.674 ± 0.053 (worst seed 0.600) | 78 |
+| e23_pd_refit_all | e20 refit on all train | — | 0.700 ± 0.021 (worst seed 0.680) | 98 |
 
 **What this shows.**
 - **The plateau is fixed.** Training fits faster and more reliably, and the
@@ -179,13 +180,27 @@ selection):
 - **The plateau was not what kept Cortex below the GRU.** The gap
   (0.725 vs ~0.70) is generalisation from 1,549–1,721 trials, not optimisation.
 
-## Selected recipe
+## Selected recipe (since 2026-12-14: e20)
 
-Cortex-XS, 50 ms tokens, no extra regularisation:
-`python scripts/train_benchmark.py --model xs --token-bin-ms 50 --seed {0,1,2}`.
-Checkpoints `../cortex_xs_tok50_seed{0,1,2}_final.pt` (19 MB each) and
-`../cortex_s_tok50_seed0_final.pt` (99 MB) are stored with git-lfs: after
-cloning, `make checkpoints` fetches them (SHA-256 is the LFS object id). They are
-scored officially in `../trial_aligned_causal.md`. INT8 on seed 0:
-weight-only 0.7096 and W8A8 0.7100 vs bf16 0.7096
-(`../../quantization/results_causal_xs_tok50.md`).
+Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one
+readout per velocity dimension, 50 ms tokens, 1,000 steps with 100 warmup,
+holdout selection every 250 steps. It is `make train-xs SEED={0,1,2}`, about
+two minutes per seed on a 4-core CPU, and reproduces e20 exactly.
+
+Why it replaced e6: it has the best holdout R² of any recipe (0.744 vs
+0.719), which is the selection rule. On val it is level with e6, 0.702 ±
+0.007 vs 0.705 ± 0.019 (the difference is well inside e6's seed spread), with
+a third of the seed spread, half the parameters and ~9× less training time.
+It does not close the gap to the GRU.
+
+Checkpoints `../cortex_xs_l32l2_tok50_seed{0,1,2}_final.pt` (9.8 MB each) are
+stored with git-lfs (`make checkpoints` fetches them) and scored officially in
+`../trial_aligned_causal.md`: 0.7069, 0.7077, 0.6927. INT8 on seed 0:
+weight-only 0.7071 and W8A8 0.7072 vs bf16 0.7067, in 3.7 MB
+(`../../quantization/results_causal_xs_l32l2_tok50.md`).
+
+The previous recipe (e6, the full XS preset, 2,000 steps) stays in the repo
+because the profiling, streaming-cache and quantization reports were measured
+on it: `../cortex_xs_tok50_seed{0,1,2}_final.pt` (19 MB each, val 0.7095,
+0.6803, 0.7254; INT8 in `../../quantization/results_causal_xs_tok50.md`).
+Cortex-S, `../cortex_s_tok50_seed0_final.pt` (99 MB), scores 0.631.

@@ -32,6 +32,8 @@ DEFAULT_OUT = ROOT / "docs" / "figures" / "hero_r2.png"
 # Reference categorical palette, slots 1-2 (validated adjacent pair).
 BIN_COLOR = {5: "#257de0", 50: "#f47230"}
 TEXT, TEXT_2, GRID = "#191919", "#666666", "#e6e6e6"
+# Checkpoints of the selected recipe (`make train-xs`); their value labels are bold.
+SELECTED = "cortex_xs_l32l2_tok50_seed"
 
 
 @dataclass
@@ -48,7 +50,11 @@ class Point:
 
 
 def collect(d: dict[str, Any]) -> dict[str, dict[int, Point]]:
-    """model label -> input bin (ms) -> seed values, in display order."""
+    """model label -> input bin (ms) -> seed values, in display order.
+
+    Cortex rows are labelled by model and size, so the selected recipe and the
+    larger XS it replaced are separate rows.
+    """
     rows: dict[str, dict[int, Point]] = defaultdict(dict)
 
     def seeds(entry: dict[str, Any]) -> list[float]:
@@ -68,8 +74,17 @@ def collect(d: dict[str, Any]) -> dict[str, dict[int, Point]]:
     return rows
 
 
+def selected_label(d: dict[str, Any]) -> str | None:
+    """The row label of the selected recipe's checkpoints, if they were scored."""
+    for c in d["cortex"]:
+        if SELECTED in c.get("checkpoint", ""):
+            return f"{c['model']}\n({c['params_M']:.1f} M)"
+    return None
+
+
 def render(d: dict[str, Any], out: Path) -> None:
     rows = collect(d)
+    selected = selected_label(d)
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "svg.hashsalt": "0"})
     fig, ax = plt.subplots(figsize=(9, 4.6), dpi=150)
     fig.patch.set_facecolor("white")
@@ -96,7 +111,7 @@ def render(d: dict[str, Any], out: Path) -> None:
                 va="center",
                 fontsize=8.5,
                 color=TEXT,
-                weight="bold" if label.startswith("Cortex-XS") and bin_ms == 50 else "normal",
+                weight="bold" if label == selected else "normal",
             )
 
     wm = d["wiener_mean_rate"]["r2"]
