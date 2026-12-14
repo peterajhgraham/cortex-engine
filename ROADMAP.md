@@ -36,11 +36,21 @@ variance: a loss plateau whose escape time depends on the seed. What is left:
   optimisation. Since 2026-12-14 this model (e20) is the selected recipe,
   `make train-xs`: best holdout R², level on val, half the parameters.
 
-- **Generalisation from ~1.7k trials.** Untested ideas, cheap now that a run
-  takes two minutes: seed ensembles, scored against equally ensembled
-  baselines (is the remaining gap variance?); time-ordered latents, the
+- **Seed ensembles: done (2026-12-14, [results](benchmarks/training/ensemble_causal.md)).**
+  Averaging 3 seeds lifts every model and Cortex most (4.83 M XS 0.705 → 0.749;
+  GRU 0.725 → 0.741). A paired bootstrap over the 574 val trials shows that no
+  difference between the neural models, ensembled or not, is resolvable: the
+  single-model Cortex − GRU gap (−0.022) has a 95% interval of −0.051 to +0.007.
+  Differences under ~0.03 R² are val-set noise on MC_Maze.
+- **A test set that can resolve the gap.** The phase-1 goal ("beat all three
+  baselines") cannot be decided at this resolution. Options: report paired
+  bootstrap intervals on every comparison; score on more trials per target
+  (e.g. several target offsets per trial, the NLB per-bin protocol below); or
+  more sessions.
+- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
   inductive bias the GRU has and a set of latents lacks; narrower token
-  embeddings (256 wide for 137 neurons and 12 time bins).
+  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
+  judged against the noise level above.
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested
