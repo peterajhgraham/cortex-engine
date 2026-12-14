@@ -24,7 +24,7 @@ jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
 auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. A second sweep
 (2026-12-06: weight EMA, fewer latents/layers, learning rate, schedule length,
 refit on all train trials) found no gain in val R² but a cheaper equal model:
-32 latents, 2 layers, 1,000 steps scores 0.704 ± 0.007 with half the
+32 latents, 2 layers, 1,000 steps scores 0.704 ± 0.006 with half the
 parameters and ~11× less training time. It also found the main source of seed
 variance: a loss plateau whose escape time depends on the seed. What is left:
 
@@ -32,8 +32,15 @@ variance: a loss plateau whose escape time depends on the seed. What is left:
   behaviour head: one shared readout for vx and vy, so the two predictions
   were tied until attention broke the symmetry. `per_dim_readout` halves the
   plateau on every seed and stops the all-train refit losing a seed, but val
-  R² is unchanged (0.702 ± 0.008). The gap is generalisation, not
-  optimisation.
+  R² is unchanged (0.702 ± 0.007). The gap is generalisation, not
+  optimisation. Since 2026-12-14 this model (e20) is the selected recipe,
+  `make train-xs`: best holdout R², level on val, half the parameters.
+
+- **Generalisation from ~1.7k trials.** Untested ideas, cheap now that a run
+  takes two minutes: seed ensembles, scored against equally ensembled
+  baselines (is the remaining gap variance?); time-ordered latents, the
+  inductive bias the GRU has and a set of latents lacks; narrower token
+  embeddings (256 wide for 137 neurons and 12 time bins).
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested

@@ -208,6 +208,8 @@ training trials, and the validation set is scored once, after the choice.
 | 50 ms + masked-spike pretraining | 0.699 |
 | 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 |
 | Cortex-S, 50 ms | 0.631 |
+| 50 ms, weight EMA 0.999 / lr 1e-4 / lr 1e-3, 3 seeds | 0.627 / 0.687 / 0.653 |
+| 50 ms, 32 latents × 2 layers, 1,000 steps, per-dim readout, 3 seeds | **0.702 ± 0.007** |
 
 The levers I expected to work did not. Jitter adds targets, but at other phases
 of the movement, where velocity is ~90× larger; even with per-offset z-scoring it
@@ -223,6 +225,18 @@ same one the baselines exploit: given 50 ms bins, the GRU goes from 0.704 to 0.7
 and the Transformer from 0.700 to 0.711. So the honest summary is that Cortex-XS
 now beats the linear decoder on every seed and ties the 5 ms GRU, but most of
 the gain is binning, and the GRU still leads by about one seed std.
+
+A second round went after Cortex's seed variance, three times the GRU's. Weight
+averaging and other learning rates were worse. A quarter of the latents and two
+of five layers cost nothing. The training curves then showed every seed sitting
+on a loss plateau (~0.5) for 700 steps, and per-module gradient norms found the
+cause in the behaviour head: one shared readout for vx and vy, with query
+gradients near zero, so the two predictions were tied until attention broke
+the symmetry. A readout per dimension halves the plateau on every seed. It did
+not move val R² (0.702 ± 0.007), which says the remaining gap is generalisation
+from 1.7k trials rather than optimisation. That smaller model is now the
+selected recipe: it has the best holdout R², half the parameters, a third of
+the seed spread and trains in two minutes on a 4-core CPU.
 
 Masked-spike pretraining first sat exactly at the label marginal's entropy. A
 single-batch memorisation test (same batch, same mask, 100 steps) showed that
@@ -427,7 +441,7 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal, 50 ms bins | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 > Wiener 0.671 > Cortex-S 0.631 | measured |
+| Decoding, causal, 50 ms bins | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 (4.8 M) ≈ 0.702 (2.4 M, selected) > Wiener 0.671 > Cortex-S 0.631 | measured |
 | Decoding, causal, 5 ms bins | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
