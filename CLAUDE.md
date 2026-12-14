@@ -72,7 +72,6 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 
 **What you must produce:**
 - Async request scheduler with continuous batching
-- Streaming KV cache (paged attention pattern adapted for sliding-window spike context)
 - Inference worker using CUDA streams for overlap
 - FastAPI server with WebSocket streaming endpoint and REST batch endpoint
 - Pydantic schemas for all I/O
