@@ -1,0 +1,188 @@
+{
+  "model": "Cortex-XS",
+  "params_M": 5.04,
+  "device": "cpu",
+  "hardware": "cpu",
+  "protocol": {
+    "window_ms": 600,
+    "target_offset_ms": 0,
+    "post_target_ms": 0,
+    "token_bin_ms": 50,
+    "causal": true
+  },
+  "max_steps": 2000,
+  "seed": 0,
+  "batch_size": 32,
+  "train_samples": 1549,
+  "holdout_trials": 172,
+  "val_trials": 574,
+  "train_offsets_ms": null,
+  "dropout": 0.0,
+  "event_dropout": 0.0,
+  "weight_decay": 0.01,
+  "final_r2_velocity": 0.6629555225372314,
+  "selected_step": 1500,
+  "selected_holdout_r2": 0.6381652355194092,
+  "selected_val_r2": 0.6742405891418457,
+  "total_elapsed_s": 700.0,
+  "avg_step_ms": 342.8,
+  "p99_step_ms": 436.4,
+  "pretrain_steps": 0,
+  "spike_loss_weight": 0.0,
+  "pretrain_log": [],
+  "train_fraction": 1.0,
+  "unit_id_steps": 500,
+  "unit_id_objective": "sup",
+  "unit_id_log": [
+    {
+      "step": 100,
+      "behavior_loss": 0.6377208232879639
+    },
+    {
+      "step": 200,
+      "behavior_loss": 0.5642330050468445
+    },
+    {
+      "step": 300,
+      "behavior_loss": 0.32266777753829956
+    },
+    {
+      "step": 400,
+      "behavior_loss": 0.5130106210708618
+    },
+    {
+      "step": 500,
+      "behavior_loss": 0.4459823966026306
+    }
+  ],
+  "init_checkpoint": "benchmarks/training/multisession/cortex_xs_ssl_sup_nomaze_seed0_pretrain.pt",
+  "mc_maze_in_pretraining": false,
+  "loss_log": [
+    {
+      "step": 100,
+      "loss": 0.3776375651359558,
+      "behavior_loss": 0.3776375651359558
+    },
+    {
+      "step": 200,
+      "loss": 0.3612811863422394,
+      "behavior_loss": 0.3612811863422394
+    },
+    {
+      "step": 300,
+      "loss": 0.302669882774353,
+      "behavior_loss": 0.302669882774353
+    },
+    {
+      "step": 400,
+      "loss": 0.38666683435440063,
+      "behavior_loss": 0.38666683435440063
+    },
+    {
+      "step": 500,
+      "loss": 0.21670256555080414,
+      "behavior_loss": 0.21670256555080414
+    },
+    {
+      "step": 600,
+      "loss": 0.3880899250507355,
+      "behavior_loss": 0.3880899250507355
+    },
+    {
+      "step": 700,
+      "loss": 0.23278366029262543,
+      "behavior_loss": 0.23278366029262543
+    },
+    {
+      "step": 800,
+      "loss": 0.22553938627243042,
+      "behavior_loss": 0.22553938627243042
+    },
+    {
+      "step": 900,
+      "loss": 0.2083512544631958,
+      "behavior_loss": 0.2083512544631958
+    },
+    {
+      "step": 1000,
+      "loss": 0.22407500445842743,
+      "behavior_loss": 0.22407500445842743
+    },
+    {
+      "step": 1100,
+      "loss": 0.1948670595884323,
+      "behavior_loss": 0.1948670595884323
+    },
+    {
+      "step": 1200,
+      "loss": 0.17900827527046204,
+      "behavior_loss": 0.17900827527046204
+    },
+    {
+      "step": 1300,
+      "loss": 0.13704931735992432,
+      "behavior_loss": 0.13704931735992432
+    },
+    {
+      "step": 1400,
+      "loss": 0.10641472041606903,
+      "behavior_loss": 0.10641472041606903
+    },
+    {
+      "step": 1500,
+      "loss": 0.09730429947376251,
+      "behavior_loss": 0.09730429947376251
+    },
+    {
+      "step": 1600,
+      "loss": 0.09369657933712006,
+      "behavior_loss": 0.09369657933712006
+    },
+    {
+      "step": 1700,
+      "loss": 0.08922192454338074,
+      "behavior_loss": 0.08922192454338074
+    },
+    {
+      "step": 1800,
+      "loss": 0.08829633891582489,
+      "behavior_loss": 0.08829633891582489
+    },
+    {
+      "step": 1900,
+      "loss": 0.05579749867320061,
+      "behavior_loss": 0.05579749867320061
+    },
+    {
+      "step": 2000,
+      "loss": 0.05253739655017853,
+      "behavior_loss": 0.05253739655017853
+    }
+  ],
+  "eval_log": [
+    {
+      "step": 500,
+      "holdout_r2": 0.5932712554931641,
+      "r2_velocity": 0.6150385141372681,
+      "mse_velocity": 0.38867470622062683
+    },
+    {
+      "step": 1000,
+      "holdout_r2": 0.5614819526672363,
+      "r2_velocity": 0.6030488014221191,
+      "mse_velocity": 0.40288692712783813
+    },
+    {
+      "step": 1500,
+      "holdout_r2": 0.6381652355194092,
+      "r2_velocity": 0.6742405891418457,
+      "mse_velocity": 0.329423189163208
+    },
+    {
+      "step": 2000,
+      "holdout_r2": 0.611491858959198,
+      "r2_velocity": 0.6629555225372314,
+      "mse_velocity": 0.3408238887786865
+    }
+  ]
+}
