@@ -277,6 +277,36 @@ selection):
 - **The plateau was not what kept Cortex below the GRU.** The gap
   (0.725 vs ~0.70) is generalisation from 1,549–1,721 trials, not optimisation.
 
+## Seed ensembles and how big a difference val can resolve (2026-12-14)
+
+`scripts/eval_ensemble.py` averages each model's val predictions over its 3
+committed seeds and scores the average once, for Cortex and for the GRU and
+Transformer on 50 ms bins (retrained with the same seeds; every per-seed R²
+reproduces `../trial_aligned_causal.json` exactly, which the script checks).
+Intervals are a paired bootstrap over the 574 val trials
+([`../ensemble_causal.md`](../ensemble_causal.md)):
+
+| Model, 50 ms bins | Mean of 3 seeds | Ensemble of 3 | Ensemble minus GRU ensemble, 95% CI |
+|---|---|---|---|
+| Cortex-XS 2.44 M (selected) | 0.702 | 0.733 | −0.036 to +0.020 |
+| Cortex-XS 4.83 M | 0.705 | **0.749** | −0.016 to +0.032 |
+| GRU | 0.725 | 0.741 | reference |
+| Transformer | 0.711 | 0.741 | −0.019 to +0.020 |
+
+- **Averaging helps every model, Cortex most.** Cortex gains +0.03 to +0.04 against
+  the GRU's +0.016: its seeds disagree more, so their errors cancel more. Ensembled,
+  the 4.83 M Cortex-XS scores highest of all (0.749).
+- **None of these differences is resolvable on this val set.** Every interval
+  contains 0. That includes the single-model gap this log has been chasing:
+  the selected Cortex-XS minus the GRU, both as means of 3 seeds, is −0.022
+  with a 95% interval of −0.051 to +0.007. With 574 val trials, differences
+  under ~0.03 R² are within val-set sampling noise. So "Cortex trails the GRU"
+  and "the ensembled Cortex beats it" are both unsupported. The fair reading
+  is that the neural models are tied here.
+- **Not a selection.** The 4.83 M ensemble beats the 2.44 M ensemble on val
+  (0.749 vs 0.733), but val is report-only. Choosing an ensemble recipe needs
+  holdout predictions from seeds that were not selected on that holdout.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one
