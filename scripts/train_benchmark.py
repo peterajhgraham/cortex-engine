@@ -21,6 +21,7 @@ import torch
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader, Subset
 
+from cortex.data.multisession import MC_MAZE, UnitRegistry, holdout_trials
 from cortex.data.nlb import (
     SpikeWindowDataset,
     build_trial_aligned_datasets,
@@ -28,7 +29,8 @@ from cortex.data.nlb import (
     unlabeled_windows,
 )
 from cortex.models import CortexModel
-from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
+from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS, CortexConfig
+from cortex.models.cortex import grow_embeddings, load_weights, unwrap_state_dict
 from cortex.training.eval import evaluate
 from cortex.training.train import build_optimizer, build_scheduler, compute_loss, drop_events
 from cortex.utils.device import select_device
@@ -48,7 +50,7 @@ def pretrain(
 ) -> list[dict[str, float]]:
     """Masked-spike pretraining on unlabelled windows that avoid every val/test trial."""
     windows = unlabeled_windows(train_ds.source, train_ds.window_bins, stride_bins=10)
-    ds = SpikeWindowDataset(
+    ds: Any = SpikeWindowDataset(
         train_ds.source,
         windows,
         model.config.max_neurons,
@@ -81,6 +83,147 @@ def pretrain(
             if step >= args.pretrain_steps:
                 break
     return history
+
+
+def unit_identification(
+    model: CortexModel,
+    train_ds: Any,
+    exclude: set[int],
+    first_row: int,
+    session: int,
+    args: argparse.Namespace,
+    device: torch.device,
+    gen: torch.Generator,
+    labelled: DataLoader[Any] | None = None,
+    holdout: DataLoader[Any] | None = None,
+) -> list[dict[str, float]]:
+    """Learn only the new session's neuron rows and session vector (doc §2).
+
+    Everything else is frozen. Objective `ssl`: masked-spike prediction on
+    MC_Maze train windows that avoid val, test and the holdout trials. It fits
+    the spikes (loss falls to the level of rows learned in pretraining within
+    ~100 steps) but the identities it finds do not help decoding; see
+    benchmarks/training/experiments/README.md. Objective `sup`: velocity loss
+    on `labelled`, the same fit-trial windows the fine-tune then uses.
+
+    With `args.unit_id_eval_every` > 0 and a `holdout` loader, the stage scores
+    holdout R² every that many steps (and at step 0), stops after
+    `args.unit_id_patience` scores without improvement, and restores the best
+    rows. Run unsupervised to the full step count, the supervised stage memorises
+    the fit trials (README follow-up), hence the early stop.
+    """
+    eval_every = getattr(args, "unit_id_eval_every", 0)
+    patience = getattr(args, "unit_id_patience", 4)
+    if args.unit_id_objective == "sup":
+        if labelled is None:
+            raise ValueError("unit_id_objective 'sup' needs the labelled loader")
+        loader = labelled
+        weights = {"behavior_weight": 1.0, "masked_spike_weight": 0.0}
+    else:
+        windows = unlabeled_windows(
+            train_ds.source, train_ds.window_bins, stride_bins=10, exclude_trials=exclude
+        )
+        ds = _OffsetWindows(train_ds, windows, model.config.max_neurons)
+        loader = DataLoader(ds, args.batch_size, shuffle=True, collate_fn=collate_events)
+        weights = {"behavior_weight": 0.0, "masked_spike_weight": 1.0}
+    tok = model.tokenizer
+    assert tok.session_emb is not None
+    for p in model.parameters():
+        p.requires_grad_(False)
+    trainable = [tok.neuron_emb.weight, tok.session_emb.weight]
+    for p in trainable:
+        p.requires_grad_(True)
+    row_mask = torch.zeros_like(tok.neuron_emb.weight[:, :1])
+    row_mask[first_row:] = 1
+    sess_mask = torch.zeros_like(tok.session_emb.weight[:, :1])
+    sess_mask[session] = 1
+    hooks = [
+        tok.neuron_emb.weight.register_hook(lambda g: g * row_mask),
+        tok.session_emb.weight.register_hook(lambda g: g * sess_mask),
+    ]
+    optimizer = torch.optim.AdamW(trainable, lr=args.lr * 3, weight_decay=0.0)
+    history: list[dict[str, float]] = []
+    step, stale, stop = 0, 0, False
+    best_r2, best_rows = float("-inf"), [p.detach().clone() for p in trainable]
+
+    def score() -> None:
+        nonlocal best_r2, best_rows, stale, stop
+        assert holdout is not None
+        r2 = evaluate(model, holdout, device).r2_velocity
+        model.train()
+        history.append({"step": float(step), "holdout_r2": r2})
+        log.info("unit_id_eval", step=step, holdout_r2=round(r2, 4))
+        if r2 > best_r2:
+            best_r2, best_rows, stale = r2, [p.detach().clone() for p in trainable], 0
+        else:
+            stale += 1
+            stop = stale >= patience
+
+    early = eval_every > 0 and holdout is not None
+    log.info("unit_id_start", objective=args.unit_id_objective, steps=args.unit_id_steps)
+    if early:
+        score()
+    while step < args.unit_id_steps and not stop:
+        model.train()
+        for batch in loader:
+            batch = {k: v.to(device) for k, v in batch.items()}
+            loss, parts = compute_loss(model, batch, generator=gen, **weights)
+            loss.backward()
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            step += 1
+            if step % 100 == 0:
+                history.append({"step": step, **parts})
+                log.info("unit_id_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
+            if early and step % eval_every == 0:
+                score()
+            if step >= args.unit_id_steps or stop:
+                break
+    if early:
+        with torch.no_grad():
+            for w, b in zip(trainable, best_rows, strict=True):
+                w.copy_(b)
+        log.info("unit_id_done", steps=step, best_holdout_r2=round(best_r2, 4))
+    for h in hooks:
+        h.remove()
+    for p in model.parameters():
+        p.requires_grad_(True)
+    return history
+
+
+class _OffsetWindows(SpikeWindowDataset):
+    """Unlabelled MC_Maze windows with the session's registry offset and unit range."""
+
+    def __init__(self, train_ds: Any, windows: list[tuple[int, int]], max_neurons: int) -> None:
+        super().__init__(
+            train_ds.source,
+            windows,
+            max_neurons,
+            rebin_factor=train_ds.token_bin_ms // train_ds.bin_size_ms,
+        )
+        self.offset = train_ds.neuron_id_offset
+        self.n_units = train_ds.source.bin_counts.shape[1]
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        out = super().__getitem__(idx)
+        out["neuron_ids"] = out["neuron_ids"] + self.offset
+        out["unit_range"] = torch.tensor([self.offset, self.offset + self.n_units])
+        return out
+
+
+def load_pretrained(path: Path) -> tuple[CortexModel, UnitRegistry, dict[str, Any]]:
+    """A multi-session checkpoint, grown to hold MC_Maze if it was not in the mix."""
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    config = CortexConfig.model_validate(dict(vars(payload["config"])))
+    registry = UnitRegistry.from_json(payload["registry"])
+    model = CortexModel(config)
+    load_weights(model, unwrap_state_dict(payload))
+    info = {"init_checkpoint": str(path), "mc_maze_in_pretraining": MC_MAZE in registry.names}
+    if MC_MAZE not in registry.names:
+        registry.append(MC_MAZE, payload["mc_maze_units"])
+        model = grow_embeddings(model, registry.n_units, len(registry.sessions))
+        model.tokenizer.unit_session.copy_(registry.unit_session(registry.n_units))
+    return model, registry, info
 
 
 def main() -> None:
@@ -125,6 +268,42 @@ def main() -> None:
     p.add_argument(
         "--spike-loss-weight", type=float, default=0.0, help="masked-spike aux loss in fine-tuning"
     )
+    # Multi-session pretraining (docs/multi_session_pretraining.md)
+    p.add_argument(
+        "--init-checkpoint",
+        type=Path,
+        default=None,
+        help="start from a scripts/pretrain_multisession.py checkpoint",
+    )
+    p.add_argument(
+        "--unit-id-steps",
+        type=int,
+        default=0,
+        help="with --init-checkpoint: first train only MC_Maze's neuron rows and session "
+        "vector (everything else frozen)",
+    )
+    p.add_argument(
+        "--unit-id-objective",
+        choices=("ssl", "sup"),
+        default="ssl",
+        help="loss for --unit-id-steps: masked spikes on unlabelled windows, or velocity "
+        "on the fit trials",
+    )
+    p.add_argument(
+        "--unit-id-eval-every",
+        type=int,
+        default=0,
+        help="score holdout R² this often during --unit-id-steps; stop early, keep the best",
+    )
+    p.add_argument(
+        "--unit-id-patience", type=int, default=4, help="scores without improvement to stop"
+    )
+    p.add_argument(
+        "--train-fraction",
+        type=float,
+        default=1.0,
+        help="use this fraction of train trials (drawn by trial; holdout taken from them)",
+    )
     args = p.parse_args()
     configure_logging(level="INFO")
     torch.manual_seed(args.seed)
@@ -132,6 +311,15 @@ def main() -> None:
     config = MODELS[args.model].model_copy(
         update={"dropout": args.dropout, "use_masked_spike_head": use_head}
     )
+    pretrained: CortexModel | None = None
+    registry: UnitRegistry | None = None
+    init_info: dict[str, Any] = {}
+    if args.init_checkpoint is not None:
+        pretrained, registry, init_info = load_pretrained(args.init_checkpoint)
+        config = pretrained.config.model_copy(update={"dropout": args.dropout})
+        if args.pretrain_steps:
+            raise ValueError("--pretrain-steps and --init-checkpoint are exclusive")
+    offset = registry.offset(MC_MAZE) if registry is not None else 0
     train_offsets = None
     if args.train_offsets:
         lo, hi, step_ms_ = (int(x) for x in args.train_offsets.split(":"))
@@ -155,16 +343,28 @@ def main() -> None:
         token_bin_ms=args.token_bin_ms,
         max_neurons=config.max_neurons,
         spike_value_buckets=config.spike_value_buckets,
+        neuron_id_offset=offset,
     )
     # Model selection uses held-out TRAIN trials (split by trial, so overlapping
     # windows of one trial never straddle the split), scored like val: one
     # window per trial at the eval offset. Val is never used to choose anything.
-    rng = np.random.default_rng(args.seed)
-    trials = sorted(set(train_ds.trial_ids))
-    holdout = set(
-        rng.choice(trials, size=int(len(trials) * args.holdout_frac), replace=False).tolist()
-    )
-    fit_idx = [i for i, t in enumerate(train_ds.trial_ids) if t not in holdout]
+    used_trials: set[int] | None = None
+    if args.train_fraction < 1.0:
+        # Label-scarce runs: a seeded subset of trials, holdout drawn from it.
+        pool = sorted(set(train_ds.trial_ids))
+        sub_rng = np.random.default_rng(10_000 + args.seed)
+        used_trials = set(
+            sub_rng.choice(
+                pool, size=max(2, int(len(pool) * args.train_fraction)), replace=False
+            ).tolist()
+        )
+    trial_ids = [t for t in train_ds.trial_ids if used_trials is None or t in used_trials]
+    holdout = holdout_trials(trial_ids, args.seed, args.holdout_frac)
+    fit_idx = [
+        i
+        for i, t in enumerate(train_ds.trial_ids)
+        if t not in holdout and (used_trials is None or t in used_trials)
+    ]
     hold_idx = [
         i
         for i, (t, o) in enumerate(zip(train_ds.trial_ids, train_ds.offsets_ms, strict=True))
@@ -179,12 +379,46 @@ def main() -> None:
     val_loader = DataLoader(val_ds, args.batch_size, shuffle=False, collate_fn=collate_events)
     gen = torch.Generator().manual_seed(args.seed)
 
-    model = CortexModel(config).to(device)
+    unit_id_log: list[dict[str, float]] = []
+    if pretrained is not None and registry is not None:
+        model = pretrained.to(device)
+        if args.unit_id_steps:
+            unit_id_log = unit_identification(
+                model,
+                train_ds,
+                holdout,
+                offset,
+                registry.index(MC_MAZE),
+                args,
+                device,
+                gen,
+                labelled=train_loader,
+                holdout=hold_loader,
+            )
+    else:
+        model = CortexModel(config).to(device)
     pretrain_log = pretrain(model, train_ds, args, device, gen) if args.pretrain_steps else []
     optim_cfg = OmegaConf.create(
         {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
     )
-    optimizer = build_optimizer(model, optim_cfg)
+    if pretrained is not None:
+        # No weight decay on embedding tables: rows absent from a batch would
+        # still shrink every step (doc §2).
+        emb = {id(p) for n, p in model.named_parameters() if "_emb." in n}
+        optimizer: torch.optim.Optimizer = torch.optim.AdamW(
+            [
+                {"params": [p for p in model.parameters() if id(p) not in emb]},
+                {
+                    "params": [p for p in model.parameters() if id(p) in emb],
+                    "weight_decay": 0.0,
+                },
+            ],
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+            betas=(0.9, 0.95),
+        )
+    else:
+        optimizer = build_optimizer(model, optim_cfg)
     scheduler = build_scheduler(optimizer, args.warmup_steps, args.max_steps)
     n_params = sum(p.numel() for p in model.parameters())
     log.info("train_start", device=str(device), params_m=round(n_params / 1e6, 2), **protocol)
@@ -271,6 +505,13 @@ def main() -> None:
         "pretrain_steps": args.pretrain_steps,
         "spike_loss_weight": args.spike_loss_weight,
         "pretrain_log": pretrain_log,
+        "train_fraction": args.train_fraction,
+        "unit_id_steps": args.unit_id_steps,
+        "unit_id_objective": args.unit_id_objective,
+        "unit_id_eval_every": args.unit_id_eval_every,
+        "unit_id_patience": args.unit_id_patience,
+        "unit_id_log": unit_id_log,
+        **init_info,
         "loss_log": loss_log,
         "eval_log": eval_log,
     }
@@ -279,7 +520,14 @@ def main() -> None:
     (args.out_dir / f"{name}_train.json").write_text(json.dumps(summary, indent=2))
     # The saved checkpoint is the step chosen on held-out train trials.
     ckpt = args.out_dir / f"{name}_final.pt"
-    torch.save({"model_state_dict": best["state"], "config": config, "protocol": protocol}, ckpt)
+    payload: dict[str, Any] = {
+        "model_state_dict": best["state"],
+        "config": config,
+        "protocol": protocol,
+    }
+    if registry is not None:
+        payload["registry"] = registry.to_json()
+    torch.save(payload, ckpt)
     log.info(
         "train_done",
         selected_step=best["step"],
