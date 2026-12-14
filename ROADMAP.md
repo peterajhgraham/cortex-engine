@@ -6,12 +6,30 @@ questions. These are ordered by how much they change what the project can claim.
 
 ## 1. A10 re-run of the numbers that need a GPU
 
-Optional: about 30 minutes on one A10, no code changes. Nothing else in this list depends on it.
+**Pending: one rented A10 session (~2 hours), done once at the end**, after the
+Cortex-XS 50 ms tuning sweep (item 2) is finished and merged, so it measures the
+final model. Not started: there is no GPU yet. Nothing else in this list depends on it.
 
-- `make bench-serving`, then the same at concurrency 32: real p99 through the scheduler.
-  This settles whether the 30 ms SLO holds with batching.
-- `make bench-kernels`: fills the new `sdpa_masked_ms` column.
-- `load_test.py --batch-timeout-ms 0` and `5` side by side: the new default of 0 was chosen on CPU.
+Why an A10: the latency target is "p99 under 30 ms for Cortex-S on a single A10",
+and the Triton kernels only run on NVIDIA GPUs. The earlier A10 serving and kernel
+numbers are superseded (serving skipped the scheduler; kernels were compared with an
+eager reference instead of SDPA), and the serving code has changed since (batch
+timeout default 0, streaming cache removed).
+
+On the A10 (`make checkpoints` first; exact commands in
+[`BENCHMARKS.md`](BENCHMARKS.md#what-is-still-pending-and-the-command-for-each)):
+
+1. `make bench-serving` (naive vs scheduler, concurrency 8), then the same at
+   concurrency 32: the real p99 through the scheduler, against the 30 ms SLO.
+2. `scripts/load_test.py` with `--batch-timeout-ms 0` and `5` side by side: the
+   default of 0 was chosen on CPU.
+3. `make bench-kernels`: fills the `sdpa_masked_ms` column.
+4. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
+   the A10, only if every accuracy number should come from one machine. Otherwise
+   accuracy stays on CPU, where all current numbers were measured.
+
+Rules: never estimate a GPU number; record the GPU name in every result; move each
+BENCHMARKS.md row from "pending" to "measured" with a link to its report.
 
 ## 2. Close the gap to the baselines
 
