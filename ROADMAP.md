@@ -45,8 +45,11 @@ auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
   trial rather than one point at onset. The one cheap version of this tested
   (±50 ms target jitter) hurt, because the extra targets are at other movement phases;
   a per-time-step readout (one behavior query per output bin) is the real version.
-- **Hyperparameters for 50 ms tokens.** Learning rate, steps and latent count were
-  tuned for 5 ms. Sweep them on the holdout, as the baselines' were fixed in advance.
+- **Hyperparameters for 50 ms tokens.** Swept on CPU (2026-12-14, 3 seeds each,
+  [log](benchmarks/training/experiments/README.md)): learning rate 1e-4 / 1e-3,
+  4,000 steps, 32 / 64 latents, 3 layers. None beat the default by more than seed
+  noise on the holdout (best: lr 1e-4, 0.699 ± 0.049 vs 0.692) and every one has a
+  lower val score (0.662–0.682 vs 0.695 on the same machine). The default recipe stays.
 - **Multi-session data.** Tier A (five NLB sessions, CPU) is done and gave no
   gain: pretrained arms tie or trail training from scratch, also at 10% and 25%
   of the labels ([log](benchmarks/training/experiments/README.md)). Tiers B and C
