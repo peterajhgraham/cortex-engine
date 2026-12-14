@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-30",
+  "date": "2026-12-14",
   "hardware": "cpu (x86_64)",
   "n_train": 1721,
   "n_val": 574,
@@ -115,7 +115,8 @@
         "target_offset_ms": 0,
         "post_target_ms": 0,
         "causal": true
-      }
+      },
+      "carried_over_from": "2026-11-30"
     },
     {
       "model": "Cortex-S",
@@ -141,6 +142,49 @@
         "window_ms": 600,
         "target_offset_ms": 0,
         "post_target_ms": 0,
+        "causal": true
+      },
+      "carried_over_from": "2026-11-30"
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.7069491744041443,
+      "params_M": 2.44,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.7076761722564697,
+      "params_M": 2.44,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_l32l2_tok50_seed1_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
+        "causal": true
+      }
+    },
+    {
+      "model": "Cortex-XS",
+      "r2": 0.6926957368850708,
+      "params_M": 2.44,
+      "token_bin_ms": 50,
+      "checkpoint": "benchmarks/training/cortex_xs_l32l2_tok50_seed2_final.pt",
+      "trained_protocol": {
+        "window_ms": 600,
+        "target_offset_ms": 0,
+        "post_target_ms": 0,
+        "token_bin_ms": 50,
         "causal": true
       }
     },
