@@ -250,6 +250,8 @@ def main() -> None:
         "per trial (val always uses the single eval offset)",
     )
     p.add_argument("--dropout", type=float, default=0.0)
+    p.add_argument("--num-latents", type=int, default=None, help="override the size's latents")
+    p.add_argument("--num-layers", type=int, default=None, help="override the size's layers")
     p.add_argument("--token-bin-ms", type=int, default=5, help="time resolution of model tokens")
     p.add_argument("--event-dropout", type=float, default=0.0, help="drop each spike event w.p.")
     p.add_argument("--weight-decay", type=float, default=0.01)
@@ -308,8 +310,13 @@ def main() -> None:
     configure_logging(level="INFO")
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
+    arch = {
+        k: v
+        for k, v in (("num_latents", args.num_latents), ("num_layers", args.num_layers))
+        if v is not None
+    }
     config = MODELS[args.model].model_copy(
-        update={"dropout": args.dropout, "use_masked_spike_head": use_head}
+        update={"dropout": args.dropout, "use_masked_spike_head": use_head, **arch}
     )
     pretrained: CortexModel | None = None
     registry: UnitRegistry | None = None
@@ -493,6 +500,9 @@ def main() -> None:
         "val_trials": len(val_ds),
         "train_offsets_ms": train_offsets,
         "dropout": args.dropout,
+        "num_latents": config.num_latents,
+        "num_layers": config.num_layers,
+        "lr": args.lr,
         "event_dropout": args.event_dropout,
         "weight_decay": args.weight_decay,
         "final_r2_velocity": eval_log[-1]["r2_velocity"],
