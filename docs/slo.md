@@ -26,7 +26,7 @@ operational drift before customer impact.
 All SLOs are measured from Prometheus metrics scraped from the inference server:
 
 - Latency: `histogram_quantile(0.99, rate(cortex_request_latency_seconds_bucket[5m]))`
-- Availability: `1 - (rate(cortex_errors_total[5m]) / rate(cortex_requests_total[5m]))`
+- Availability: `1 - (sum(rate(cortex_errors_total[5m])) / sum(rate(cortex_requests_total[5m])))`
 - Throughput: `rate(cortex_requests_total[5m])`
 
 ## SLO Burn

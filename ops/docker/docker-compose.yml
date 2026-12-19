@@ -51,6 +51,7 @@ services:
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=admin
       - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_USERS_DEFAULT_THEME=light  # dashboard colours are picked for the light theme
       - GF_FEATURE_TOGGLES_ENABLE=publicDashboards
     volumes:
       - ../dashboards:/var/lib/grafana/dashboards:ro

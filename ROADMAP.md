@@ -24,7 +24,6 @@ other phase deliverable is done)
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
 | 3 | GPU utilisation above 80% at peak | A10 session, item 1 |
-| 4 | Grafana dashboard screenshots in README | compose stack with `docker-compose.cpu.yml`, then capture; no GPU needed |
 
 The numbered items below are ordered by how much they change what the project
 can claim. The 2026-11 re-measurement turned several headline claims into open

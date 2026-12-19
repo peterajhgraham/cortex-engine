@@ -15,7 +15,7 @@ groups:
 
       # SLO: error rate under 0.1%
       - alert: HighErrorRate
-        expr: rate(cortex_errors_total[5m]) / rate(cortex_requests_total[5m]) > 0.001
+        expr: sum(rate(cortex_errors_total[5m])) / sum(rate(cortex_requests_total[5m])) > 0.001
         for: 2m
         labels:
           severity: critical

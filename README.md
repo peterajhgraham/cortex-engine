@@ -127,7 +127,7 @@ make eval                           # Wiener baselines + every trained Cortex ch
 make train-xs                       # train Cortex-XS, selected recipe (also train-s, train-m)
 make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
 make bench-serving                  # naive vs scheduler load test
-make docker-up                      # engine + Prometheus + Grafana
+make docker-up                      # engine + Prometheus + Grafana (docker-up-cpu without a GPU)
 ```
 
 ![make demo on CPU with the trained Cortex-XS checkpoint](docs/figures/demo.gif)
@@ -135,6 +135,22 @@ make docker-up                      # engine + Prometheus + Grafana
 <sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS selected recipe, 2.4 M params, 50 ms tokens); re-record with `make demo-gif`.</sub>
 
 `make help` lists every target.
+
+## Monitoring
+
+`make docker-up` (NVIDIA GPU) or `make docker-up-cpu` starts the engine with Prometheus and
+Grafana; dashboards are at `localhost:3000` (admin / admin). Below: Cortex-S on a 4-core CPU
+under 13 minutes of closed-loop load stepping from 4 to 40 clients, through saturation and a
+burst that times out (`scripts/grafana_screenshots.py` drives the traffic and takes the captures).
+
+![Grafana traffic dashboard: request rate, error rate, queue depth, requests in flight](docs/figures/grafana_traffic.png)
+
+![Grafana latency dashboard: p50 to p99.9 latency on a log scale, queue wait vs inference, SLO burn, batch sizes](docs/figures/grafana_latency.png)
+
+![Grafana resources dashboard: process CPU and memory; GPU panels empty on a CPU deployment](docs/figures/grafana_resources.png)
+
+<sub>CPU numbers, not the A10 SLO: p99 sits far above the 30 ms line (dashed) once requests
+queue. The GPU panels fill during the A10 session.</sub>
 
 ## Layout
 

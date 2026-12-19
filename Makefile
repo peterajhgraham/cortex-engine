@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
-        bench-quant figures demo demo-gif serve docker-build docker-up docker-down clean
+        bench-quant figures demo demo-gif serve docker-build docker-up docker-up-cpu docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
@@ -37,6 +37,7 @@ help:
 	@echo "    serve          Run inference server locally"
 	@echo "    docker-build   Build production Docker image"
 	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
+	@echo "    docker-up-cpu  Same, CPU-only image (no NVIDIA GPU needed)"
 	@echo "    docker-down    Tear down stack"
 
 install:
@@ -135,6 +136,9 @@ docker-build:
 
 docker-up:
 	docker compose -f ops/docker/docker-compose.yml up -d
+
+docker-up-cpu:
+	docker compose -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.cpu.yml up -d
 
 docker-down:
 	docker compose -f ops/docker/docker-compose.yml down
