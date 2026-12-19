@@ -14,7 +14,7 @@ You are building a real-time inference engine for transformer-based neural decod
 
 ## Talking to the User
 
-Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short.
+Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short. The user is technical: never explain basics they already know (PRs, CI, commits). When they say "break this down", answer in two sentences, not a simplified lecture.
 
 ## Commits and Pull Requests
 
