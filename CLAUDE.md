@@ -16,6 +16,10 @@ You are building a real-time inference engine for transformer-based neural decod
 
 Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short.
 
+## Commits and Pull Requests
+
+Author every commit as the repository owner, Peter Alexander 捷虎 Graham <peter_graham@brown.edu> (set `git config user.name` / `user.email` before committing). Do not add Claude attribution anywhere: no `Co-Authored-By: Claude` or `Claude-Session:` trailers in commit messages, and no "Generated with Claude Code" or session links in pull request descriptions or comments.
+
 ## Core Engineering Principles
 
 1. **Profile before optimizing.** Never write a Triton kernel for an op that takes less than 5% of inference time. Always measure first, document the bottleneck, then optimize.
