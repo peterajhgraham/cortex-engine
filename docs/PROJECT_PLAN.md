@@ -3,6 +3,9 @@
 This document is the extended companion to `CLAUDE.md`. It enumerates every
 deliverable, success criterion, and "definition of done" check.
 
+The checklists below are the original definitions of done, not live status.
+Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
+
 ## Phase 1: Model + Training Pipeline
 
 ### Tasks

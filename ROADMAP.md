@@ -1,8 +1,34 @@
 # Roadmap
 
-All five phases have working code. The 2026-11 re-measurement
-([`BENCHMARKS.md`](BENCHMARKS.md)) turned several headline claims into open
-questions. These are ordered by how much they change what the project can claim.
+This file is the one tracker for cortex-engine: what is open, what is in flight,
+and what waits on a GPU. Numbers live in [`BENCHMARKS.md`](BENCHMARKS.md); this
+file says what to do next. Every session that opens, merges or closes a PR updates
+the "In flight" list below in the same PR.
+
+## Status at a glance
+
+**Next:** the A10 session (item 1). Nothing blocks it now that the 50 ms sweep
+(#24) has merged, so it measures the final model.
+
+**In flight (open PRs):** none.
+
+**Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
+other phase deliverable is done)
+
+| Phase | Item | Where it is handled |
+|---|---|---|
+| 1 | Cortex-M trains to convergence | A10 session, item 1 |
+| 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
+| 1 | W&B run links in the training results doc (W&B is opt-in; no run logged) | not scheduled: needs a W&B account |
+| 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
+| 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
+| 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
+| 3 | GPU utilisation above 80% at peak | A10 session, item 1 |
+| 4 | Grafana dashboard screenshots in README | compose stack with `docker-compose.cpu.yml`, then capture; no GPU needed |
+
+The numbered items below are ordered by how much they change what the project
+can claim. The 2026-11 re-measurement turned several headline claims into open
+questions.
 
 ## 1. A10 re-run of the numbers that need a GPU
 
@@ -21,10 +47,15 @@ On the A10 (`make checkpoints` first; exact commands in
 
 1. `make bench-serving` (naive vs scheduler, concurrency 8), then the same at
    concurrency 32: the real p99 through the scheduler, against the 30 ms SLO.
+   Run `nvidia-smi dmon -s u` alongside the c=32 run for GPU utilisation at peak.
 2. `scripts/load_test.py` with `--batch-timeout-ms 0` and `5` side by side: the
    default of 0 was chosen on CPU.
 3. `make bench-kernels`: fills the `sdpa_masked_ms` column.
-4. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
+4. `make test-gpu`: the Triton kernel correctness tests, which no CI runner covers
+   (item 7).
+5. `make train-m`: Cortex-M has never been trained, which leaves Phase 1's "all
+   three sizes train to convergence" open. Then `make eval` to score it.
+6. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
    the A10, only if every accuracy number should come from one machine. Otherwise
    accuracy stays on CPU, where all current numbers were measured.
 
