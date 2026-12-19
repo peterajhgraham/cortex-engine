@@ -3,7 +3,8 @@ name: Reproduce e20
 # Re-trains the selected Cortex-XS recipe (e20, seed 0) on a GitHub-hosted
 # x86_64 CPU runner and compares it, step for step, with the committed run in
 # benchmarks/training/experiments/. CPU only: no GPU is used or implied.
-# Runs on demand, and on pull requests that change this workflow.
+# On demand: gh workflow run repro.yml [-f torch=<version>]. It fails when the
+# run is not bit-for-bit identical; the job summary says how far apart it is.
 
 on:
   workflow_dispatch:
@@ -12,23 +13,12 @@ on:
         description: "torch version to install (blank: latest CPU wheel)"
         required: false
         default: ""
-      threads:
-        description: "torch intra-op threads (blank: 2 and 4, one job each)"
-        required: false
-        default: ""
-  pull_request:
-    branches: [main]
-    paths: [.github/workflows/repro.yml]
 
 jobs:
   e20:
-    name: e20 seed 0 on x86_64 CPU, ${{ matrix.threads }} threads
+    name: e20 seed 0 on x86_64 CPU
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        threads: ${{ fromJSON(inputs.threads && format('["{0}"]', inputs.threads) || '["2", "4"]') }}
     defaults:
       run:
         shell: bash  # -eo pipefail: the comparison's exit code survives `| tee`
@@ -58,15 +48,11 @@ jobs:
           lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'
           python -c "import torch, numpy; print('torch', torch.__version__, '| numpy', numpy.__version__, '| threads', torch.get_num_threads())"
       - name: Train e20 seed 0
-        env:
-          OMP_NUM_THREADS: ${{ matrix.threads }}
         run: |
           python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
             --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 \
             --device cpu --token-bin-ms 50 --seed 0 --tag repro --out-dir "$OUT"
       - name: Compare with the committed run
-        env:
-          OMP_NUM_THREADS: ${{ matrix.threads }}
         run: |
           python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, os, platform, subprocess, sys
@@ -89,5 +75,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e20-seed0-x86-${{ matrix.threads }}threads
+          name: e20-seed0-x86
           path: /tmp/repro/*_train.json

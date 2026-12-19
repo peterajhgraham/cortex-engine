@@ -32,7 +32,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 
 | PR | What | Blocks |
 |---|---|---|
-| #33 | Workflow that re-trains e20 seed 0 on a GitHub x86_64 CPU runner and compares it with the committed run | nothing |
+| #33 | On-demand workflow that re-trains e20 seed 0 on a GitHub x86_64 CPU runner; finding: val R² moves 0.704–0.733 across CPUs with the same code | nothing |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)

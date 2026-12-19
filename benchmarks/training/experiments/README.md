@@ -363,6 +363,24 @@ x86_64 CPU, and floating-point results depend on the CPU and thread count. A
 two-process `torchrun` run (FSDP2 over gloo) trains, selects on the holdout and
 writes a checkpoint that loads into a bare model.
 
+**Same code, other CPUs (2026-12-19).** e20 seed 0, retrained with the same code
+and torch 2.16 on GitHub-hosted x86_64 runners (`.github/workflows/repro.yml`):
+
+| Machine | Threads | Selected step | Holdout-selected val R² |
+|---|---|---|---|
+| Committed run (4-core x86_64 container) | — | 500 | 0.7069 |
+| Apple M4 Pro | 10 | 500 | 0.7039 |
+| Intel Xeon Platinum 8370C (GitHub runner) | 2 | 500 | 0.7325 |
+| AMD EPYC 9V74 (GitHub runner) | 2 | 500 | 0.7165 |
+| AMD EPYC 9V45 (GitHub runner) | 2 | 500 | 0.7165 |
+
+No machine reproduces the committed log bit for bit; every log first differs at
+step 100. The selected step is the same everywhere, but val R² spans 0.704 to
+0.733 from floating-point differences alone. That spread is as large as the
+Cortex − GRU gap (−0.022), and it is one more reason to judge models by seeds
+and paired intervals, not single runs. Exact reproduction holds only on the
+same CPU and thread count (checked on the M4 Pro, above).
+
 The previous recipe (e6, the full XS preset, 2,000 steps) stays in the repo
 because the profiling, streaming-cache and quantization reports were measured
 on it: `../cortex_xs_tok50_seed{0,1,2}_final.pt` (19 MB each, val 0.7095,
