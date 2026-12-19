@@ -26,7 +26,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** #32 (branded Grafana dashboards and screenshots; supersedes #29). #30 (opt-in W&B logging) merged.
+**In flight (open PRs):** none (#32, branded Grafana screenshots, merged; it superseded #29, closed. #30, opt-in W&B logging, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
