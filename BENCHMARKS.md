@@ -64,6 +64,7 @@ Record the GPU name in every result and move each row above from "pending" to
 ```bash
 make checkpoints                                # trained weights from git-lfs
 make bench-serving                              # A10 naive vs scheduler, c=8
+nvidia-smi dmon -s u > benchmarks/serving/a10/gpu_util.txt &   # GPU utilisation during the c=32 run
 python scripts/load_test.py --compare --concurrency 32 --requests 2000 \
     --output benchmarks/serving/a10/cortex_s_c32.md
 # batch-timeout default (0) was chosen on CPU: compare 0 and 5 ms on the A10
