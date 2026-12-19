@@ -39,7 +39,36 @@ Holdout selection plus 50 ms token bins lifted Cortex-XS from 0.617 to
 The baselines gain from the same bins (GRU 0.725 ± 0.007, Transformer 0.711), so
 the GRU still leads by about one seed std. Tested and rejected: target-offset
 jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
-auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
+auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. A second sweep
+(2026-12-06: weight EMA, fewer latents/layers, learning rate, schedule length,
+refit on all train trials) found no gain in val R² but a cheaper equal model:
+32 latents, 2 layers, 1,000 steps scores 0.704 ± 0.006 with half the
+parameters and ~11× less training time. It also found the main source of seed
+variance: a loss plateau whose escape time depends on the seed. What is left:
+
+- **Early-phase optimisation: done (2026-12-07).** The plateau came from the
+  behaviour head: one shared readout for vx and vy, so the two predictions
+  were tied until attention broke the symmetry. `per_dim_readout` halves the
+  plateau on every seed and stops the all-train refit losing a seed, but val
+  R² is unchanged (0.702 ± 0.007). The gap is generalisation, not
+  optimisation. Since 2026-12-14 this model (e20) is the selected recipe,
+  `make train-xs`: best holdout R², level on val, half the parameters.
+
+- **Seed ensembles: done (2026-12-14, [results](benchmarks/training/ensemble_causal.md)).**
+  Averaging 3 seeds lifts every model and Cortex most (4.83 M XS 0.705 → 0.749;
+  GRU 0.725 → 0.741). A paired bootstrap over the 574 val trials shows that no
+  difference between the neural models, ensembled or not, is resolvable: the
+  single-model Cortex − GRU gap (−0.022) has a 95% interval of −0.051 to +0.007.
+  Differences under ~0.03 R² are val-set noise on MC_Maze.
+- **A test set that can resolve the gap.** The phase-1 goal ("beat all three
+  baselines") cannot be decided at this resolution. Options: report paired
+  bootstrap intervals on every comparison; score on more trials per target
+  (e.g. several target offsets per trial, the NLB per-bin protocol below); or
+  more sessions.
+- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
+  inductive bias the GRU has and a set of latents lacks; narrower token
+  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
+  judged against the noise level above.
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested
@@ -49,7 +78,8 @@ auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. What is left:
   [log](benchmarks/training/experiments/README.md)): learning rate 1e-4 / 1e-3,
   4,000 steps, 32 / 64 latents, 3 layers. None beat the default by more than seed
   noise on the holdout (best: lr 1e-4, 0.699 ± 0.049 vs 0.692) and every one has a
-  lower val score (0.662–0.682 vs 0.695 on the same machine). The default recipe stays.
+  lower val score (0.662–0.682 vs 0.695 on the same machine). This tuned the 4.83 M
+  preset; e20 above came from the separate 2026-12-06 sweep.
 - **Multi-session data.** Tier A (five NLB sessions, CPU) is done and gave no
   gain: pretrained arms tie or trail training from scratch, also at 10% and 25%
   of the labels ([log](benchmarks/training/experiments/README.md)). Tiers B and C

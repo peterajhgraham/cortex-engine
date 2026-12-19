@@ -111,7 +111,9 @@ def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tu
 
     config = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}[model_name]
     device = select_device()
-    model, protocol = load_model_with_protocol(config, checkpoint_path=checkpoint, device=device)
+    model, config, protocol = load_model_with_protocol(
+        config, checkpoint_path=checkpoint, device=device
+    )
     time_rebin = rebin_factor(protocol, ServerSettings.model_fields["input_bin_ms"].default)
     worker = InferenceWorker(
         model=model, config=config, device=device, max_batch_size=max_batch, time_rebin=time_rebin

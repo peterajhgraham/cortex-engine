@@ -193,10 +193,22 @@ def test_load_model_with_protocol_returns_saved_protocol(tmp_path: Path) -> None
     torch.save(
         {"model_state_dict": CortexModel(CORTEX_XS).state_dict(), "protocol": protocol}, path
     )
-    _, got = load_model_with_protocol(CORTEX_XS, str(path), torch.device("cpu"))
+    got = load_model_with_protocol(CORTEX_XS, str(path), torch.device("cpu")).protocol
     assert got == protocol
-    _, none = load_model_with_protocol(CORTEX_XS, None, torch.device("cpu"))
-    assert none == {}
+    assert load_model_with_protocol(CORTEX_XS, None, torch.device("cpu")).protocol == {}
+
+
+def test_checkpoint_config_overrides_preset(tmp_path: Path) -> None:
+    """A checkpoint trained with a non-preset architecture loads as trained."""
+    from cortex.models.cortex import CortexModel
+
+    small = CORTEX_XS.model_copy(update={"num_latents": 32, "num_layers": 2})
+    sd = CortexModel(small).state_dict()
+    path = tmp_path / "small.pt"
+    torch.save({"model_state_dict": sd, "config": small}, path)
+    model, config, _ = load_model_with_protocol(CORTEX_XS, str(path), torch.device("cpu"))
+    assert (config.num_latents, config.num_layers) == (32, 2)
+    assert all(torch.equal(v, sd[k]) for k, v in model.state_dict().items())
 
 
 def test_worker_rebins_native_events(worker: InferenceWorker) -> None:

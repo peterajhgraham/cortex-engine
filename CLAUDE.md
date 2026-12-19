@@ -16,6 +16,10 @@ You are building a real-time inference engine for transformer-based neural decod
 
 Explain things concisely and in plain language. Lead with the answer, skip jargon (or define it in a few words when it can't be avoided), and keep summaries short.
 
+## Commits and Pull Requests
+
+Author every commit as the repository owner, Peter Alexander 捷虎 Graham <peter_graham@brown.edu> (set `git config user.name` / `user.email` before committing). Do not add Claude attribution anywhere: no `Co-Authored-By: Claude` or `Claude-Session:` trailers in commit messages, and no "Generated with Claude Code" or session links in pull request descriptions or comments.
+
 ## Core Engineering Principles
 
 1. **Profile before optimizing.** Never write a Triton kernel for an op that takes less than 5% of inference time. Always measure first, document the bottleneck, then optimize.
@@ -186,4 +190,4 @@ If any of those four checkpoints fails, the corresponding artifact (README, writ
 
 ## Current State
 
-All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol Cortex-XS with 50 ms tokens (the selected recipe, `make train-xs`) scores 0.705 ± 0.019 val R² over 3 seeds: above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter, masked-spike pretraining, multi-session pretraining on five NLB sessions (Tier A of `docs/multi_session_pretraining.md`) and a 50 ms hyperparameter sweep were tried and did not help (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
+All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol the selected recipe (`make train-xs`: Cortex-XS cut to 32 latents and 2 layers, 2.44 M params, per-dimension readout, 50 ms tokens, 1,000 steps) scores 0.702 ± 0.007 val R² over 3 seeds, level with the 4.83 M XS preset (0.705 ± 0.019): above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter, masked-spike pretraining, multi-session pretraining on five NLB sessions (Tier A of `docs/multi_session_pretraining.md`), weight EMA, learning-rate changes, a 50 ms hyperparameter sweep of the XS preset and refitting on all train trials were tried and did not help; the per-dimension readout removed an early training plateau but not the gap (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. A paired bootstrap over the 574 val trials puts the single-model Cortex − GRU gap at −0.022 (95% CI −0.051 to +0.007), and 3-seed ensembles reach 0.749 (4.83 M XS) vs 0.741 (GRU), also not resolvable: on this val set, differences under ~0.03 R² are noise (`benchmarks/training/ensemble_causal.md`). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
