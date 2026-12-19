@@ -54,7 +54,7 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 **Definition of done for Phase 1** (status in brackets; measured numbers live in `BENCHMARKS.md`):
 - All three model sizes train to convergence on MC_Maze [XS and S done; Cortex-M needs a GPU run]
 - The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning [open: Cortex-XS beats Wiener, trails the GRU and Transformer]
-- W&B run links pasted into the training results doc [open: W&B is opt-in and no run has been logged]
+- W&B run links pasted into the training results doc [open: `make train-xs WANDB=1` logs a run; no run has been logged yet]
 - Sharded checkpoints saved and loadable [done]
 - `make train-xs` / `make train-s` produce trained checkpoints reproducibly [done; seeded reruns match step for step]
 

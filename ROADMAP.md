@@ -19,7 +19,7 @@ other phase deliverable is done)
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
 | 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
-| 1 | W&B run links in the training results doc (W&B is opt-in; no run logged) | not scheduled: needs a W&B account |
+| 1 | W&B run links in the training results doc | logging is ready (`make train-xs WANDB=1`); needs the owner's W&B account and one run |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
