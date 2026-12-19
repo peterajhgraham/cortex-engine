@@ -14,7 +14,7 @@ identical before and after on the same machine.
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
 
-1. Training on the FSDP loop: trial-aligned training moved (in flight); the
+1. Training on the FSDP loop: trial-aligned training moved (#31); the
    sliding-window eval re-run is next.
 2. Per-time-bin targets (item 2): holdout selection, 3 seeds, the GRU trained on
    the same targets, judged by paired bootstrap intervals. If the result is
@@ -28,11 +28,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
-
-| PR | What | Blocks |
-|---|---|---|
-| #31 | Trial-aligned training on the FSDP loop (`make train-xs` and friends) | the sliding-window eval re-run |
+**In flight (open PRs):** none (#31, trial-aligned training on the FSDP loop, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
