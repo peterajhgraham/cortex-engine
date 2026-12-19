@@ -20,7 +20,9 @@ or mis-measured, kept for the record.
 | Decoding | Wiener (mean rate), causal | 0.649 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | GRU / vanilla Transformer, causal (3 seeds) | **0.704** / 0.700 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | GRU / vanilla Transformer, causal, 50 ms bins (3 seeds) | **0.725** / 0.711 R² | CPU | measured | [training](benchmarks/training/results.md) |
-| Decoding | Cortex-XS, causal, 50 ms tokens (3 seeds, holdout-selected) | 0.705 ± 0.019 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
+| Decoding | Cortex-XS selected recipe (32 latents × 2 layers, 2.44 M, per-dim readout), causal, 50 ms tokens (3 seeds, holdout-selected) | **0.702 ± 0.007** R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
+| Decoding | Cortex-XS (4.83 M preset), causal, 50 ms tokens (3 seeds, holdout-selected) | 0.705 ± 0.019 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
+| Decoding | Weight EMA, lr 1e-4 / 1e-3, refit on all train trials (XS, 50 ms, 3 seeds) | 0.627 / 0.687 / 0.653 / 0.700 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S, causal, 50 ms tokens (seed 0, holdout-selected) | 0.631 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S / Cortex-XS, causal, 5 ms tokens (seed 0) | 0.623 / 0.617 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Masked-spike pretraining / auxiliary loss (XS, 50 ms) | 0.699 (1 seed) / 0.636 ± 0.056 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
@@ -43,7 +45,8 @@ or mis-measured, kept for the record.
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused RMSNorm+linear vs eager | 0.78–1.87× | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | "Sparse cross-attn up to 27×" | — | A10 | superseded: vs eager reference | [kernels](benchmarks/kernels/results.md) |
-| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.05%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS selected recipe | 0.7071 / 0.7072 vs 0.7067 (+0.06% / +0.08%), 3.7 MB vs 9.8 MB fp32 | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_l32l2_tok50.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 4.83 M, 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.05%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-S | 0.6230 / 0.6225 vs 0.6231 (−0.02% / −0.09%) | CPU | measured | [quantization](benchmarks/quantization/results_causal.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / +0.02% (0.5973 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |

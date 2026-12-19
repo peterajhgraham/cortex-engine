@@ -6,7 +6,7 @@ token width honoured the R² must equal `make eval`'s; the run without
 re-binning shows what serving a coarse-token checkpoint used to cost.
 
     make data checkpoints
-    python scripts/verify_serving.py benchmarks/training/cortex_xs_tok50_seed0_final.pt
+    python scripts/verify_serving.py benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def main() -> None:
         spike_value_buckets=CORTEX_S.spike_value_buckets,
     )
     config, device = CONFIGS[args.model], torch.device("cpu")
-    model, protocol = load_model_with_protocol(config, args.checkpoint, device)
+    model, config, protocol = load_model_with_protocol(config, args.checkpoint, device)
 
     payloads = []
     for i in range(len(val)):

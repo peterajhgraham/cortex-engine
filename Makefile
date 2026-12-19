@@ -76,7 +76,14 @@ checkpoints:
 # Selected recipe (benchmarks/training/experiments): 50 ms tokens, holdout selection.
 TOKEN_BIN_MS ?= 50
 SEED ?= 0
-train-xs train-s train-m: train-%:
+# Cortex-XS: e20, the XS preset cut to 32 latents and 2 layers (2.44 M params),
+# one readout per velocity dim, 1,000 steps. ~2 min on a 4-core CPU.
+train-xs:
+	python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
+	    --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 --device auto \
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED)
+
+train-s train-m: train-%:
 	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto \
 	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED)
 
