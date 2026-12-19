@@ -20,13 +20,14 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    unresolved, say so.
 3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
    Peter first.
-4. Docker on the Mac: `docker compose up`, image sizes, Grafana screenshots.
-5. W&B run links, on the Mac (`make train-xs WANDB=1` once #30 lands).
+4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
+   screenshots are done (from the compose images on Linux).
+5. W&B run links, on the Mac: `make train-xs WANDB=1`.
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#30, opt-in W&B logging, merged).
+**In flight (open PRs):** none.
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -40,7 +41,6 @@ other phase deliverable is done)
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
 | 3 | GPU utilisation above 80% at peak | A10 session, item 1 |
-| 4 | Grafana dashboard screenshots in README | step 4 above: compose stack with `docker-compose.cpu.yml`, then capture; no GPU needed |
 
 The numbered items below are ordered by how much they change what the project
 can claim. The 2026-11 re-measurement turned several headline claims into open

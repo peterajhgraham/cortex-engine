@@ -78,7 +78,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(rate(cortex_request_latency_seconds_count[1h]) - rate(cortex_request_latency_seconds_bucket{le=\"0.05\"}[1h])) / rate(cortex_request_latency_seconds_count[1h]) / 0.01"
+          "expr": "(sum(rate(cortex_request_latency_seconds_count[1h])) - sum(rate(cortex_request_latency_seconds_bucket{le=\"0.05\"}[1h]))) / sum(rate(cortex_request_latency_seconds_count[1h])) / 0.01"
         }
       ],
       "fieldConfig": {
