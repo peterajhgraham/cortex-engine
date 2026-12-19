@@ -3,7 +3,8 @@
 This is what `make train-xs / train-s / train-m` run. Writes
 benchmarks/training/cortex_<model>_train.json (loss/eval curves, step timing,
 protocol, hardware) and cortex_<model>_final.pt. Causal protocol by default.
-For multi-GPU FSDP training use `make train-fsdp`.
+For multi-GPU FSDP training use `make train-fsdp`. Weights & Biases logging is off
+unless --wandb or CORTEX_WANDB=1 (`make train-xs WANDB=1`); it never changes training.
 
     python scripts/train_benchmark.py --model s [--max-steps 2000] [--legacy-acausal]
 """
@@ -12,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -227,6 +230,64 @@ def load_pretrained(path: Path) -> tuple[CortexModel, UnitRegistry, dict[str, An
     return model, registry, info
 
 
+WANDB_ENV = "CORTEX_WANDB"
+
+
+def wandb_requested(env: Mapping[str, str] | None = None) -> bool:
+    """Default for --wandb: true only when CORTEX_WANDB is set to 1/true/yes/on."""
+    value = (os.environ if env is None else env).get(WANDB_ENV, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def init_wandb(args: argparse.Namespace) -> Any:
+    """Start a W&B run with every CLI argument as its config, or return None.
+
+    Off unless --wandb is passed or CORTEX_WANDB=1. Imported lazily so the default
+    path needs neither the package nor a login. It runs before the seed is set and
+    only reads values the loop already computes, so a logged run reproduces an
+    unlogged one step for step.
+    """
+    if not args.wandb:
+        return None
+    try:
+        import wandb
+    except ImportError as e:
+        raise ImportError(
+            "--wandb (or CORTEX_WANDB=1) needs the wandb package: pip install wandb"
+        ) from e
+
+    name = f"cortex_{args.model}{'_' + args.tag if args.tag else ''}"
+    config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    return wandb.init(
+        project=args.wandb_project,
+        entity=args.wandb_entity,
+        name=name,
+        config=config,
+    )
+
+
+def log_wandb(run: Any, prefix: str, row: dict[str, Any], step: int) -> None:
+    """Log one loss/eval row under `prefix/`, skipping the step key and None values."""
+    if run is None:
+        return
+    run.log(
+        {f"{prefix}/{k}": v for k, v in row.items() if k != "step" and v is not None},
+        step=step,
+    )
+
+
+def finish_wandb(run: Any, summary: dict[str, Any], ckpt: Path) -> None:
+    """Record the scalar summary, upload the selected checkpoint, log the run URL."""
+    import wandb
+
+    run.summary.update({k: v for k, v in summary.items() if not isinstance(v, list | dict)})
+    artifact = wandb.Artifact(ckpt.stem, type="model")
+    artifact.add_file(str(ckpt))
+    run.log_artifact(artifact)
+    log.info("wandb_run", url=run.url)
+    run.finish()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", choices=MODELS, default="s")
@@ -322,8 +383,18 @@ def main() -> None:
         default=1.0,
         help="use this fraction of train trials (drawn by trial; holdout taken from them)",
     )
+    p.add_argument(
+        "--wandb",
+        action=argparse.BooleanOptionalAction,
+        default=wandb_requested(),
+        help=f"also log the run to Weights & Biases (needs `wandb login`; default off, "
+        f"or on when {WANDB_ENV}=1); logging only, training is unchanged",
+    )
+    p.add_argument("--wandb-project", default="cortex-engine")
+    p.add_argument("--wandb-entity", default=None, help="W&B user or team; default: yours")
     args = p.parse_args()
     configure_logging(level="INFO")
+    wandb_run = init_wandb(args)
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
     overrides = {"num_latents": args.num_latents, "num_layers": args.num_layers}
@@ -487,6 +558,7 @@ def main() -> None:
                     loss=round(loss.item(), 4),
                     step_ms=round(step_ms[-1], 1),
                 )
+                log_wandb(wandb_run, "train", loss_log[-1], step)
             if step % args.eval_every == 0 or step == args.max_steps:
                 scored = model if ema is None else ema.module
                 # With no holdout (--holdout-frac 0, a refit at a step count chosen
@@ -501,6 +573,7 @@ def main() -> None:
                         "mse_velocity": r.mse_velocity,
                     }
                 )
+                log_wandb(wandb_run, "eval", eval_log[-1], step)
                 if h_r2 is None or h_r2 > best["holdout_r2"]:
                     state = {k: v.detach().clone() for k, v in scored.state_dict().items()}
                     best = {
@@ -567,6 +640,8 @@ def main() -> None:
     if registry is not None:
         payload["registry"] = registry.to_json()
     torch.save(payload, ckpt)
+    if wandb_run is not None:
+        finish_wandb(wandb_run, summary, ckpt)
     log.info(
         "train_done",
         selected_step=best["step"],
