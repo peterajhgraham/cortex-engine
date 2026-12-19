@@ -28,7 +28,11 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#31, trial-aligned training on the FSDP loop, merged).
+**In flight (open PRs)**
+
+| PR | What | Blocks |
+|---|---|---|
+| #33 | Workflow that re-trains e20 seed 0 on a GitHub x86_64 CPU runner and compares it with the committed run | nothing |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
