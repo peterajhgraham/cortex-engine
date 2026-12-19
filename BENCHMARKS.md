@@ -54,34 +54,13 @@ or mis-measured, kept for the record.
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 
-## What is still pending, and the command for each
+## What is still pending
 
-All of these need an NVIDIA GPU. Nothing in the table above is estimated.
-They are scheduled as one A10 session at the end, after the Cortex-XS 50 ms
-tuning sweep merges ([ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu)).
-Record the GPU name in every result and move each row above from "pending" to
-"measured" with a link to its report.
-
-```bash
-make checkpoints                                # trained weights from git-lfs
-make bench-serving                              # A10 naive vs scheduler, c=8
-nvidia-smi dmon -s u > benchmarks/serving/a10/gpu_util.txt &   # GPU utilisation during the c=32 run
-python scripts/load_test.py --compare --concurrency 32 --requests 2000 \
-    --output benchmarks/serving/a10/cortex_s_c32.md
-# batch-timeout default (0) was chosen on CPU: compare 0 and 5 ms on the A10
-python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 0 \
-    --output benchmarks/serving/a10/cortex_s_c32_bt0.md
-python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 5 \
-    --output benchmarks/serving/a10/cortex_s_c32_bt5.md
-make bench-kernels                              # adds sdpa_masked_ms column
-make test-gpu                                   # Triton correctness (no CI runner covers it)
-make train-m                                    # Cortex-M has never been trained (Phase 1)
-make eval                                       # score it with the others
-# optional, only if every accuracy number should come from one machine:
-# python scripts/eval_trial_aligned.py --neural-baselines [--baseline-bin-ms 50] \
-#     --checkpoint <ckpt> ... --out benchmarks/training/a10/trial_aligned_causal.md
-# (write under a10/ so the CPU reports stay as the reference)
-```
+Every "pending" row needs an NVIDIA GPU. Nothing in the table above is estimated.
+They run in one A10 session at the end, after the CPU work; the exact commands,
+in order, are in [ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu),
+the only GPU to-do list. Record the GPU name in every result and move each row
+above from "pending" to "measured" with a link to its report.
 
 ## Tests
 
