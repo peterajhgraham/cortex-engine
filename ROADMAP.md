@@ -24,7 +24,11 @@ On the A10 (`make checkpoints` first; exact commands in
 2. `scripts/load_test.py` with `--batch-timeout-ms 0` and `5` side by side: the
    default of 0 was chosen on CPU.
 3. `make bench-kernels`: fills the `sdpa_masked_ms` column.
-4. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
+4. `make test-gpu`: the Triton kernel correctness tests, which no CI runner covers
+   (item 7).
+5. `make train-m`: Cortex-M has never been trained, which leaves Phase 1's "all
+   three sizes train to convergence" open. Then `make eval` to score it.
+6. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
    the A10, only if every accuracy number should come from one machine. Otherwise
    accuracy stays on CPU, where all current numbers were measured.
 

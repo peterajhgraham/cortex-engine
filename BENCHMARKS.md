@@ -69,6 +69,9 @@ python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 
 python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 5 \
     --output benchmarks/serving/a10/cortex_s_c32_bt5.md
 make bench-kernels                              # adds sdpa_masked_ms column
+make test-gpu                                   # Triton correctness (no CI runner covers it)
+make train-m                                    # Cortex-M has never been trained (Phase 1)
+make eval                                       # score it with the others
 # optional, only if every accuracy number should come from one machine:
 # python scripts/eval_trial_aligned.py --neural-baselines [--baseline-bin-ms 50] \
 #     --checkpoint <ckpt> ... --out benchmarks/training/a10/trial_aligned_causal.md
