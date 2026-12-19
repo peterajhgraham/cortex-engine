@@ -57,12 +57,26 @@ or mis-measured, kept for the record.
 ## What is still pending, and the command for each
 
 All of these need an NVIDIA GPU. Nothing in the table above is estimated.
+They are scheduled as one A10 session at the end, after the Cortex-XS 50 ms
+tuning sweep merges ([ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu)).
+Record the GPU name in every result and move each row above from "pending" to
+"measured" with a link to its report.
 
 ```bash
+make checkpoints                                # trained weights from git-lfs
 make bench-serving                              # A10 naive vs scheduler, c=8
 python scripts/load_test.py --compare --concurrency 32 --requests 2000 \
     --output benchmarks/serving/a10/cortex_s_c32.md
+# batch-timeout default (0) was chosen on CPU: compare 0 and 5 ms on the A10
+python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 0 \
+    --output benchmarks/serving/a10/cortex_s_c32_bt0.md
+python scripts/load_test.py --concurrency 32 --requests 2000 --batch-timeout-ms 5 \
+    --output benchmarks/serving/a10/cortex_s_c32_bt5.md
 make bench-kernels                              # adds sdpa_masked_ms column
+# optional, only if every accuracy number should come from one machine:
+# python scripts/eval_trial_aligned.py --neural-baselines [--baseline-bin-ms 50] \
+#     --checkpoint <ckpt> ... --out benchmarks/training/a10/trial_aligned_causal.md
+# (write under a10/ so the CPU reports stay as the reference)
 ```
 
 ## Tests
