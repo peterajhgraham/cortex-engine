@@ -22,12 +22,12 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    Peter first.
 4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
    screenshots are done (from the compose images on Linux).
-5. W&B run links, on the Mac.
+5. W&B run links, on the Mac: `make train-xs WANDB=1`.
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** #30 (opt-in W&B logging for `train_benchmark.py`; step 5).
+**In flight (open PRs):** none.
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -36,7 +36,7 @@ other phase deliverable is done)
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
 | 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
-| 1 | W&B run links in the training results doc (W&B is opt-in; no run logged) | step 5 above, on the Mac |
+| 1 | W&B run links in the training results doc (logging is ready: `make train-xs WANDB=1`, #30; no run logged) | step 5 above, on the Mac |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |

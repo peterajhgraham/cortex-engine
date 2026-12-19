@@ -109,3 +109,103 @@ def test_unit_identification_stops_early_and_keeps_the_best_rows() -> None:
     assert scores[-3] == max(scores[-3:])  # two stale scores after the best one
     final = evaluate(model, held, torch.device("cpu")).r2_velocity
     assert final == pytest.approx(max(scores), abs=1e-5)
+
+
+class _FakeRun:
+    def __init__(self) -> None:
+        self.logged: list[tuple[dict[str, object], int]] = []
+        self.summary: dict[str, object] = {}
+        self.artifacts: list[object] = []
+        self.url = "https://wandb.example/run"
+        self.finished = False
+
+    def log(self, row: dict[str, object], step: int) -> None:
+        self.logged.append((row, step))
+
+    def log_artifact(self, artifact: object) -> None:
+        self.artifacts.append(artifact)
+
+    def finish(self) -> None:
+        self.finished = True
+
+
+class _FakeArtifact:
+    def __init__(self, name: str, type: str) -> None:
+        self.name = name
+        self.type = type
+        self.files: list[str] = []
+
+    def add_file(self, path: str) -> None:
+        self.files.append(path)
+
+
+def _fake_wandb(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    calls: dict[str, object] = {}
+    module = ModuleType("wandb")
+
+    def init(**kwargs: object) -> _FakeRun:
+        calls["init"] = kwargs
+        return _FakeRun()
+
+    module.init = init  # type: ignore[attr-defined]
+    module.Artifact = _FakeArtifact  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "wandb", module)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, False), ("", False), ("0", False), ("false", False), ("1", True), ("True", True)],
+)
+def test_wandb_env_var_parsing(value: str | None, expected: bool) -> None:
+    tb = _script()
+    env = {} if value is None else {tb.WANDB_ENV: value}
+    assert tb.wandb_requested(env) is expected
+
+
+def test_wandb_off_by_default_does_not_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CORTEX_WANDB", raising=False)
+    monkeypatch.setitem(sys.modules, "wandb", None)  # any import would raise
+    tb = _script()
+    assert tb.init_wandb(argparse.Namespace(wandb=False)) is None
+    tb.log_wandb(None, "train", {"step": 1, "loss": 0.5}, 1)  # no-op without a run
+
+
+def test_wandb_missing_package_raises_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "wandb", None)
+    tb = _script()
+    with pytest.raises(ImportError, match="pip install wandb"):
+        tb.init_wandb(argparse.Namespace(wandb=True))
+
+
+def test_wandb_run_gets_config_rows_and_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _fake_wandb(monkeypatch)
+    tb = _script()
+    args = argparse.Namespace(
+        wandb=True,
+        wandb_project="cortex-engine",
+        wandb_entity=None,
+        model="xs",
+        tag="seed0",
+        out_dir=tmp_path,
+        lr=3e-4,
+    )
+    run = tb.init_wandb(args)
+    init = calls["init"]
+    assert isinstance(init, dict)
+    assert init["name"] == "cortex_xs_seed0"
+    assert init["config"]["out_dir"] == str(tmp_path)
+    assert init["config"]["lr"] == 3e-4
+
+    tb.log_wandb(run, "eval", {"step": 250, "val_r2": 0.7, "holdout_r2": None}, 250)
+    assert run.logged == [({"eval/val_r2": 0.7}, 250)]
+
+    ckpt = tmp_path / "cortex_xs_seed0_final.pt"
+    ckpt.write_bytes(b"x")
+    tb.finish_wandb(run, {"selected_val_r2": 0.7, "loss_log": [1], "protocol": {}}, ckpt)
+    assert run.summary == {"selected_val_r2": 0.7}
+    assert run.artifacts[0].name == "cortex_xs_seed0_final"
+    assert run.artifacts[0].files == [str(ckpt)]
+    assert run.finished
