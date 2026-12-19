@@ -7,10 +7,27 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** the A10 session (item 1). Nothing blocks it now that the 50 ms sweep
-(#24) has merged, so it measures the final model.
+**Next:** move the training in `scripts/train_benchmark.py` onto the FSDP loop
+(CPU, gloo). It must reproduce the e20 seed-0 run exactly; then re-run the
+sliding-window eval.
 
-**In flight (open PRs):** #28 (GPU policy: one A10 list, run last; CPU work first).
+**Order of the remaining work.** CPU work comes first. Anything that needs an
+NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
+
+1. Training on the FSDP loop (above).
+2. Per-time-bin targets (item 2): holdout selection, 3 seeds, the GRU trained on
+   the same targets, judged by paired bootstrap intervals. If the result is
+   unresolved, say so.
+3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
+   Peter first.
+4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
+   screenshots are done (from the compose images on Linux).
+5. W&B run links, on the Mac.
+6. README in Peter's voice as a computational neuroscience researcher (he gives
+   his website URL). README tone stays as it is until this step.
+7. The A10 session: the item 1 list, top to bottom, once.
+
+**In flight (open PRs):** #30 (opt-in W&B logging for `train_benchmark.py`; step 5).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -19,7 +36,7 @@ other phase deliverable is done)
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
 | 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
-| 1 | W&B run links in the training results doc | logging is ready (`make train-xs WANDB=1`); needs the owner's W&B account and one run |
+| 1 | W&B run links in the training results doc (W&B is opt-in; no run logged) | step 5 above, on the Mac |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
@@ -31,9 +48,15 @@ questions.
 
 ## 1. A10 re-run of the numbers that need a GPU
 
-**Pending: one rented A10 session (~2 hours), done once at the end**, after the
-Cortex-XS 50 ms tuning sweep (item 2) is finished and merged, so it measures the
-final model. Not started: there is no GPU yet. Nothing else in this list depends on it.
+**Pending: one rented A10 session (~2 hours), done once at the end**, after every
+CPU step in the order above, so it measures the final code and model. Not started:
+there is no GPU yet. Nothing else in this file depends on it.
+
+This is the only GPU to-do list. Work that needs an NVIDIA GPU (serving latency,
+Triton kernels and their tests, Cortex-M training, anything CUDA-only) is never run
+mid-task: it is added here, with its exact command, in the same PR as the work that
+creates it, and CPU work carries on. Before the session, check that the list is
+complete, ordered and runnable top to bottom.
 
 Why an A10: the latency target is "p99 under 30 ms for Cortex-S on a single A10",
 and the Triton kernels only run on NVIDIA GPUs. The earlier A10 serving and kernel
@@ -41,22 +64,65 @@ numbers are superseded (serving skipped the scheduler; kernels were compared wit
 eager reference instead of SDPA), and the serving code has changed since (batch
 timeout default 0, streaming cache removed).
 
-On the A10 (`make checkpoints` first; exact commands in
-[`BENCHMARKS.md`](BENCHMARKS.md#what-is-still-pending-and-the-command-for-each)):
+The session, top to bottom (the box needs git-lfs and push access to the repo):
 
-1. `make bench-serving` (naive vs scheduler, concurrency 8), then the same at
-   concurrency 32: the real p99 through the scheduler, against the 30 ms SLO.
-   Run `nvidia-smi dmon -s u` alongside the c=32 run for GPU utilisation at peak.
-2. `scripts/load_test.py` with `--batch-timeout-ms 0` and `5` side by side: the
-   default of 0 was chosen on CPU.
-3. `make bench-kernels`: fills the `sdpa_masked_ms` column.
-4. `make test-gpu`: the Triton kernel correctness tests, which no CI runner covers
-   (item 7).
-5. `make train-m`: Cortex-M has never been trained, which leaves Phase 1's "all
-   three sizes train to convergence" open. Then `make eval` to score it.
-6. Optional: rerun the decoding baselines (Wiener, GRU, Transformer) and Cortex on
-   the A10, only if every accuracy number should come from one machine. Otherwise
-   accuracy stays on CPU, where all current numbers were measured.
+```bash
+# Setup
+git clone https://github.com/peterajhgraham/cortex-engine.git && cd cortex-engine
+make checkpoints                       # trained weights from git-lfs
+make dev-install
+make data                              # MC_Maze, ~690 MB; Cortex-M training needs it
+git config user.name "Peter Alexander 捷虎 Graham" && git config user.email peterajhgraham@gmail.com
+git switch -c a10-session
+mkdir -p benchmarks/serving/a10
+nvidia-smi -L | tee benchmarks/serving/a10/gpu.txt     # the GPU name for every result
+
+# 1. Scheduler p99 against the 30 ms SLO, and GPU utilisation at peak
+python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c8.md
+nvidia-smi dmon -s u > benchmarks/serving/a10/gpu_util_c32.txt & DMON=$!
+python scripts/load_test.py --compare --model s --concurrency 32 --requests 2000 \
+    --output benchmarks/serving/a10/cortex_s_c32.md
+kill $DMON
+
+# 2. Batch timeout 0 (default, chosen on CPU) vs 5 ms
+python scripts/load_test.py --model s --concurrency 32 --requests 2000 --batch-timeout-ms 0 \
+    --output benchmarks/serving/a10/cortex_s_c32_bt0.md
+python scripts/load_test.py --model s --concurrency 32 --requests 2000 --batch-timeout-ms 5 \
+    --output benchmarks/serving/a10/cortex_s_c32_bt5.md
+
+# 3. Batch-1 latency (replaces the superseded ~3.9 ms forward)
+python scripts/load_test.py --compare --model s --concurrency 1 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c1.md
+
+# 4. Kernel sweeps against SDPA / cuBLAS (fills the sdpa_masked_ms column)
+make bench-kernels
+
+# 5. Triton correctness tests (no CI runner covers them; item 7)
+make test-gpu 2>&1 | tee benchmarks/kernels/test_gpu_a10.log
+
+# 6. Cortex-M, never trained (Phase 1: all three sizes train to convergence)
+make train-m
+
+# Ship the results
+git add benchmarks/ && git commit -m "[a10] GPU session results" && git push -u origin a10-session
+```
+
+Back on the Mac, after merging the session branch: `make eval` scores Cortex-M with
+the other checkpoints on CPU. Running `make eval` on the A10 would overwrite the CPU
+reference report, and every accuracy number so far comes from CPU.
+
+Not yet runnable; each one's command lands with the PR that writes its code:
+
+- Batch-1 latency with CUDA graphs / `torch.compile(mode="reduce-overhead")` (item 4).
+- Real INT8 GEMM speed and memory (item 6).
+- Multi-session tokens/s, to size Tiers B and C: only if step 3 of the order is
+  approved.
+
+Optional, only if every accuracy number should come from one machine: rerun the
+decoding baselines and Cortex on the A10 with
+`python scripts/eval_trial_aligned.py --neural-baselines --checkpoint <ckpt> ... --out benchmarks/training/a10/trial_aligned_causal.md`
+(under `a10/` so the CPU reports stay the reference).
 
 Rules: never estimate a GPU number; record the GPU name in every result; move each
 BENCHMARKS.md row from "pending" to "measured" with a link to its report.

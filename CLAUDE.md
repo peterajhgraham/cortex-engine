@@ -54,7 +54,7 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 **Definition of done for Phase 1** (status in brackets; measured numbers live in `BENCHMARKS.md`):
 - All three model sizes train to convergence on MC_Maze [XS and S done; Cortex-M needs a GPU run]
 - The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning [open: Cortex-XS beats Wiener, trails the GRU and Transformer]
-- W&B run links pasted into the training results doc [open: `make train-xs WANDB=1` logs a run; no run has been logged yet]
+- W&B run links pasted into the training results doc [open: W&B is opt-in and no run has been logged]
 - Sharded checkpoints saved and loadable [done]
 - `make train-xs` / `make train-s` produce trained checkpoints reproducibly [done; seeded reruns match step for step]
 
@@ -192,6 +192,8 @@ If any of those four checkpoints fails, the corresponding artifact (README, writ
 
 **`ROADMAP.md` is the single tracker** for open work, in-flight PRs and the GPU to-do list. Every session that opens, merges or closes a PR updates its "Status at a glance" section in the same PR. Do not keep to-do lists only in chat.
 
+**GPU policy.** Never ask the user to rent a GPU mid-task. Anything that needs an NVIDIA GPU (A10 serving and p99, Triton kernel benchmarks and correctness tests, Cortex-M training, anything CUDA-only) is not run now: add it to the single A10 list in `ROADMAP.md` item 1, with its exact command, in the same PR as the work that creates it, and keep doing CPU work. The user rents one A10 once, at the end, and runs the whole list in one session. Before that session, make sure the list is complete, ordered and runnable top to bottom, starting with `make checkpoints`.
+
 All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol the selected recipe (`make train-xs`: Cortex-XS cut to 32 latents and 2 layers, 2.44 M params, per-dimension readout, 50 ms tokens, 1,000 steps) scores 0.702 ± 0.007 val R² over 3 seeds, level with the 4.83 M XS preset (0.705 ± 0.019): above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter, masked-spike pretraining, multi-session pretraining on five NLB sessions (Tier A of `docs/multi_session_pretraining.md`), weight EMA, learning-rate changes, a 50 ms hyperparameter sweep of the XS preset and refitting on all train trials were tried and did not help; the per-dimension readout removed an early training plateau but not the gap (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. A paired bootstrap over the 574 val trials puts the single-model Cortex − GRU gap at −0.022 (95% CI −0.051 to +0.007), and 3-seed ensembles reach 0.749 (4.83 M XS) vs 0.741 (GRU), also not resolvable: on this val set, differences under ~0.03 R² are noise (`benchmarks/training/ensemble_causal.md`). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
 
-**Next steps (as of 2026-12-19, in recommended order):** (1) run the GPU benchmarks on an A10 (scheduler p99 against the 30 ms target, kernel sweeps), the headline numbers that are still blank; (2) train Cortex-M, also GPU-only; (3) keep working the GRU gap (ROADMAP item 2), which needs a gain above ~0.03 R² or more eval data to show up.
+**Next steps:** the order of the remaining work is in `ROADMAP.md` "Status at a glance": CPU work first (training on the FSDP loop, per-time-bin targets, Docker and W&B on the Mac, the README), the A10 session last.
