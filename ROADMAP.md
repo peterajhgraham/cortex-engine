@@ -15,9 +15,8 @@ waits only on #24 (the 50 ms sweep), so it measures the final model.
 | PR | What | Blocks |
 |---|---|---|
 | #21 | Repo cleanup: document the Git LFS prerequisite for `make checkpoints` | nothing |
-| #23 | Seed ensembles: Cortex vs GRU gap is within noise on MC_Maze val (item 2) | nothing |
 | #24 | 50 ms hyperparameter sweep on CPU: default recipe stays (item 2) | the A10 session |
-| #25 | Add Cortex-M training and Triton GPU tests to the A10 session (item 1) | nothing |
+| #26 | CLAUDE.md: reply style and next steps | nothing |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -25,13 +24,13 @@ other phase deliverable is done)
 | Phase | Item | Where it is handled |
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
-| 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711) | item 2 |
+| 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
 | 1 | W&B run links in the training results doc (W&B is opt-in; no run logged) | not scheduled: needs a W&B account |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
 | 3 | GPU utilisation above 80% at peak | A10 session, item 1 |
-| 4 | Grafana dashboard screenshots in README | `make docker-up`, then capture; no GPU needed |
+| 4 | Grafana dashboard screenshots in README | compose stack with `docker-compose.cpu.yml`, then capture; no GPU needed |
 
 The numbered items below are ordered by how much they change what the project
 can claim. The 2026-11 re-measurement turned several headline claims into open
@@ -92,11 +91,21 @@ variance: a loss plateau whose escape time depends on the seed. What is left:
   optimisation. Since 2026-12-14 this model (e20) is the selected recipe,
   `make train-xs`: best holdout R², level on val, half the parameters.
 
-- **Generalisation from ~1.7k trials.** Untested ideas, cheap now that a run
-  takes two minutes: seed ensembles, scored against equally ensembled
-  baselines (is the remaining gap variance?); time-ordered latents, the
+- **Seed ensembles: done (2026-12-14, [results](benchmarks/training/ensemble_causal.md)).**
+  Averaging 3 seeds lifts every model and Cortex most (4.83 M XS 0.705 → 0.749;
+  GRU 0.725 → 0.741). A paired bootstrap over the 574 val trials shows that no
+  difference between the neural models, ensembled or not, is resolvable: the
+  single-model Cortex − GRU gap (−0.022) has a 95% interval of −0.051 to +0.007.
+  Differences under ~0.03 R² are val-set noise on MC_Maze.
+- **A test set that can resolve the gap.** The phase-1 goal ("beat all three
+  baselines") cannot be decided at this resolution. Options: report paired
+  bootstrap intervals on every comparison; score on more trials per target
+  (e.g. several target offsets per trial, the NLB per-bin protocol below); or
+  more sessions.
+- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
   inductive bias the GRU has and a set of latents lacks; narrower token
-  embeddings (256 wide for 137 neurons and 12 time bins).
+  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
+  judged against the noise level above.
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested

@@ -1,0 +1,79 @@
+{
+  "reference": "GRU",
+  "n_val": 574,
+  "n_boot": 2000,
+  "date": "2026-12-14",
+  "device": "cpu",
+  "baseline_bin_ms": 50,
+  "models": {
+    "Cortex-XS (2.44 M, selected)": {
+      "seeds_r2": [
+        0.7069491744041443,
+        0.7076761722564697,
+        0.6926957368850708
+      ],
+      "mean_r2": 0.7024403611818949,
+      "std_r2": 0.006896878931034092,
+      "ensemble_r2": 0.7330005168914795,
+      "n_seeds": 3,
+      "reproduces_committed": true,
+      "vs_gru": {
+        "ensemble_diff_lo": -0.03580481559038162,
+        "ensemble_diff_hi": 0.02022227831184864,
+        "ensemble_p_better": 0.29,
+        "single_diff_lo": -0.05147557333111763,
+        "single_diff_hi": 0.0068378509022295475
+      }
+    },
+    "Cortex-XS (4.83 M)": {
+      "seeds_r2": [
+        0.7095123529434204,
+        0.6802786588668823,
+        0.7253502607345581
+      ],
+      "mean_r2": 0.705047090848287,
+      "std_r2": 0.018669337569273768,
+      "ensemble_r2": 0.7492127418518066,
+      "n_seeds": 3,
+      "reproduces_committed": true,
+      "vs_gru": {
+        "ensemble_diff_lo": -0.01627672277390957,
+        "ensemble_diff_hi": 0.03222829848527908,
+        "ensemble_p_better": 0.7495,
+        "single_diff_lo": -0.04530984163284302,
+        "single_diff_hi": 0.004586058668792248
+      }
+    },
+    "GRU": {
+      "seeds_r2": [
+        0.722862958908081,
+        0.7333728075027466,
+        0.7177315950393677
+      ],
+      "mean_r2": 0.7246557871500651,
+      "std_r2": 0.00651012322771654,
+      "ensemble_r2": 0.7407352924346924,
+      "n_seeds": 3,
+      "reproduces_committed": true
+    },
+    "Transformer": {
+      "seeds_r2": [
+        0.6990172863006592,
+        0.7071568965911865,
+        0.7266671657562256
+      ],
+      "mean_r2": 0.7109471162160238,
+      "std_r2": 0.011601818308070343,
+      "ensemble_r2": 0.740763247013092,
+      "n_seeds": 3,
+      "reproduces_committed": true,
+      "vs_gru": {
+        "ensemble_diff_lo": -0.01949693076312542,
+        "ensemble_diff_hi": 0.01980498433113098,
+        "ensemble_p_better": 0.512,
+        "single_diff_lo": -0.033195607364177704,
+        "single_diff_hi": 0.006273780949413776
+      }
+    }
+  }
+}

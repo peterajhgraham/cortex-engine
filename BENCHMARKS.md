@@ -22,6 +22,7 @@ or mis-measured, kept for the record.
 | Decoding | GRU / vanilla Transformer, causal, 50 ms bins (3 seeds) | **0.725** / 0.711 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Cortex-XS selected recipe (32 latents × 2 layers, 2.44 M, per-dim readout), causal, 50 ms tokens (3 seeds, holdout-selected) | **0.702 ± 0.007** R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-XS (4.83 M preset), causal, 50 ms tokens (3 seeds, holdout-selected) | 0.705 ± 0.019 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
+| Decoding | Seed ensembles of 3, causal, 50 ms: Cortex-XS 2.44 M / 4.83 M / GRU / Transformer | 0.733 / 0.749 / 0.741 / 0.741 R²; every Cortex − GRU 95% CI contains 0 | CPU | measured | [ensembles](benchmarks/training/ensemble_causal.md) |
 | Decoding | Weight EMA, lr 1e-4 / 1e-3, refit on all train trials (XS, 50 ms, 3 seeds) | 0.627 / 0.687 / 0.653 / 0.700 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S, causal, 50 ms tokens (seed 0, holdout-selected) | 0.631 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S / Cortex-XS, causal, 5 ms tokens (seed 0) | 0.623 / 0.617 R² | CPU | measured | [training](benchmarks/training/results.md) |
