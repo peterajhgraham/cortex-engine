@@ -8,7 +8,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-CKPT=${CKPT:-benchmarks/training/cortex_xs_tok50_seed0_final.pt}
+CKPT=${CKPT:-benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt}
 OUT=${OUT:-docs/figures/demo.gif}
 CAST=$(mktemp --suffix=.cast)
 trap 'rm -f "$CAST"' EXIT

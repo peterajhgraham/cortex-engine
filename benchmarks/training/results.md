@@ -19,7 +19,8 @@ Reports and raw JSON:
 | Vanilla Transformer, 50 ms bins | 0.711 ± 0.012 | — |
 | Cortex-XS (4.8 M), 5 ms tokens | 0.617 | — |
 | Cortex-S (24.8 M), 5 ms tokens | 0.623 | 0.597 |
-| **Cortex-XS (4.8 M), 50 ms tokens** | **0.705 ± 0.019** | — |
+| Cortex-XS (4.8 M), 50 ms tokens | 0.705 ± 0.019 | — |
+| **Cortex-XS, 32 latents × 2 layers (2.4 M), 50 ms tokens, selected recipe** | **0.702 ± 0.007** | — |
 | Cortex-S (24.8 M), 50 ms tokens | 0.631 | — |
 
 GRU, Transformer and Cortex-XS at 50 ms: mean ± std over 3 seeds. Baselines:
@@ -117,10 +118,12 @@ Every run below is Cortex-XS on CPU, 2,000 steps, selected by holdout R²
 | more labelled windows (±50 ms target jitter) | 0.561 | hurts |
 | dropout + event dropout + weight decay 0.05 | 0.457 (5 ms) / 0.540 (50 ms) | hurts |
 | 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 | 50 ms chosen by holdout |
-| 50 ms, 3 seeds | **0.705 ± 0.019** | adopted |
+| 50 ms, 3 seeds | **0.705 ± 0.019** | adopted (until 2026-12-14) |
 | 50 ms + masked-spike pretraining (1,500 steps) | 0.699 | no gain |
 | 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 | unstable |
 | Cortex-S, 50 ms | 0.631 | capacity is not the constraint |
+| 50 ms, weight EMA 0.999 / lr 1e-4 / lr 1e-3, 3 seeds | 0.627 / 0.687 / 0.653 | worse |
+| 50 ms, 32 latents × 2 layers, 1,000 steps, per-dim readout, 3 seeds | **0.702 ± 0.007** | adopted 2026-12-14: best holdout, half the params |
 
 The lever was the input representation: coarser token time bins give each
 time embedding 10× more training examples and turn the value into a local
