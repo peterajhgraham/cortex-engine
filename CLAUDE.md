@@ -18,7 +18,7 @@ Explain things concisely and in plain language. Lead with the answer, skip jargo
 
 ## Commits and Pull Requests
 
-Author every commit as the repository owner, Peter Alexander 捷虎 Graham <peter_graham@brown.edu> (set `git config user.name` / `user.email` before committing). Do not add Claude attribution anywhere: no `Co-Authored-By: Claude` or `Claude-Session:` trailers in commit messages, and no "Generated with Claude Code" or session links in pull request descriptions or comments.
+Author every commit as the repository owner, Peter Alexander 捷虎 Graham <peterajhgraham@gmail.com> (the personal address, not the Brown one; set `git config user.name` / `user.email` before committing). Do not add Claude attribution anywhere: no `Co-Authored-By: Claude` or `Claude-Session:` trailers in commit messages, and no "Generated with Claude Code" or session links in pull request descriptions or comments.
 
 ## Core Engineering Principles
 
