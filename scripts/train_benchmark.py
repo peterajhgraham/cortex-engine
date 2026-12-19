@@ -1,12 +1,16 @@
-"""Train a Cortex model on MC_Maze trial-aligned windows (single process, no Hydra).
+"""Train a Cortex model on MC_Maze trial-aligned windows (no Hydra).
 
-This is what `make train-xs / train-s / train-m` run. Writes
+This is what `make train-xs / train-s / train-m` run. Training goes through
+the FSDP loop (`cortex.training.train.run_training_loop`): one process trains
+the bare model; under torchrun the model is sharded with FSDP2 (fp32) and the
+fit trials are split across ranks. Writes
 benchmarks/training/cortex_<model>_train.json (loss/eval curves, step timing,
 protocol, hardware) and cortex_<model>_final.pt. Causal protocol by default.
-For multi-GPU FSDP training use `make train-fsdp`. Weights & Biases logging is off
-unless --wandb or CORTEX_WANDB=1 (`make train-xs WANDB=1`); it never changes training.
+Weights & Biases logging is off unless --wandb or CORTEX_WANDB=1
+(`make train-xs WANDB=1`); it never changes training.
 
     python scripts/train_benchmark.py --model s [--max-steps 2000] [--legacy-acausal]
+    torchrun --nproc_per_node=2 scripts/train_benchmark.py --model xs ...
 """
 
 from __future__ import annotations
@@ -21,9 +25,11 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 from omegaconf import OmegaConf
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, Subset
+from torch.utils.data.distributed import DistributedSampler
 
 from cortex.data.multisession import MC_MAZE, UnitRegistry, holdout_trials
 from cortex.data.nlb import (
@@ -36,7 +42,15 @@ from cortex.models import CortexModel
 from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS, CortexConfig
 from cortex.models.cortex import grow_embeddings, load_weights, unwrap_state_dict
 from cortex.training.eval import evaluate
-from cortex.training.train import build_optimizer, build_scheduler, compute_loss, drop_events
+from cortex.training.train import (
+    TrainState,
+    build_optimizer,
+    build_scheduler,
+    compute_loss,
+    maybe_wrap_fsdp,
+    run_training_loop,
+    setup_distributed,
+)
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
@@ -266,16 +280,6 @@ def init_wandb(args: argparse.Namespace) -> Any:
     )
 
 
-def log_wandb(run: Any, prefix: str, row: dict[str, Any], step: int) -> None:
-    """Log one loss/eval row under `prefix/`, skipping the step key and None values."""
-    if run is None:
-        return
-    run.log(
-        {f"{prefix}/{k}": v for k, v in row.items() if k != "step" and v is not None},
-        step=step,
-    )
-
-
 def finish_wandb(run: Any, summary: dict[str, Any], ckpt: Path) -> None:
     """Record the scalar summary, upload the selected checkpoint, log the run URL."""
     import wandb
@@ -394,7 +398,10 @@ def main() -> None:
     p.add_argument("--wandb-entity", default=None, help="W&B user or team; default: yours")
     args = p.parse_args()
     configure_logging(level="INFO")
-    wandb_run = init_wandb(args)
+    rank, local_rank, world_size = setup_distributed()
+    if world_size > 1 and (args.pretrain_steps or args.init_checkpoint or args.ema_decay):
+        raise ValueError("--pretrain-steps, --init-checkpoint and --ema-decay are single-process")
+    wandb_run = init_wandb(args) if rank == 0 else None
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
     overrides = {"num_latents": args.num_latents, "num_layers": args.num_layers}
@@ -427,7 +434,7 @@ def main() -> None:
         "token_bin_ms": args.token_bin_ms,
     }
     protocol["causal"] = protocol["post_target_ms"] == 0
-    device = select_device(args.device)
+    device = select_device(args.device, local_rank=local_rank)
 
     train_ds, val_ds = build_trial_aligned_datasets(
         Path(args.nwb_path),
@@ -467,10 +474,22 @@ def main() -> None:
     ]
     if train_offsets is not None and protocol["target_offset_ms"] not in train_offsets:
         raise ValueError("--train-offsets must include the eval offset (for the holdout)")
-    loader = lambda idx, shuffle: DataLoader(  # noqa: E731
-        Subset(train_ds, idx), args.batch_size, shuffle=shuffle, collate_fn=collate_events
+    fit_ds = Subset(train_ds, fit_idx)
+    sampler = (
+        DistributedSampler(fit_ds, num_replicas=world_size, rank=rank, seed=args.seed)
+        if world_size > 1
+        else None
     )
-    train_loader, hold_loader = loader(fit_idx, True), loader(hold_idx, False)
+    train_loader = DataLoader(
+        fit_ds,
+        args.batch_size,
+        shuffle=sampler is None,
+        sampler=sampler,
+        collate_fn=collate_events,
+    )
+    hold_loader = DataLoader(
+        Subset(train_ds, hold_idx), args.batch_size, shuffle=False, collate_fn=collate_events
+    )
     val_loader = DataLoader(val_ds, args.batch_size, shuffle=False, collate_fn=collate_events)
     gen = torch.Generator().manual_seed(args.seed)
 
@@ -493,6 +512,8 @@ def main() -> None:
     else:
         model = CortexModel(config).to(device)
     pretrain_log = pretrain(model, train_ds, args, device, gen) if args.pretrain_steps else []
+    # A no-op in one process; under torchrun, FSDP2 shards (fp32, like every committed run).
+    model = maybe_wrap_fsdp(model, enable_mixed_precision=False)
     optim_cfg = OmegaConf.create(
         {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
     )
@@ -521,76 +542,60 @@ def main() -> None:
         if args.ema_decay > 0
         else None
     )
-    log.info("train_start", device=str(device), params_m=round(n_params / 1e6, 2), **protocol)
+    log.info(
+        "train_start",
+        device=str(device),
+        world_size=world_size,
+        params_m=round(n_params / 1e6, 2),
+        **protocol,
+    )
 
-    step, step_ms, loss_log, eval_log = 0, [], [], []
-    best: dict[str, Any] = {"holdout_r2": float("-inf")}
-    t_start = time.time()
-    while step < args.max_steps:
-        for batch in train_loader:
-            model.train()
-            t0 = time.time()
-            batch = {
-                k: v.to(device) for k, v in drop_events(batch, args.event_dropout, gen).items()
+    train_cfg = OmegaConf.create(
+        {
+            "training": {
+                "max_steps": args.max_steps,
+                "grad_accum_steps": 1,
+                "grad_clip": 1.0,
+                "eval_every": args.eval_every,
+                "checkpoint_every": 0,
+                "log_every": 100,
+                "behavior_loss_weight": 1.0,
+                "masked_spike_loss_weight": args.spike_loss_weight,
+                "event_dropout": args.event_dropout,
             }
-            loss, components = compute_loss(
-                model,
-                batch,
-                behavior_weight=1.0,
-                masked_spike_weight=args.spike_loss_weight,
-                generator=gen,
-            )
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            scheduler.step()
-            if ema is not None:
-                ema.update_parameters(model)
-            step_ms.append((time.time() - t0) * 1000)
-            step += 1
+        }
+    )
+    t_start = time.time()
+    # With no holdout (--holdout-frac 0, a refit at a step count chosen earlier
+    # on the holdout) every eval is the selected one: the last step wins.
+    res = run_training_loop(
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        cfg=train_cfg,
+        state=TrainState(step=0, epoch=0, best_holdout_r2=float("-inf")),
+        device=device,
+        checkpoint_dir=None,
+        wandb_run=wandb_run,
+        holdout_loader=hold_loader if hold_idx else None,
+        generator=gen,
+        ema=ema,
+        keep_best_state=True,
+    )
+    if dist.is_initialized():
+        dist.destroy_process_group()
+    if rank != 0:
+        return
 
-            if step % 100 == 0:
-                loss_log.append({"step": step, "loss": loss.item(), **components})
-                log.info(
-                    "train_step",
-                    step=step,
-                    loss=round(loss.item(), 4),
-                    step_ms=round(step_ms[-1], 1),
-                )
-                log_wandb(wandb_run, "train", loss_log[-1], step)
-            if step % args.eval_every == 0 or step == args.max_steps:
-                scored = model if ema is None else ema.module
-                # With no holdout (--holdout-frac 0, a refit at a step count chosen
-                # earlier on the holdout) every eval replaces `best`: the last step wins.
-                h_r2 = evaluate(scored, hold_loader, device).r2_velocity if hold_idx else None
-                r = evaluate(scored, val_loader, device)
-                eval_log.append(
-                    {
-                        "step": step,
-                        "holdout_r2": h_r2,
-                        "r2_velocity": r.r2_velocity,
-                        "mse_velocity": r.mse_velocity,
-                    }
-                )
-                log_wandb(wandb_run, "eval", eval_log[-1], step)
-                if h_r2 is None or h_r2 > best["holdout_r2"]:
-                    state = {k: v.detach().clone() for k, v in scored.state_dict().items()}
-                    best = {
-                        "holdout_r2": h_r2,
-                        "step": step,
-                        "val_r2": r.r2_velocity,
-                        "state": state,
-                    }
-            if step >= args.max_steps:
-                break
-
-    step_ms.sort()
+    step_ms = sorted(res.step_ms)
     summary = {
         "model": f"Cortex-{args.model.upper()}",
         "params_M": round(n_params / 1e6, 2),
         "device": str(device),
         "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
+        "world_size": world_size,
         "protocol": protocol,
         "max_steps": args.max_steps,
         "seed": args.seed,
@@ -607,10 +612,10 @@ def main() -> None:
         "num_layers": config.num_layers,
         "ema_decay": args.ema_decay,
         "per_dim_readout": config.per_dim_readout,
-        "final_r2_velocity": eval_log[-1]["r2_velocity"],
-        "selected_step": best["step"],
-        "selected_holdout_r2": best["holdout_r2"],
-        "selected_val_r2": best["val_r2"],
+        "final_r2_velocity": res.eval_log[-1]["r2_velocity"],
+        "selected_step": res.best_step,
+        "selected_holdout_r2": res.best_holdout_r2,
+        "selected_val_r2": res.best_val_r2,
         "total_elapsed_s": round(time.time() - t_start, 1),
         "avg_step_ms": round(sum(step_ms) / len(step_ms), 1),
         "p99_step_ms": round(step_ms[int(0.99 * len(step_ms))], 1),
@@ -624,8 +629,8 @@ def main() -> None:
         "unit_id_patience": args.unit_id_patience,
         "unit_id_log": unit_id_log,
         **init_info,
-        "loss_log": loss_log,
-        "eval_log": eval_log,
+        "loss_log": res.loss_log,
+        "eval_log": res.eval_log,
     }
     args.out_dir.mkdir(parents=True, exist_ok=True)
     name = f"cortex_{args.model}{'_' + args.tag if args.tag else ''}"
@@ -633,7 +638,7 @@ def main() -> None:
     # The saved checkpoint is the step chosen on held-out train trials.
     ckpt = args.out_dir / f"{name}_final.pt"
     payload: dict[str, Any] = {
-        "model_state_dict": best["state"],
+        "model_state_dict": res.best_state,
         "config": config,
         "protocol": protocol,
     }
@@ -644,9 +649,9 @@ def main() -> None:
         finish_wandb(wandb_run, summary, ckpt)
     log.info(
         "train_done",
-        selected_step=best["step"],
-        holdout_r2=None if best["holdout_r2"] is None else round(best["holdout_r2"], 4),
-        val_r2_at_selected=round(best["val_r2"], 4),
+        selected_step=res.best_step,
+        holdout_r2=None if res.best_holdout_r2 is None else round(res.best_holdout_r2, 4),
+        val_r2_at_selected=round(res.best_val_r2, 4),
         checkpoint=str(ckpt),
     )
 

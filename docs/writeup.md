@@ -269,9 +269,12 @@ counted micro-batches while the LR scheduler counted optimizer steps, so with
 accumulation enabled, training stopped before the cosine schedule finished. `step`
 now means optimizer steps, and a regression test fails on the old loop.
 
-`make train-xs / train-s / train-m` train each size on the causal trial-aligned
-protocol, and `make train-fsdp MODEL=s NPROC=2` runs the Hydra/torchrun path.
-W&B is opt-in.
+There is one training loop. `make train-xs / train-s / train-m` train each size
+on the causal trial-aligned protocol through it, in one process or sharded
+under `torchrun`, and `make train-fsdp MODEL=s NPROC=2` runs the Hydra
+sliding-window path through the same loop. Moving the trial-aligned training
+onto it changed no result: the selected recipe's seed-0 run is bitwise
+identical before and after, loss log, eval log and checkpoint. W&B is opt-in.
 
 ---
 

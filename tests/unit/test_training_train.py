@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -159,7 +160,7 @@ def test_training_loop_smoke_runs_to_max_steps(tmp_path: Path) -> None:
         model, OmegaConf.create({"lr": 1e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
     )
     scheduler = build_scheduler(optimizer, warmup_steps=2, max_steps=5)
-    state = TrainState(step=0, epoch=0, best_val_metric=float("-inf"))
+    state = TrainState(step=0, epoch=0, best_holdout_r2=float("-inf"))
 
     run_training_loop(
         model=model,
@@ -220,7 +221,7 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
     first_batch = next(iter(loader))
     initial_loss, _ = compute_loss(model, first_batch, behavior_weight=1.0, masked_spike_weight=0.0)
 
-    state = TrainState(step=0, epoch=0, best_val_metric=float("-inf"))
+    state = TrainState(step=0, epoch=0, best_holdout_r2=float("-inf"))
     run_training_loop(
         model=model,
         optimizer=optimizer,
@@ -239,9 +240,9 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
 
 
 def test_train_state_serializable() -> None:
-    state = TrainState(step=42, epoch=3, best_val_metric=0.5)
+    state = TrainState(step=42, epoch=3, best_holdout_r2=0.5)
     d = asdict(state)
-    assert d == {"step": 42, "epoch": 3, "best_val_metric": 0.5}
+    assert d == {"step": 42, "epoch": 3, "best_holdout_r2": 0.5}
 
 
 def test_grad_accumulation_counts_optimizer_steps(tmp_path: Path) -> None:
@@ -274,11 +275,11 @@ def test_grad_accumulation_counts_optimizer_steps(tmp_path: Path) -> None:
 
     def counting_forward(*args, **kwargs):  # type: ignore[no-untyped-def]
         nonlocal n_forward
-        n_forward += 1
+        n_forward += model.training  # the loop also evaluates once, at the last step
         return real_forward(*args, **kwargs)
 
     model.forward = counting_forward  # type: ignore[method-assign]
-    state = TrainState(step=0, epoch=0, best_val_metric=float("-inf"))
+    state = TrainState(step=0, epoch=0, best_holdout_r2=float("-inf"))
     run_training_loop(
         model=model,
         optimizer=optimizer,
@@ -436,3 +437,82 @@ def test_masked_spike_head_beats_the_bucket_marginal() -> None:
     p = torch.bincount(targets).float() / len(targets)
     marginal_entropy = float(-(p[p > 0] * p[p > 0].log()).sum())
     assert parts["masked_spike_loss"] < 0.7 * marginal_entropy
+
+
+# ── Checkpoint selection ───────────────────────────────────────────────────────
+
+
+def _selection_run(
+    monkeypatch: pytest.MonkeyPatch,
+    holdout_r2: list[float] | None,
+    val_r2: list[float],
+) -> tuple[Any, list[dict[str, torch.Tensor]]]:
+    """Train 3 evals' worth of steps with scripted holdout / val R²; returns
+    (TrainResult, the model's state at each eval)."""
+    from cortex.training import train as train_mod
+    from cortex.training.eval import EvalResults
+
+    ds = _make_loop_dataset()
+    loader = DataLoader(ds, batch_size=4, shuffle=False, collate_fn=collate_events)
+    holdout = DataLoader(ds, batch_size=4, shuffle=False, collate_fn=collate_events)
+    val = DataLoader(ds, batch_size=4, shuffle=False, collate_fn=collate_events)
+    snapshots: list[dict[str, torch.Tensor]] = []
+    scores = {"holdout": iter(holdout_r2 or []), "val": iter(val_r2)}
+
+    def scripted(model: torch.nn.Module, data: Any, device: torch.device) -> EvalResults:
+        kind = "holdout" if data is holdout else "val"
+        if kind == "val":
+            snapshots.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+        return EvalResults(r2_velocity=next(scores[kind]), mse_velocity=0.0, n_samples=1)
+
+    monkeypatch.setattr(train_mod, "evaluate", scripted)
+    cfg = OmegaConf.create(
+        {
+            "training": {
+                "grad_accum_steps": 1,
+                "max_steps": 6,
+                "behavior_loss_weight": 1.0,
+                "masked_spike_loss_weight": 0.0,
+                "grad_clip": 1.0,
+                "eval_every": 2,
+                "checkpoint_every": 0,
+            }
+        }
+    )
+    model = CortexModel(CORTEX_XS)
+    optimizer = build_optimizer(
+        model, OmegaConf.create({"lr": 1e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
+    )
+    result = run_training_loop(
+        model=model,
+        optimizer=optimizer,
+        scheduler=build_scheduler(optimizer, warmup_steps=1, max_steps=6),
+        train_loader=loader,
+        val_loader=val,
+        cfg=cfg,  # type: ignore[arg-type]
+        state=TrainState(step=0, epoch=0, best_holdout_r2=float("-inf")),
+        device=torch.device("cpu"),
+        checkpoint_dir=None,
+        wandb_run=None,
+        holdout_loader=holdout if holdout_r2 is not None else None,
+        keep_best_state=True,
+    )
+    return result, snapshots
+
+
+def test_loop_selects_the_step_on_the_holdout_not_val(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Val peaks at the first eval and the holdout at the second: the second wins.
+    result, snapshots = _selection_run(monkeypatch, [0.1, 0.5, 0.3], [0.9, 0.2, 0.8])
+    assert [e["step"] for e in result.eval_log] == [2, 4, 6]
+    assert (result.best_step, result.best_holdout_r2, result.best_val_r2) == (4, 0.5, 0.2)
+    assert result.best_state is not None
+    for k, v in snapshots[1].items():
+        assert torch.equal(result.best_state[k], v), k
+
+
+def test_loop_without_holdout_keeps_the_last_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, snapshots = _selection_run(monkeypatch, None, [0.9, 0.2, 0.8])
+    assert (result.best_step, result.best_holdout_r2, result.best_val_r2) == (6, None, 0.8)
+    assert result.best_state is not None
+    for k, v in snapshots[2].items():
+        assert torch.equal(result.best_state[k], v), k

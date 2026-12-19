@@ -168,7 +168,6 @@ def test_wandb_off_by_default_does_not_import(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setitem(sys.modules, "wandb", None)  # any import would raise
     tb = _script()
     assert tb.init_wandb(argparse.Namespace(wandb=False)) is None
-    tb.log_wandb(None, "train", {"step": 1, "loss": 0.5}, 1)  # no-op without a run
 
 
 def test_wandb_missing_package_raises_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,7 +177,7 @@ def test_wandb_missing_package_raises_clear_error(monkeypatch: pytest.MonkeyPatc
         tb.init_wandb(argparse.Namespace(wandb=True))
 
 
-def test_wandb_run_gets_config_rows_and_checkpoint(
+def test_wandb_run_gets_config_summary_and_checkpoint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = _fake_wandb(monkeypatch)
@@ -198,9 +197,6 @@ def test_wandb_run_gets_config_rows_and_checkpoint(
     assert init["name"] == "cortex_xs_seed0"
     assert init["config"]["out_dir"] == str(tmp_path)
     assert init["config"]["lr"] == 3e-4
-
-    tb.log_wandb(run, "eval", {"step": 250, "val_r2": 0.7, "holdout_r2": None}, 250)
-    assert run.logged == [({"eval/val_r2": 0.7}, 250)]
 
     ckpt = tmp_path / "cortex_xs_seed0_final.pt"
     ckpt.write_bytes(b"x")

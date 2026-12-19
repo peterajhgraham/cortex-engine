@@ -73,7 +73,7 @@ def test_loop_logs_to_wandb_when_run_provided(tmp_path: Path) -> None:
         train_loader=loader,
         val_loader=loader,
         cfg=cfg,  # type: ignore[arg-type]
-        state=TrainState(step=0, epoch=0, best_val_metric=float("-inf")),
+        state=TrainState(step=0, epoch=0, best_holdout_r2=float("-inf")),
         device=torch.device("cpu"),
         checkpoint_dir=tmp_path,
         wandb_run=wandb_run,
