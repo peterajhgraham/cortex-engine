@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
-        bench-quant figures demo demo-gif serve docker-build docker-up docker-down clean
+        bench-quant figures demo demo-gif serve docker-build docker-up docker-up-cpu docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
@@ -37,6 +37,7 @@ help:
 	@echo "    serve          Run inference server locally"
 	@echo "    docker-build   Build production Docker image"
 	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
+	@echo "    docker-up-cpu  Same, CPU-only image (no NVIDIA GPU needed)"
 	@echo "    docker-down    Tear down stack"
 
 install:
@@ -74,6 +75,7 @@ checkpoints:
 	git lfs pull --exclude=""
 
 # Selected recipe (benchmarks/training/experiments): 50 ms tokens, holdout selection.
+# WANDB=1 also logs the run to Weights & Biases (after `wandb login`).
 TOKEN_BIN_MS ?= 50
 SEED ?= 0
 # Cortex-XS: e20, the XS preset cut to 32 latents and 2 layers (2.44 M params),
@@ -81,11 +83,11 @@ SEED ?= 0
 train-xs:
 	python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
 	    --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 --device auto \
-	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED)
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED) $(if $(WANDB),--wandb)
 
 train-s train-m: train-%:
 	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto \
-	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED)
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED) $(if $(WANDB),--wandb)
 
 # Multi-GPU FSDP2 via torchrun (Hydra config; sliding-window data):
 #   make train-fsdp MODEL=s NPROC=2 [ARGS="runtime.wandb_enabled=true"]
@@ -135,6 +137,9 @@ docker-build:
 
 docker-up:
 	docker compose -f ops/docker/docker-compose.yml up -d
+
+docker-up-cpu:
+	docker compose -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.cpu.yml up -d
 
 docker-down:
 	docker compose -f ops/docker/docker-compose.yml down
