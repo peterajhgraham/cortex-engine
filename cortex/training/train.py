@@ -4,13 +4,20 @@ One code path: a single process trains the bare model; under torchrun each
 self-attention block and the root are wrapped with `fully_shard`. Mixed
 precision (bf16 params, fp32 reductions) applies through FSDP's policy, so a
 single-GPU run stays fp32.
+
+`run_training_loop` is the only supervised training loop: the Hydra entry point
+below (sliding windows) and `scripts/train_benchmark.py` (trial-aligned windows,
+`make train-xs`) both call it. Checkpoints are chosen on a holdout split; val is
+scored at every eval for the log but never used to choose anything.
 """
 
 from __future__ import annotations
 
 import math
 import os
-from dataclasses import asdict, dataclass
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,7 +26,10 @@ import torch
 import torch.distributed as dist
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
+from torch.distributed.checkpoint.state_dict import StateDictOptions, get_model_state_dict
+from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
+from torch.optim.swa_utils import AveragedModel
 
 from cortex.data.nlb import build_dataloaders
 from cortex.models import CortexConfig, CortexModel
@@ -37,7 +47,25 @@ class TrainState:
 
     step: int
     epoch: int
-    best_val_metric: float
+    best_holdout_r2: float
+
+
+@dataclass
+class TrainResult:
+    """What run_training_loop measured.
+
+    `best_*` describe the step chosen on the holdout (without a holdout, the
+    last eval). `best_state` is that step's full, unsharded state dict, kept
+    only when asked for (on rank 0 under torch.distributed; empty elsewhere).
+    """
+
+    loss_log: list[dict[str, float]] = field(default_factory=list)
+    eval_log: list[dict[str, float | None]] = field(default_factory=list)
+    step_ms: list[float] = field(default_factory=list)
+    best_step: int = 0
+    best_holdout_r2: float | None = None
+    best_val_r2: float = float("nan")
+    best_state: dict[str, torch.Tensor] | None = None
 
 
 def setup_distributed() -> tuple[int, int, int]:
@@ -69,7 +97,12 @@ def maybe_wrap_fsdp(model: nn.Module, *, enable_mixed_precision: bool) -> nn.Mod
     """
     if not dist.is_initialized() or dist.get_world_size() == 1:
         return model
-    kwargs: dict[str, Any] = {}
+    # An explicit mesh on the parameters' device: the default mesh guesses the
+    # accelerator, which on macOS is MPS even for a CPU/gloo run.
+    device_type = next(model.parameters()).device.type
+    kwargs: dict[str, Any] = {
+        "mesh": init_device_mesh(device_type, (dist.get_world_size(),)),
+    }
     if enable_mixed_precision:
         kwargs["mp_policy"] = MixedPrecisionPolicy(
             param_dtype=torch.bfloat16, reduce_dtype=torch.float32
@@ -255,7 +288,7 @@ def main(cfg: DictConfig) -> None:
     if is_main_process() and cfg.runtime.wandb_enabled:
         wandb_run = _init_wandb(cfg)
 
-    state = TrainState(step=0, epoch=0, best_val_metric=float("-inf"))
+    state = TrainState(step=0, epoch=0, best_holdout_r2=float("-inf"))
     checkpoint_dir = Path(cfg.runtime.checkpoint_dir) / cfg.experiment_name
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
@@ -289,22 +322,45 @@ def run_training_loop(
     cfg: DictConfig,
     state: TrainState,
     device: torch.device,
-    checkpoint_dir: Path,
+    checkpoint_dir: Path | None,
     wandb_run: Any,
-) -> None:
-    """Train for cfg.training.max_steps optimizer steps of grad_accum_steps micro-batches."""
+    holdout_loader: Any = None,
+    generator: torch.Generator | None = None,
+    ema: AveragedModel | None = None,
+    keep_best_state: bool = False,
+) -> TrainResult:
+    """Train for cfg.training.max_steps optimizer steps of grad_accum_steps micro-batches.
+
+    Evaluates every `eval_every` steps and at the last step: holdout R² (used
+    for selection) and val R² (logged only). Without a holdout loader every
+    eval counts as the selected one, so the last step wins. Optional keys in
+    cfg.training: `log_every` (50), `event_dropout` (0), `masked_spike_fraction`
+    (0.15). `checkpoint_dir=None` skips the sharded checkpoints. With `ema`,
+    the averaged weights are the ones scored and kept.
+    """
     t = cfg.training
+    log_every = t.get("log_every", 50)
+    event_dropout = t.get("event_dropout", 0.0)
+    result = TrainResult()
     micro_batches = 0
+    t0 = time.time()
     while state.step < t.max_steps:
         if hasattr(train_loader.sampler, "set_epoch"):
             train_loader.sampler.set_epoch(state.epoch)
         for batch in train_loader:
+            if micro_batches % t.grad_accum_steps == 0:
+                t0 = time.time()
             model.train()
+            batch = {
+                k: v.to(device) for k, v in drop_events(batch, event_dropout, generator).items()
+            }
             loss, components = compute_loss(
                 model,
-                {k: v.to(device) for k, v in batch.items()},
+                batch,
                 behavior_weight=t.behavior_loss_weight,
                 masked_spike_weight=t.masked_spike_loss_weight,
+                mask_frac=t.get("masked_spike_fraction", 0.15),
+                generator=generator,
             )
             (loss / t.grad_accum_steps).backward()
             micro_batches += 1
@@ -316,19 +372,40 @@ def run_training_loop(
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             scheduler.step()
+            if ema is not None:
+                ema.update_parameters(model)
             state.step += 1
+            result.step_ms.append((time.time() - t0) * 1000)
 
-            if state.step % 50 == 0:
+            if state.step % log_every == 0:
+                entry = {"step": state.step, "loss": loss.item(), **components}
+                result.loss_log.append(entry)
                 lr = scheduler.get_last_lr()[0]
-                _log(wandb_run, "train", {"loss": loss.item(), "lr": lr, **components}, state)
-            if state.step % t.eval_every == 0:
-                results = evaluate(model, val_loader, device)
-                _log(wandb_run, "val", results.as_dict(), state)
-                # Every rank must take the same branch: the sharded save is a collective.
-                if _rank0_decides(results.r2_velocity > state.best_val_metric):
-                    state.best_val_metric = results.r2_velocity
-                    _checkpoint(checkpoint_dir, "best", model, optimizer, state, wandb_run)
-            if state.step % t.checkpoint_every == 0:
+                _log(wandb_run, "train", {"loss": entry["loss"], "lr": lr, **components}, state)
+            if state.step % t.eval_every == 0 or state.step == t.max_steps:
+                save_best = (
+                    None
+                    if checkpoint_dir is None
+                    else lambda d=checkpoint_dir: _checkpoint(
+                        d, "best", model, optimizer, state, wandb_run
+                    )
+                )
+                _evaluate_and_select(
+                    model if ema is None else ema.module,
+                    holdout_loader,
+                    val_loader,
+                    device,
+                    state,
+                    result,
+                    keep_best_state=keep_best_state,
+                    save_best=save_best,
+                    wandb_run=wandb_run,
+                )
+            if (
+                checkpoint_dir is not None
+                and t.checkpoint_every
+                and state.step % t.checkpoint_every == 0
+            ):
                 _checkpoint(
                     checkpoint_dir, f"step-{state.step}", model, optimizer, state, wandb_run
                 )
@@ -336,7 +413,60 @@ def run_training_loop(
                 break
         state.epoch += 1
 
-    _checkpoint(checkpoint_dir, "final", model, optimizer, state, wandb_run)
+    if checkpoint_dir is not None:
+        _checkpoint(checkpoint_dir, "final", model, optimizer, state, wandb_run)
+    return result
+
+
+def _evaluate_and_select(
+    scored: nn.Module,
+    holdout_loader: Any,
+    val_loader: Any,
+    device: torch.device,
+    state: TrainState,
+    result: TrainResult,
+    *,
+    keep_best_state: bool,
+    save_best: Callable[[], None] | None,
+    wandb_run: Any,
+) -> None:
+    """Score holdout (selection) then val (report only); keep the step if the holdout improved.
+
+    Every rank evaluates and takes the same branch: the forward all-gathers
+    shards, and the state-dict gather and sharded save are collectives.
+    """
+    h_r2 = (
+        evaluate(scored, holdout_loader, device).r2_velocity if holdout_loader is not None else None
+    )
+    r = evaluate(scored, val_loader, device)
+    result.eval_log.append(
+        {
+            "step": state.step,
+            "holdout_r2": h_r2,
+            "r2_velocity": r.r2_velocity,
+            "mse_velocity": r.mse_velocity,
+        }
+    )
+    _log(wandb_run, "val", {"holdout_r2": h_r2, **r.as_dict()}, state)
+    if not _rank0_decides(h_r2 is None or h_r2 > state.best_holdout_r2):
+        return
+    if h_r2 is not None:
+        state.best_holdout_r2 = h_r2
+    result.best_step, result.best_holdout_r2, result.best_val_r2 = state.step, h_r2, r.r2_velocity
+    if keep_best_state:
+        result.best_state = _full_state_dict(scored)
+    if save_best is not None:
+        save_best()
+
+
+def _full_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
+    """A detached copy of the full state dict; under FSDP, gathered onto rank 0's CPU."""
+    if dist.is_initialized() and dist.get_world_size() > 1:
+        full = get_model_state_dict(
+            model, options=StateDictOptions(full_state_dict=True, cpu_offload=True)
+        )
+        return cast(dict[str, torch.Tensor], full)
+    return {k: v.detach().clone() for k, v in model.state_dict().items()}
 
 
 def _log(wandb_run: Any, prefix: str, metrics: dict[str, Any], state: TrainState) -> None:

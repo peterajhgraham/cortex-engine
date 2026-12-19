@@ -352,6 +352,17 @@ stored with git-lfs (`make checkpoints` fetches them) and scored officially in
 weight-only 0.7071 and W8A8 0.7072 vs bf16 0.7067, in 3.7 MB
 (`../../quantization/results_causal_xs_l32l2_tok50.md`).
 
+**Training loop (2026-12-19).** `scripts/train_benchmark.py` now trains through
+the FSDP loop (`cortex.training.train.run_training_loop`) instead of its own
+copy. Checked on one machine (Apple M4 Pro, torch 2.16, CPU, 10 threads): e20
+seed 0 before and after the change gives the same loss log, eval log, selected
+step and checkpoint, bit for bit. That machine does not reproduce the committed
+e20 log itself (val 0.7039 at the selected step vs 0.7069; the logs differ from
+step 100), with the old code or the new: the committed runs came from a 4-core
+x86_64 CPU, and floating-point results depend on the CPU and thread count. A
+two-process `torchrun` run (FSDP2 over gloo) trains, selects on the holdout and
+writes a checkpoint that loads into a bare model.
+
 The previous recipe (e6, the full XS preset, 2,000 steps) stays in the repo
 because the profiling, streaming-cache and quantization reports were measured
 on it: `../cortex_xs_tok50_seed{0,1,2}_final.pt` (19 MB each, val 0.7095,

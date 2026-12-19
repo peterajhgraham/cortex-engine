@@ -7,14 +7,15 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** move the training in `scripts/train_benchmark.py` onto the FSDP loop
-(CPU, gloo). It must reproduce the e20 seed-0 run exactly; then re-run the
-sliding-window eval.
+**Next:** re-run the sliding-window eval on the FSDP loop (CPU). Training in
+`scripts/train_benchmark.py` now goes through that loop; e20 seed 0 is bitwise
+identical before and after on the same machine.
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
 
-1. Training on the FSDP loop (above).
+1. Training on the FSDP loop: trial-aligned training moved (in flight); the
+   sliding-window eval re-run is next.
 2. Per-time-bin targets (item 2): holdout selection, 3 seeds, the GRU trained on
    the same targets, judged by paired bootstrap intervals. If the result is
    unresolved, say so.
@@ -27,7 +28,11 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#32, branded Grafana screenshots replacing #29's, merged).
+**In flight (open PRs)**
+
+| PR | What | Blocks |
+|---|---|---|
+| #31 | Trial-aligned training on the FSDP loop (`make train-xs` and friends) | the sliding-window eval re-run |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
