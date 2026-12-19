@@ -10,7 +10,7 @@ the "In flight" list below in the same PR.
 **Next:** the A10 session (item 1). Nothing blocks it now that the 50 ms sweep
 (#24) has merged, so it measures the final model.
 
-**In flight (open PRs):** none.
+**In flight (open PRs):** #28 (GPU policy: one A10 list, run last; CPU work first).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
