@@ -27,14 +27,14 @@ QUEUE_DEPTH = Gauge("cortex_queue_depth", "Pending requests in scheduler queue")
 QUEUE_WAIT = Histogram(
     "cortex_queue_wait_seconds",
     "Time a request waits in the scheduler queue before inference begins",
-    buckets=(0.0001, 0.0005, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1),
+    buckets=(0.0001, 0.0005, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
 )
 
 # Inference
 INFERENCE_LATENCY = Histogram(
     "cortex_inference_latency_seconds",
     "Time spent inside the inference worker (no queueing)",
-    buckets=(0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1),
+    buckets=(0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
 )
 BATCH_SIZE = Histogram(
     "cortex_batch_size",

@@ -21,13 +21,13 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
    Peter first.
 4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
-   screenshots are done (from the compose images on Linux).
+   screenshots are done (#32, from the compose images on Linux).
 5. W&B run links, on the Mac: `make train-xs WANDB=1`.
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none.
+**In flight (open PRs):** none (#32, branded Grafana screenshots replacing #29's, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
