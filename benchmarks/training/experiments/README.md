@@ -172,6 +172,32 @@ its neurons are introduced. A2 (MC_Maze in the mix) only ties scratch, so the
 shared weights carry little that MC_Maze decoding needs. Fixing the neuron
 step does not change that.
 
+## 50 ms hyperparameter sweep (2026-12-14, CPU)
+
+The 50 ms recipe kept settings tuned for 5 ms tokens. This sweep changes one
+setting at a time from the default (lr 3e-4, 2,000 steps, 128 latents, 5 layers),
+3 seeds each, all on the same CPU machine as the A0 rerun. The checkpoint and the
+winner are picked on the holdout (10% of train trials) only; val is reported but
+not used to choose.
+
+| Setting | Holdout R² (picks) | Val R² | Per-seed val |
+|---|---|---|---|
+| Default (A0 rerun) | 0.692 | **0.695 ± 0.023** | 0.690 / 0.669 / 0.726 |
+| lr 1e-4 | **0.699 ± 0.049** | 0.673 ± 0.025 | 0.700 / 0.669 / 0.651 |
+| lr 1e-3 | 0.667 ± 0.080 | 0.662 ± 0.046 | 0.706 / 0.614 / 0.665 |
+| 4,000 steps | 0.667 ± 0.040 | 0.666 ± 0.008 | 0.662 / 0.662 / 0.675 |
+| 32 latents | 0.678 ± 0.044 | 0.677 ± 0.014 | 0.682 / 0.662 / 0.688 |
+| 64 latents | 0.686 ± 0.050 | 0.664 ± 0.006 | 0.660 / 0.671 / 0.662 |
+| 3 layers | 0.685 ± 0.048 | 0.682 ± 0.026 | 0.684 / 0.655 / 0.708 |
+
+**Verdict: not adopted; the default stays.** The holdout pick (lr 1e-4) is
+0.007 above the default, far inside its seed spread (0.049), and its val score
+is lower. No setting beats the default on val. The holdout is 172 trials and
+swings by ±0.05 between seeds, so it cannot separate settings this close.
+Results: `../sweep_tok50/cortex_xs_sweep_{setting}_seed{0,1,2}_train.json`.
+Because Cortex did not improve, the GRU did not get a matching tuning pass.
+This sweep tuned the 4.83 M preset; the recipe later moved to e20 (below).
+
 ## Second sweep: averaging, size, learning rate, schedule (2026-12-06)
 
 Starting point: e6_tok50 (holdout 0.719, val 0.705 ± 0.019 over 3 seeds). The
