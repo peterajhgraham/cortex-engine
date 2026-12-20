@@ -80,8 +80,21 @@ the data:
 
 Velocity is now binned by timestamp (`velocity_on_bin_grid`). Bins inside gaps
 are NaN, and sliding windows whose target falls in a gap are dropped. Regression
-tests cover both. **The sliding-window numbers above are invalid and need to be
-re-run.** They are not reproduced here.
+tests cover both. **The sliding-window numbers above are invalid.**
+
+They were re-run on 2026-12-19 ([report](sliding_window.md)). The old split also
+had a leak: it shuffled overlapping windows into train and val at random, so most
+val windows shared 550 ms of spikes with a training window. Windows are now split
+by the NWB trial their target falls in, and no training window contains a spike
+from a val or holdout trial. Every model now decodes, and the 574 val trials give
+33,650 targets instead of 574, enough to resolve the gaps:
+
+| Model (3 seeds unless noted) | Val R² | Cortex − model, 95% CI over val trials |
+|---|---|---|
+| Cortex-XS, e20 architecture (2.44 M), 50 ms tokens | 0.861 | — |
+| GRU, 50 ms bins | **0.899** | −0.038 [−0.043, −0.033] |
+| Transformer, 50 ms bins | 0.878 | −0.017 [−0.021, −0.012] |
+| Wiener, 12×50 ms history (1 fit) | 0.572 | +0.289 [+0.279, +0.299] |
 
 ## Cortex under the causal protocol, 5 ms tokens (the original recipe)
 

@@ -7,6 +7,7 @@ verifies the model converges to a finite R² without diverging.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
@@ -80,3 +81,25 @@ def test_dense_loader_feeds_gru_from_in_memory_windows() -> None:
         epochs=30,
     )
     assert r2 > 0.5
+
+
+def test_fit_on_holdout_returns_the_best_holdout_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cortex.training import baselines
+
+    sessions = [_session(seed=3)]
+    train_loader = make_dense_loader(_split("train", sessions), batch_size=16, shuffle=True)
+    held_loader = make_dense_loader(_split("val", sessions), batch_size=16, shuffle=False)
+    scores, states = iter([0.2, 0.6, 0.4]), []
+    real_r2 = baselines.r2_score
+
+    def scripted_r2(y: torch.Tensor, p: torch.Tensor) -> float:
+        states.append({k: v.clone() for k, v in model.state_dict().items()})
+        real_r2(y, p)
+        return next(scores)
+
+    monkeypatch.setattr(baselines, "r2_score", scripted_r2)
+    model = GRUDecoder(n_neurons=16, hidden_dim=8, num_layers=1, behavior_dim=2)
+    out, epoch, r2 = baselines.fit_on_holdout(model, train_loader, held_loader, 3e-3, 3)
+    assert (epoch, r2) == (2, 0.6)
+    for k, v in out.state_dict().items():
+        assert torch.equal(v, states[1][k]), k

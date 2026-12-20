@@ -1,0 +1,138 @@
+{
+  "date": "2026-12-19",
+  "hardware": "cpu (Apple M4 Pro, 10 threads)",
+  "torch": "2.16.0",
+  "protocol": {
+    "window_ms": 600,
+    "stride_ms": 50,
+    "holdout_frac": 0.1,
+    "n_train": 86110,
+    "n_holdout": 10197,
+    "n_val": 33650,
+    "n_val_trials": 574
+  },
+  "n_boot": 2000,
+  "reference": "Cortex (2.44 M)",
+  "models": {
+    "Cortex (2.44 M)": {
+      "checkpoints": [
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed0_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed1_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed2_final.pt"
+      ],
+      "r2": 0.8610585966227844,
+      "r2_seeds": [
+        0.8573294878005981,
+        0.859822154045105,
+        0.8660242557525635
+      ],
+      "notes": "50 ms tokens, step chosen on holdout"
+    },
+    "Wiener, mean rate": {
+      "alpha": 0.1,
+      "cv_r2": {
+        "0.01": 0.18369852900505065,
+        "0.1": 0.18377361297607422,
+        "1.0": 0.18173983693122864,
+        "10.0": 0.15852680206298828,
+        "100.0": 0.08662630319595337,
+        "1000.0": 0.021788835525512695,
+        "10000.0": 0.00258944034576416
+      },
+      "n_train_windows": 97031,
+      "n_features": 137,
+      "r2": 0.17560461140009498,
+      "r2_seeds": [
+        0.17560473084449768
+      ],
+      "notes": "CV alpha = 0.1",
+      "cortex_minus_this": {
+        "point": 0.6854539852226894,
+        "lo": 0.6775666343836969,
+        "hi": 0.6933393782345114,
+        "p_cortex_better": 1.0
+      }
+    },
+    "Wiener, 12\u00d750 ms history": {
+      "alpha": 1.0,
+      "cv_r2": {
+        "0.01": 0.583141827583313,
+        "0.1": 0.5831961750984191,
+        "1.0": 0.5835495114326477,
+        "10.0": 0.5803712844848633,
+        "100.0": 0.5206731081008911,
+        "1000.0": 0.27668280005455015,
+        "10000.0": 0.058542048931121825
+      },
+      "n_train_windows": 97031,
+      "n_features": 1644,
+      "r2": 0.5724210266920498,
+      "r2_seeds": [
+        0.5724210739135742
+      ],
+      "notes": "CV alpha = 1",
+      "cortex_minus_this": {
+        "point": 0.28863756993073464,
+        "lo": 0.27920045684407674,
+        "hi": 0.29867772530540004,
+        "p_cortex_better": 1.0
+      }
+    },
+    "GRU": {
+      "selected_epoch": [
+        8,
+        6,
+        10
+      ],
+      "holdout_r2": [
+        0.9010119438171387,
+        0.9011788964271545,
+        0.9010879397392273
+      ],
+      "max_epochs": 10,
+      "bin_ms": 50,
+      "n_params": 502018,
+      "r2": 0.8989963981678016,
+      "r2_seeds": [
+        0.8972270488739014,
+        0.902245819568634,
+        0.8975163698196411
+      ],
+      "notes": "50 ms bins, 502 K params, epoch chosen on holdout (8, 6, 10 of 10)",
+      "cortex_minus_this": {
+        "point": -0.03793780154501725,
+        "lo": -0.043316246736706226,
+        "hi": -0.03295880931410699,
+        "p_cortex_better": 0.0
+      }
+    },
+    "Transformer": {
+      "selected_epoch": [
+        8,
+        8,
+        10
+      ],
+      "holdout_r2": [
+        0.8753904700279236,
+        0.8772714138031006,
+        0.8850681781768799
+      ],
+      "max_epochs": 10,
+      "bin_ms": 50,
+      "n_params": 3198466,
+      "r2": 0.8776045065492838,
+      "r2_seeds": [
+        0.867897629737854,
+        0.8833495378494263,
+        0.8815663456916809
+      ],
+      "notes": "50 ms bins, 3198 K params, epoch chosen on holdout (8, 8, 10 of 10)",
+      "cortex_minus_this": {
+        "point": -0.016545909926499403,
+        "lo": -0.02121795848140091,
+        "hi": -0.012101940172153094,
+        "p_cortex_better": 0.0
+      }
+    }
+  }
+}

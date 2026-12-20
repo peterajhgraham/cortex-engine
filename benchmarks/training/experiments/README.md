@@ -333,6 +333,27 @@ Intervals are a paired bootstrap over the 574 val trials
   (0.749 vs 0.733), but val is report-only. Choosing an ensemble recipe needs
   holdout predictions from seeds that were not selected on that holdout.
 
+## Sliding-window protocol (2026-12-19)
+
+Continuous decoding instead of one target per trial: 600 ms causal windows every
+50 ms through each trial, split by the NWB trial that the target falls in. The
+results are in [`../sliding_window.md`](../sliding_window.md). Cortex is the e20
+architecture (32 latents, 2 layers, per-dim readout, 50 ms tokens), trained
+through the Hydra / FSDP loop (`make train-sliding`), with its step chosen on the
+holdout.
+
+| Schedule | Selected steps (seeds 0, 1, 2) | Holdout R² | Val R² |
+|---|---|---|---|
+| 8,000 steps (~3 epochs), eval every 250 | 8,000 / 7,750 / 8,000 | 0.836 / 0.836 / 0.842 | 0.832 / 0.835 / 0.843 |
+| **24,000 steps (~9 epochs), eval every 1,000** | 24,000 / 22,000 / 24,000 | 0.857 / 0.861 / 0.862 | 0.857 / 0.860 / 0.866 |
+
+The first schedule chose its last eval on two seeds and its holdout was still
+rising, so it ran three times longer. That choice was made on the holdout curve.
+The 24,000-step checkpoints are the ones scored. The baselines get up to 10
+epochs and pick theirs on the same holdout. Two of the six neural-baseline runs
+and two of the three Cortex runs picked their last eval, so every model might
+gain a little from training longer.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

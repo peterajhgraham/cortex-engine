@@ -201,13 +201,6 @@ def load_session(spec: SessionSpec, data_root: Path, bin_size_ms: int = 5) -> Lo
     return LoadedSession(spec, source, velocity, bin_size_ms)
 
 
-def holdout_trials(trial_ids: Sequence[int], seed: int, frac: float) -> set[int]:
-    """The train trials held out for checkpoint selection (same draw as train_benchmark)."""
-    rng = np.random.default_rng(seed)
-    trials = sorted(set(trial_ids))
-    return set(rng.choice(trials, size=int(len(trials) * frac), replace=False).tolist())
-
-
 def pretrain_windows(
     session: LoadedSession,
     window_bins: int,
