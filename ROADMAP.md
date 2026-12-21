@@ -7,15 +7,21 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** re-run the sliding-window eval on the FSDP loop (CPU). Training in
-`scripts/train_benchmark.py` now goes through that loop; e20 seed 0 is bitwise
-identical before and after on the same machine.
+**Next:** try to close the sliding-window gap with the GRU (step 1b, CPU), then
+per-time-bin targets. Step 1 is done: both training paths run through the FSDP
+loop, and the sliding-window eval is re-run
+([report](benchmarks/training/sliding_window.md)). With 33,650 val targets
+instead of 574, the gaps are resolvable: the GRU leads Cortex by 0.038 (95% CI
+0.033 to 0.043).
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
 
-1. Training on the FSDP loop: trial-aligned training moved (#31); the
-   sliding-window eval re-run is next.
+1. ~~Training on the FSDP loop~~: done. Trial-aligned training moved (#31);
+   sliding windows re-run with a leak-free trial split (#34).
+1b. Close the sliding-window gap with the GRU: Cortex changes chosen on the
+   holdout only, same 3 seeds, judged by the paired val interval. If it stays
+   behind, say so.
 2. Per-time-bin targets (item 2): holdout selection, 3 seeds, the GRU trained on
    the same targets, judged by paired bootstrap intervals. If the result is
    unresolved, say so.
@@ -28,12 +34,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
-
-| PR | What | Blocks |
-|---|---|---|
-| #33 | On-demand workflow that re-trains e20 seed 0 on a GitHub x86_64 CPU runner; finding: val R² moves 0.704–0.733 across CPUs with the same code | nothing |
-| #34 | Sliding-window eval re-run: trial split, holdout selection, Cortex vs GRU / Transformer / Wiener with paired intervals | nothing |
+**In flight (open PRs):** none (#33, the x86_64 reproduction workflow, and #34, the sliding-window re-run, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -41,7 +42,7 @@ other phase deliverable is done)
 | Phase | Item | Where it is handled |
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
-| 1 | Best Cortex beats all three baselines (trails GRU 0.725 and Transformer 0.711; the GRU gap, −0.022 with 95% CI −0.051 to +0.007, is not resolvable on this val set) | item 2 |
+| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable, and Cortex trails (0.861 vs GRU 0.899 and Transformer 0.878; beats Wiener 0.572) | item 2 |
 | 1 | W&B run links in the training results doc (logging is ready: `make train-xs WANDB=1`, #30; no run logged) | step 5 above, on the Mac |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
@@ -162,11 +163,15 @@ variance: a loss plateau whose escape time depends on the seed. What is left:
   difference between the neural models, ensembled or not, is resolvable: the
   single-model Cortex − GRU gap (−0.022) has a 95% interval of −0.051 to +0.007.
   Differences under ~0.03 R² are val-set noise on MC_Maze.
-- **A test set that can resolve the gap.** The phase-1 goal ("beat all three
-  baselines") cannot be decided at this resolution. Options: report paired
-  bootstrap intervals on every comparison; score on more trials per target
-  (e.g. several target offsets per trial, the NLB per-bin protocol below); or
-  more sessions.
+- **A test set that can resolve the gap: done for sliding windows (2026-12-19,
+  [report](benchmarks/training/sliding_window.md)).** One target per trial
+  cannot decide the phase-1 goal ("beat all three baselines"). Scoring every
+  50 ms of the same 574 val trials (33,650 targets) can: the paired 95%
+  intervals over val trials are about ±0.005 wide. On that protocol Cortex
+  (0.861) beats the Wiener filter by 0.29 and trails the Transformer by 0.017
+  [0.012, 0.021] and the GRU by 0.038 [0.033, 0.043], with every interval
+  excluding 0. The per-bin protocol below is the trial-aligned version of the
+  same idea.
 - **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
   inductive bias the GRU has and a set of latents lacks; narrower token
   embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be

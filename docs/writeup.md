@@ -136,6 +136,15 @@ Velocity is now binned by timestamp onto the spike grid, gap bins are NaN, and
 windows whose target falls in a gap are dropped. A regression test builds a signal
 with a gap and checks that the old reshape would have been off by about 1 s.
 
+The re-run found a second problem. The split shuffled overlapping windows into
+train and val at random, so nearly every val window shared 550 ms of spikes with a
+training window. Windows are now split by the NWB trial their target falls in, and
+training windows never contain a spike from a val or holdout trial. On that
+protocol ([report](../benchmarks/training/sliding_window.md)) every model decodes:
+GRU **0.899**, Transformer 0.878, Cortex-XS 0.861, Wiener 0.572. The 574 val
+trials now give 33,650 targets, so the paired intervals are narrow and the
+ranking is resolvable. Cortex trails the GRU by 0.038 (95% CI 0.033 to 0.043).
+
 ### Trial alignment, and a window that saw the future
 
 The next version extracted one window per trial around movement onset, which is

@@ -5,11 +5,12 @@ bin_size_ms: 5
 window_ms: 600
 stride_ms: 50
 max_neurons: 512
+token_bin_ms: 5   # time resolution of model tokens (counts summed into bins this wide)
 
-splits:
-  train: 0.8
-  val: 0.1
-  test: 0.1
+# Splits follow the NWB trials `split` column: a window belongs to the trial its
+# target bin falls in. holdout_frac of the train trials (drawn with the top-level
+# seed) select the checkpoint; val is scored for the log only.
+holdout_frac: 0.1
 
 batch_size: 32
 num_workers: 0

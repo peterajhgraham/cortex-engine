@@ -306,26 +306,64 @@ def _train(
     """AdamW on MSE for `epochs` passes; returns (model, val R²)."""
     device = device or torch.device("cpu")
     model.to(device)
-    opt, loss_fn = torch.optim.AdamW(model.parameters(), lr=lr), nn.MSELoss()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr)
     for epoch in range(epochs):
-        model.train()
-        losses = []
-        for batch in train_loader:
-            loss = loss_fn(model(batch.features.to(device)), batch.behavior.to(device))
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
-            losses.append(loss.item())
-        log.info(
-            "baseline_epoch",
-            model=type(model).__name__,
-            epoch=epoch,
-            train_loss=float(np.mean(losses)),
-        )
-
-    model.eval()
-    with torch.no_grad():
-        pairs = [(model(b.features.to(device)).cpu(), b.behavior) for b in val_loader]
-    r2 = r2_score(torch.cat([t for _, t in pairs]), torch.cat([p for p, _ in pairs]))
+        _epoch(model, train_loader, opt, device, epoch)
+    r2 = r2_score(*predict(model, val_loader, device))
     log.info("baseline_val", model=type(model).__name__, r2=r2)
     return model, r2
+
+
+def fit_on_holdout(
+    model: M,
+    train_loader: Iterable[DenseBatch],
+    holdout_loader: Iterable[DenseBatch],
+    lr: float,
+    max_epochs: int,
+    device: torch.device | None = None,
+) -> tuple[M, int, float]:
+    """AdamW on MSE for up to `max_epochs` passes, scoring the holdout after each;
+    returns the model at the best holdout epoch, that epoch (1-based) and its R²."""
+    device = device or torch.device("cpu")
+    model.to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    best: tuple[float, int, dict[str, Tensor]] = (float("-inf"), 0, {})
+    for epoch in range(max_epochs):
+        _epoch(model, train_loader, opt, device, epoch)
+        r2 = r2_score(*predict(model, holdout_loader, device))
+        log.info("baseline_holdout", model=type(model).__name__, epoch=epoch + 1, r2=r2)
+        if r2 > best[0]:
+            state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            best = (r2, epoch + 1, state)
+    model.load_state_dict(best[2])
+    return model, best[1], best[0]
+
+
+def _epoch(
+    model: nn.Module,
+    loader: Iterable[DenseBatch],
+    opt: torch.optim.Optimizer,
+    device: torch.device,
+    epoch: int,
+) -> None:
+    model.train()
+    loss_fn, losses = nn.MSELoss(), []
+    for batch in loader:
+        loss = loss_fn(model(batch.features.to(device)), batch.behavior.to(device))
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    log.info(
+        "baseline_epoch", model=type(model).__name__, epoch=epoch, train_loss=float(np.mean(losses))
+    )
+
+
+@torch.no_grad()
+def predict(
+    model: nn.Module, loader: Iterable[DenseBatch], device: torch.device
+) -> tuple[Tensor, Tensor]:
+    """(targets, predictions) of `model` over `loader`, on CPU, in loader order."""
+    model.eval()
+    pairs = [(b.behavior, model(b.features.to(device)).cpu()) for b in loader]
+    return torch.cat([t for t, _ in pairs]), torch.cat([p for _, p in pairs])

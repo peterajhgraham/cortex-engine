@@ -186,7 +186,7 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
         {
             "training": {
                 "grad_accum_steps": 1,
-                "max_steps": 80,
+                "max_steps": 400,
                 "behavior_loss_weight": 1.0,
                 "masked_spike_loss_weight": 0.0,
                 "grad_clip": 1.0,
@@ -196,7 +196,8 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
         }
     )
 
-    # Reduce the model further so 80 steps on CPU is fast.
+    # Reduce the model further so 400 steps on CPU is fast.
+    torch.manual_seed(0)
     tiny = CortexConfig(
         hidden_dim=64,
         num_layers=2,
@@ -210,16 +211,27 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
     )
     model = CortexModel(tiny)
     optimizer = build_optimizer(
-        model, OmegaConf.create({"lr": 3e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
+        model, OmegaConf.create({"lr": 1e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
     )
-    scheduler = build_scheduler(optimizer, warmup_steps=5, max_steps=80)
+    scheduler = build_scheduler(optimizer, warmup_steps=5, max_steps=400)
 
-    ds = _make_loop_dataset(seed=9)
+    # Spike rates follow the velocity, so the windows are learnable.
+    rng = np.random.default_rng(9)
+    t = np.arange(400, dtype=np.float32) / 399.0
+    behavior = np.stack([np.sin(t * 6.28), np.cos(t * 6.28)], axis=1).astype(np.float32)
+    rates = 0.5 + 0.45 * np.repeat(behavior, 16, axis=1)
+    session = SessionData("learnable", rng.poisson(rates).astype(np.int32), behavior, 0)
+    ds = NLBDataset([session], "train", 5, 100, 50, CORTEX_XS.max_neurons)
     loader = DataLoader(ds, batch_size=8, shuffle=False, collate_fn=collate_events)
 
-    # Snapshot loss at step 0 vs after training.
-    first_batch = next(iter(loader))
-    initial_loss, _ = compute_loss(model, first_batch, behavior_weight=1.0, masked_spike_weight=0.0)
+    def train_set_loss() -> float:  # over every training window, not one batch
+        losses = [
+            compute_loss(model, b, behavior_weight=1.0, masked_spike_weight=0.0)[0].item()
+            for b in loader
+        ]
+        return float(np.mean(losses))
+
+    initial_loss = train_set_loss()
 
     state = TrainState(step=0, epoch=0, best_holdout_r2=float("-inf"))
     run_training_loop(
@@ -235,8 +247,7 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
         wandb_run=None,
     )
 
-    final_loss, _ = compute_loss(model, first_batch, behavior_weight=1.0, masked_spike_weight=0.0)
-    assert final_loss.item() < initial_loss.item()
+    assert train_set_loss() < 0.5 * initial_loss
 
 
 def test_train_state_serializable() -> None:

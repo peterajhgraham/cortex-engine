@@ -17,11 +17,10 @@ from cortex.data.multisession import (
     assert_manifest_clean,
     build_manifest,
     check_allowed,
-    holdout_trials,
     pretrain_windows,
     velocity_stats,
 )
-from cortex.data.nlb import TrialAlignedSource, collate_events
+from cortex.data.nlb import TrialAlignedSource, collate_events, holdout_trials
 
 
 def _source(n_bins: int = 4000, n_units: int = 6, seed: int = 0) -> TrialAlignedSource:
