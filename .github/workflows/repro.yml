@@ -1,0 +1,79 @@
+name: Reproduce e20
+
+# Re-trains the selected Cortex-XS recipe (e20, seed 0) on a GitHub-hosted
+# x86_64 CPU runner and compares it, step for step, with the committed run in
+# benchmarks/training/experiments/. CPU only: no GPU is used or implied.
+# On demand: gh workflow run repro.yml [-f torch=<version>]. It fails when the
+# run is not bit-for-bit identical; the job summary says how far apart it is.
+
+on:
+  workflow_dispatch:
+    inputs:
+      torch:
+        description: "torch version to install (blank: latest CPU wheel)"
+        required: false
+        default: ""
+
+jobs:
+  e20:
+    name: e20 seed 0 on x86_64 CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash  # -eo pipefail: the comparison's exit code survives `| tee`
+    env:
+      REF: benchmarks/training/experiments/cortex_xs_e20_pd_lat32l2_s1000_seed0_train.json
+      OUT: /tmp/repro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install (CPU torch wheel)
+        run: |
+          pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch${{ inputs.torch && format('=={0}', inputs.torch) || '' }}"
+          pip install -e .
+      - name: Cache MC_Maze
+        uses: actions/cache@v4
+        with:
+          path: data/000128
+          key: mc-maze-000128-v1
+      - name: Download MC_Maze
+        run: make data
+      - name: Machine
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'
+          python -c "import torch, numpy; print('torch', torch.__version__, '| numpy', numpy.__version__, '| threads', torch.get_num_threads())"
+      - name: Train e20 seed 0
+        run: |
+          python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
+            --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 \
+            --device cpu --token-bin-ms 50 --seed 0 --tag repro --out-dir "$OUT"
+      - name: Compare with the committed run
+        run: |
+          python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, platform, subprocess, sys
+          import torch
+          new = json.load(open(f"{os.environ['OUT']}/cortex_xs_repro_train.json"))
+          ref = json.load(open(os.environ["REF"]))
+          cpu = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
+          model = next((l.split(":", 1)[1].strip() for l in cpu.splitlines() if l.startswith("Model name")), platform.processor())
+          print(f"### e20 seed 0 on {model}, {os.cpu_count()} CPUs, torch {torch.__version__}, {torch.get_num_threads()} threads\n")
+          keys = ("loss_log", "eval_log", "selected_step", "selected_holdout_r2", "selected_val_r2")
+          same = {k: new[k] == ref[k] for k in keys}
+          print("| field | identical |\n|---|---|")
+          for k in keys:
+              print(f"| {k} | {same[k]} |")
+          first = next((a["step"] for a, b in zip(new["loss_log"], ref["loss_log"]) if a != b), None)
+          print(f"\nselected val R²: {new['selected_val_r2']:.4f} here vs {ref['selected_val_r2']:.4f} committed")
+          print(f"first differing loss-log step: {first}")
+          sys.exit(0 if all(same.values()) else 1)
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e20-seed0-x86
+          path: /tmp/repro/*_train.json
