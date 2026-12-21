@@ -13,6 +13,7 @@ scored at every eval for the log but never used to choose anything.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
@@ -35,7 +36,7 @@ from cortex.data.nlb import build_dataloaders
 from cortex.models import CortexConfig, CortexModel
 from cortex.training.checkpoint import save_checkpoint
 from cortex.training.eval import evaluate
-from cortex.utils.device import select_device
+from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -277,7 +278,9 @@ def main(cfg: DictConfig) -> None:
         model = cast(nn.Module, torch.compile(model))
 
     # Data
-    train_loader, val_loader = build_dataloaders(cfg.data, world_size=world_size, rank=rank)
+    train_loader, holdout_loader, val_loader = build_dataloaders(
+        cfg.data, world_size=world_size, rank=rank, seed=cfg.seed
+    )
 
     # Optim + schedule
     optimizer = build_optimizer(model, cfg.training)
@@ -293,7 +296,7 @@ def main(cfg: DictConfig) -> None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        run_training_loop(
+        result = run_training_loop(
             model=model,
             optimizer=optimizer,
             scheduler=scheduler,
@@ -304,7 +307,11 @@ def main(cfg: DictConfig) -> None:
             device=device,
             checkpoint_dir=checkpoint_dir,
             wandb_run=wandb_run,
+            holdout_loader=holdout_loader,
+            keep_best_state=True,
         )
+        if is_main_process():
+            _save_selected(checkpoint_dir, cfg, result, device, world_size)
     finally:
         if wandb_run is not None:
             wandb_run.finish()
@@ -487,6 +494,45 @@ def _rank0_decides(flag: bool) -> bool:
     obj: list[bool] = [flag]
     dist.broadcast_object_list(obj, src=0)
     return bool(obj[0])
+
+
+def _save_selected(
+    root: Path, cfg: DictConfig, result: TrainResult, device: torch.device, world_size: int
+) -> None:
+    """Write the holdout-selected weights as one file (what the eval scripts load)
+    and a train summary (loss / eval logs, selected step) next to the checkpoints."""
+    config = CortexConfig(**cast(dict[str, Any], OmegaConf.to_container(cfg.model, resolve=True)))
+    d = cfg.data
+    protocol = {
+        "protocol": "sliding_window",
+        "window_ms": d.window_ms,
+        "stride_ms": d.stride_ms,
+        "bin_size_ms": d.bin_size_ms,
+        "token_bin_ms": d.get("token_bin_ms") or d.bin_size_ms,
+        "holdout_frac": d.get("holdout_frac", 0.0),
+        "seed": cfg.seed,
+    }
+    torch.save(
+        {"model_state_dict": result.best_state, "config": config, "protocol": protocol},
+        root / "selected.pt",
+    )
+    step_ms = sorted(result.step_ms) or [0.0]
+    summary = {
+        "experiment_name": cfg.experiment_name,
+        "hardware": hardware_name(device),
+        "world_size": world_size,
+        "torch": torch.__version__,
+        "protocol": protocol,
+        "config": OmegaConf.to_container(cfg, resolve=True),
+        "selected_step": result.best_step,
+        "selected_holdout_r2": result.best_holdout_r2,
+        "selected_val_r2": result.best_val_r2,
+        "avg_step_ms": round(sum(step_ms) / len(step_ms), 1),
+        "loss_log": result.loss_log,
+        "eval_log": result.eval_log,
+    }
+    (root / "train.json").write_text(json.dumps(summary, indent=2))
+    log.info("selected_saved", path=str(root / "selected.pt"), step=result.best_step)
 
 
 def _checkpoint(

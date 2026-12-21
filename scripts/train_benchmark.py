@@ -31,11 +31,12 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, Subset
 from torch.utils.data.distributed import DistributedSampler
 
-from cortex.data.multisession import MC_MAZE, UnitRegistry, holdout_trials
+from cortex.data.multisession import MC_MAZE, UnitRegistry
 from cortex.data.nlb import (
     SpikeWindowDataset,
     build_trial_aligned_datasets,
     collate_events,
+    holdout_trials,
     unlabeled_windows,
 )
 from cortex.models import CortexModel

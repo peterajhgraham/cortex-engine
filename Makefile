@@ -1,5 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
-        data checkpoints train-xs train-s train-m train-fsdp eval bench-kernels bench-serving bench-serving-http \
+        data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
+        bench-kernels bench-serving bench-serving-http \
         bench-quant figures demo demo-gif serve docker-build docker-up docker-up-cpu docker-down clean
 
 help:
@@ -23,6 +24,8 @@ help:
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol (TOKEN_BIN_MS=50 SEED=0)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
+	@echo "    train-sliding  Cortex-XS on sliding windows through the FSDP loop, CPU (SEED=0)"
+	@echo "    eval-sliding   Sliding-window eval: every sliding checkpoint + Wiener/GRU/Transformer"
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
@@ -95,6 +98,26 @@ MODEL ?= s
 NPROC ?= 1
 train-fsdp:
 	torchrun --nproc_per_node=$(NPROC) -m cortex.training.train --config-name=cortex_$(MODEL) $(ARGS)
+
+# Sliding-window protocol (benchmarks/training/sliding_window.md): the e20
+# architecture through the FSDP loop on CPU, 24,000 steps (~9 epochs), step chosen on the holdout.
+SLIDING_DIR := benchmarks/training/sliding
+train-sliding:
+	python -m cortex.training.train --config-name=cortex_xs seed=$(SEED) \
+	    experiment_name=cortex_xs_l32l2_tok50_sliding_seed$(SEED) \
+	    model.num_latents=32 model.num_layers=2 +model.per_dim_readout=true data.token_bin_ms=50 \
+	    training.max_steps=24000 training.warmup_steps=100 training.eval_every=1000 \
+	    training.checkpoint_every=0 training.masked_spike_loss_weight=0 \
+	    runtime.device=cpu runtime.mixed_precision=false runtime.checkpoint_dir=checkpoints/sliding
+	cp checkpoints/sliding/cortex_xs_l32l2_tok50_sliding_seed$(SEED)/selected.pt \
+	    $(SLIDING_DIR)/cortex_xs_l32l2_tok50_sliding_seed$(SEED)_final.pt
+	cp checkpoints/sliding/cortex_xs_l32l2_tok50_sliding_seed$(SEED)/train.json \
+	    $(SLIDING_DIR)/cortex_xs_l32l2_tok50_sliding_seed$(SEED)_train.json
+
+# Scores the sliding-window checkpoints and trains the Wiener / GRU / Transformer rows.
+eval-sliding:
+	python scripts/eval_sliding_window.py \
+	    $(foreach f,$(wildcard $(SLIDING_DIR)/cortex_*_final.pt),--checkpoint $(f))
 
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).

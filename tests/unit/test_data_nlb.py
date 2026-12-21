@@ -14,12 +14,12 @@ import torch
 from cortex.data.nlb import (
     NLBDataset,
     SessionData,
-    _split_windows,
     bin_spikes,
     bucket_values,
     build_window_index,
     collate_events,
     events_from_bin_matrix,
+    sliding_windows,
 )
 
 
@@ -90,24 +90,71 @@ def test_build_window_index_empty_when_too_short() -> None:
     assert build_window_index(3, window_bins=4, stride_bins=1) == []
 
 
-def test_split_windows_deterministic_and_disjoint() -> None:
-    windows = [(0, i, i + 1) for i in range(100)]
-    train = _split_windows(windows, "train", seed=42, fractions=(0.8, 0.1, 0.1))
-    val = _split_windows(windows, "val", seed=42, fractions=(0.8, 0.1, 0.1))
-    test = _split_windows(windows, "test", seed=42, fractions=(0.8, 0.1, 0.1))
-    assert len(train) == 80 and len(val) == 10 and len(test) == 10
-    assert set(train).isdisjoint(val)
-    assert set(train).isdisjoint(test)
-    assert set(val).isdisjoint(test)
-    # Re-running with the same seed produces the same partition.
-    assert _split_windows(windows, "train", seed=42, fractions=(0.8, 0.1, 0.1)) == train
+def _trial_session(splits: list[str], trial_bins: int = 200, gap: int = 4) -> SessionData:
+    """Trials of `trial_bins` separated by `gap` unlabelled-free bins, in order."""
+    starts = np.arange(len(splits)) * (trial_bins + gap)
+    T = int(starts[-1] + trial_bins + gap)
+    rng = np.random.default_rng(0)
+    behavior = rng.normal(size=(T, 2)).astype(np.float32)
+    return SessionData(
+        "trials",
+        rng.poisson(0.3, size=(T, 4)).astype(np.int32),
+        behavior,
+        neuron_id_offset=0,
+        trial_spans=np.stack([starts, starts + trial_bins], axis=1),
+        trial_splits=np.array(splits),
+    )
 
 
-def test_split_windows_rejects_bad_args() -> None:
-    with pytest.raises(ValueError):
-        _split_windows([], "wrong-split", seed=0, fractions=(0.8, 0.1, 0.1))
-    with pytest.raises(ValueError):
-        _split_windows([], "train", seed=0, fractions=(0.5, 0.5, 0.5))
+def test_sliding_windows_split_by_trial_and_keep_training_blind() -> None:
+    splits = ["train", "val"] * 6
+    session = _trial_session(splits)
+    w = sliding_windows(session, window_bins=40, stride_bins=5, holdout_frac=0.5, holdout_seed=3)
+    spans = session.trial_spans
+    assert spans is not None
+    held = {k for *_, k in w["holdout"]}
+    assert len(held) == 3 and all(splits[k] == "train" for k in held)
+    assert {splits[k] for *_, k in w["val"]} == {"val"}
+    train_trials = {k for *_, k in w["train"]}
+    assert train_trials and train_trials.isdisjoint(held)
+    for split, windows in w.items():
+        for start, end, k in windows:
+            assert spans[k, 0] <= end - 1 < spans[k, 1]  # the target is inside its trial
+            if split == "train":  # no input bin from a holdout or val trial
+                for j, (a, b) in enumerate(spans):
+                    if j in held or splits[j] != "train":
+                        assert end <= a or start >= b
+    # Val and holdout windows may look back into the previous trial.
+    assert any(start < spans[k, 0] for start, _, k in w["val"])
+
+
+def test_sliding_windows_without_trials_use_contiguous_blocks() -> None:
+    session = _synthetic_session(n_bins=1000, n_units=4)
+    w = sliding_windows(session, window_bins=20, stride_bins=10)
+    assert max(e for _, e, _ in w["train"]) <= 800  # train never reaches into val
+    assert all(800 <= e - 1 < 900 for _, e, _ in w["val"])
+    assert all(e - 1 >= 900 for _, e, _ in w["test"])
+
+
+def test_sliding_window_splits_share_train_statistics() -> None:
+    session = _trial_session(["train", "val"] * 4)
+    session.behavior[204:408] += 100.0  # the first val trial: must not move the z-scoring
+    a, b = (
+        NLBDataset([session], split, 5, 200, 25, 8, holdout_frac=0.25) for split in ("train", "val")
+    )
+    np.testing.assert_array_equal(a._behavior_mean, b._behavior_mean)
+    rows = np.concatenate([session.behavior[s : s + 200] for s in (0, 408, 816, 1224)])
+    np.testing.assert_allclose(a._behavior_mean, rows.mean(0), rtol=1e-5)
+
+
+def test_sliding_window_token_bins_coarsen_time_not_counts() -> None:
+    session = _trial_session(["train"] * 2)
+    fine = NLBDataset([session], "train", 5, 200, 25, 8)
+    coarse = NLBDataset([session], "train", 5, 200, 25, 8, token_bin_ms=50)
+    assert int(coarse[0]["time_bins"].max()) < 4
+    assert int(fine[0]["time_bins"].max()) >= 4
+    with pytest.raises(ValueError, match="token_bin_ms"):
+        NLBDataset([session], "train", 5, 200, 25, 8, token_bin_ms=15)
 
 
 # ── Dataset-level tests via synthetic SessionData ──────────────────────────────

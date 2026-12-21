@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -40,7 +39,7 @@ from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, c
 from cortex.models.config import CORTEX_S, config_from_checkpoint
 from cortex.training.baselines import WienerFilter, history_features, ridge_cv
 from cortex.training.eval import r2_score, r2_score_per_dim
-from cortex.utils.device import select_device
+from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 configure_logging(level="INFO", json=False)
@@ -203,12 +202,6 @@ def _protocol_of(ds: TrialAlignedDataset) -> dict[str, Any]:
     }
 
 
-def _hardware(device: torch.device) -> str:
-    if device.type == "cuda":
-        return torch.cuda.get_device_name(device)
-    return f"{device.type} ({platform.processor() or platform.machine()})"
-
-
 def write_results_md(out: Path, res: dict[str, Any]) -> None:
     p = res["protocol"]
     window = (
@@ -356,7 +349,7 @@ def main() -> None:
 
     res: dict[str, Any] = {
         "date": time.strftime("%Y-%m-%d"),
-        "hardware": _hardware(device),
+        "hardware": hardware_name(device),
         "n_train": len(train_ds),
         "n_val": len(val_ds),
         "protocol": {**_protocol_of(train_ds), "target_offset_ms": args.target_offset_ms},

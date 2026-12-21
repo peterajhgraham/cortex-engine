@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import platform
+import subprocess
 
 import torch
 
@@ -35,3 +37,27 @@ def select_device(preference: str = "auto", local_rank: int = 0) -> torch.device
 def _mps_ready() -> bool:
     mps = getattr(torch.backends, "mps", None)
     return bool(mps and mps.is_available() and mps.is_built())
+
+
+def hardware_name(device: torch.device) -> str:
+    """What a result was measured on: the GPU name, or "cpu (<CPU model>, N threads)"."""
+    if device.type == "cuda":
+        return torch.cuda.get_device_name(device)
+    return f"{device.type} ({_cpu_model()}, {torch.get_num_threads()} threads)"
+
+
+def _cpu_model() -> str:
+    try:
+        if platform.system() == "Darwin":
+            out = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
+            )
+            if out.stdout.strip():
+                return out.stdout.strip()
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()

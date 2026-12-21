@@ -5,7 +5,8 @@ Macaque motor cortex during a maze reaching task. Spikes are binned at
 Targets are z-scored hand velocity.
 
 Two views of the same recording:
-    NLBDataset           sliding windows; target = velocity in the window's last bin
+    NLBDataset           sliding windows; target = velocity in the window's last bin;
+                         split by the NWB trials `split` column (see sliding_windows)
     TrialAlignedDataset  one window per reach, aligned to move_onset_time; causal
                          by default (the window ends at the target time)
 
@@ -146,41 +147,96 @@ class SessionData:
 
     `neuron_id_offset` maps this session's units into the shared
     [0, max_neurons) embedding table, so sessions with different N can mix.
+    `trial_spans` ((K, 2) [start, stop) bins) and `trial_splits` ((K,) NWB
+    `split` labels) decide which split each window belongs to; without them the
+    session is cut into three contiguous blocks by `split_fractions`.
     """
 
     session_id: str
     bin_counts: np.ndarray
     behavior: np.ndarray
     neuron_id_offset: int
+    trial_spans: np.ndarray | None = None
+    trial_splits: np.ndarray | None = None
 
 
-def _split_windows(
-    windows: list[tuple[int, int, int]],
-    split: str,
-    seed: int,
-    fractions: tuple[float, float, float],
-) -> list[tuple[int, int, int]]:
-    """Deterministic random partition of windows into train / val / test."""
-    if split not in SPLITS:
-        raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
+def holdout_trials(trial_ids: Sequence[int], seed: int, frac: float) -> set[int]:
+    """The train trials held out for checkpoint selection (same draw in every script)."""
+    rng = np.random.default_rng(seed)
+    trials = sorted(set(trial_ids))
+    return set(rng.choice(trials, size=int(len(trials) * frac), replace=False).tolist())
+
+
+def _trial_table(
+    session: SessionData, fractions: tuple[float, float, float]
+) -> tuple[np.ndarray, np.ndarray]:
+    """(K, 2) [start, stop) bin spans and (K,) split labels of a session's trials.
+
+    A session without a trials table becomes three contiguous blocks, train /
+    val / test in time order, sized by `fractions`.
+    """
+    if session.trial_spans is not None and session.trial_splits is not None:
+        return session.trial_spans, session.trial_splits
     if not np.isclose(sum(fractions), 1.0):
         raise ValueError(f"split fractions must sum to 1.0, got {fractions}")
-    n = len(windows)
-    n_train, n_val = int(n * fractions[0]), int(n * fractions[1])
-    lo, hi = {
-        "train": (0, n_train),
-        "val": (n_train, n_train + n_val),
-        "test": (n_train + n_val, n),
-    }[split]
-    perm = np.random.default_rng(seed).permutation(n)
-    return [windows[i] for i in perm[lo:hi]]
+    T = len(session.bin_counts)
+    edges = np.round(np.cumsum([0.0, *fractions]) * T).astype(np.int64)
+    return np.stack([edges[:-1], edges[1:]], axis=1), np.array(SPLITS)
+
+
+def sliding_windows(
+    session: SessionData,
+    window_bins: int,
+    stride_bins: int,
+    fractions: tuple[float, float, float] = (0.8, 0.1, 0.1),
+    holdout_frac: float = 0.0,
+    holdout_seed: int = 0,
+) -> dict[str, list[tuple[int, int, int]]]:
+    """Sliding windows of one session by split: {split: [(start, end, trial)]}.
+
+    A window belongs to the split of the trial its target bin (end - 1) falls
+    in; targets between trials or in a velocity gap are dropped. `holdout_frac`
+    of the train trials (drawn by trial with `holdout_seed`) form the "holdout"
+    split. Train windows never contain a bin of a holdout, val or test trial, so
+    training never sees the spikes it is scored or selected on; val and holdout
+    windows may look back into the trial before theirs.
+    """
+    spans, labels = _trial_table(session, fractions)
+    labels = labels.astype(object)
+    train_trials = np.flatnonzero(labels == "train")
+    for k in holdout_trials(train_trials.tolist(), holdout_seed, holdout_frac):
+        labels[k] = "holdout"
+    T = len(session.bin_counts)
+    trial_of_bin = np.full(T, -1, dtype=np.int64)
+    blocked = np.zeros(T + 1, dtype=np.int64)
+    for k, (a, b) in enumerate(spans):
+        a, b = max(int(a), 0), min(int(b), T)
+        trial_of_bin[a:b] = k
+        if labels[k] != "train":
+            blocked[a] += 1
+            blocked[b] -= 1
+    # Prefix count of bins inside a non-train trial: window [s, e) is clean if 0.
+    n_blocked = np.concatenate([[0], np.cumsum(np.cumsum(blocked)[:-1] > 0)])
+    labelled = np.isfinite(session.behavior).all(axis=1)
+    out: dict[str, list[tuple[int, int, int]]] = {s: [] for s in (*SPLITS, "holdout")}
+    for start, end in build_window_index(T, window_bins, stride_bins):
+        k = int(trial_of_bin[end - 1])
+        if k < 0 or not labelled[end - 1]:
+            continue
+        split = str(labels[k])
+        if split == "train" and n_blocked[end] - n_blocked[start]:
+            continue
+        out[split].append((start, end, k))
+    return out
 
 
 class NLBDataset(Dataset[Sample]):
-    """Sliding windows over in-memory sessions (see load_sessions).
+    """Sliding windows over in-memory sessions (see load_sessions and sliding_windows).
 
-    Windows whose target bin has no recorded velocity are dropped. z-score
-    statistics come from all labelled bins of the given sessions.
+    Target: velocity in the window's last bin, z-scored with the statistics of
+    every labelled bin in the sessions' train trials (holdout included), so all
+    splits share one normalisation. `token_bin_ms` coarsens the time axis of
+    the model's tokens; window_counts() always returns the native bins.
     """
 
     def __init__(
@@ -192,28 +248,48 @@ class NLBDataset(Dataset[Sample]):
         stride_ms: int,
         max_neurons: int,
         spike_value_buckets: int = 8,
-        split_seed: int = 0,
         split_fractions: tuple[float, float, float] = (0.8, 0.1, 0.1),
+        holdout_frac: float = 0.0,
+        holdout_seed: int = 0,
+        token_bin_ms: int | None = None,
     ) -> None:
+        if split not in (*SPLITS, "holdout"):
+            raise ValueError(f"split must be one of {(*SPLITS, 'holdout')}, got {split!r}")
         for name, ms in (("window_ms", window_ms), ("stride_ms", stride_ms)):
             if ms % bin_size_ms:
                 raise ValueError(f"{name} ({ms}) must be a multiple of bin_size_ms ({bin_size_ms})")
+        self.token_bin_ms = token_bin_ms or bin_size_ms
+        if self.token_bin_ms % bin_size_ms or window_ms % self.token_bin_ms:
+            raise ValueError(
+                f"token_bin_ms ({self.token_bin_ms}) must be a multiple of bin_size_ms "
+                f"({bin_size_ms}) and divide window_ms ({window_ms})"
+            )
         self.sessions = sessions
+        self.bin_size_ms = bin_size_ms
         self.window_bins = window_ms // bin_size_ms
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
 
-        windows = [
-            (i, start, end)
-            for i, s in enumerate(sessions)
-            for start, end in build_window_index(
-                len(s.bin_counts), self.window_bins, stride_ms // bin_size_ms
+        self._windows: list[tuple[int, int, int]] = []
+        self.trial_ids: list[tuple[int, int]] = []  # (session, trial) of each window
+        train_targets = []
+        for i, s in enumerate(sessions):
+            by_split = sliding_windows(
+                s,
+                self.window_bins,
+                stride_ms // bin_size_ms,
+                split_fractions,
+                holdout_frac,
+                holdout_seed,
             )
-            if np.isfinite(s.behavior[end - 1]).all()
-        ]
-        self._windows = _split_windows(windows, split, split_seed, split_fractions)
+            self._windows += [(i, a, b) for a, b, _ in by_split[split]]
+            self.trial_ids += [(i, k) for _, _, k in by_split[split]]
+            spans, labels = _trial_table(s, split_fractions)
+            for (a, b), label in zip(spans, labels, strict=True):
+                if label == "train":
+                    train_targets.append(s.behavior[int(a) : int(b)])
         self._behavior_mean, self._behavior_std = _zscore_stats(
-            np.concatenate([s.behavior for s in sessions]) if sessions else np.zeros((0, 2))
+            np.concatenate(train_targets) if train_targets else np.zeros((0, 2), np.float32)
         )
         log.info(
             "nlb_dataset_built", split=split, n_sessions=len(sessions), n_windows=len(self._windows)
@@ -222,12 +298,27 @@ class NLBDataset(Dataset[Sample]):
     def __len__(self) -> int:
         return len(self._windows)
 
+    def window_counts(self, idx: int) -> np.ndarray:
+        """(window_bins, N) spike counts of window idx at the native bin size."""
+        session_idx, start, end = self._windows[idx]
+        return self.sessions[session_idx].bin_counts[start:end]
+
+    @property
+    def _targets_normalized(self) -> np.ndarray:
+        """(len, D) z-scored targets of every window, in order."""
+        if not self._windows:
+            return np.zeros((0, 2), np.float32)
+        raw = np.stack([self.sessions[i].behavior[e - 1] for i, _, e in self._windows])
+        # Typed local, not cast(): see bin_spikes.
+        targets: np.ndarray = ((raw - self._behavior_mean) / self._behavior_std).astype(np.float32)
+        return targets
+
     def __getitem__(self, idx: int) -> Sample:
         session_idx, start, end = self._windows[idx]
         s = self.sessions[session_idx]
         target = (s.behavior[end - 1] - self._behavior_mean) / self._behavior_std
         return _sample(
-            s.bin_counts[start:end],
+            rebin(s.bin_counts[start:end], self.token_bin_ms // self.bin_size_ms),
             target,
             self.spike_value_buckets,
             self.max_neurons,
@@ -510,19 +601,34 @@ def collate_events(batch: list[Sample]) -> Sample:
 
 
 def build_dataloaders(
-    cfg: Any, world_size: int = 1, rank: int = 0
-) -> tuple[DataLoader[Sample], DataLoader[Sample]]:
-    """Sliding-window train/val loaders from a Hydra data config (DistributedSampler if needed)."""
+    cfg: Any, world_size: int = 1, rank: int = 0, seed: int = 0
+) -> tuple[DataLoader[Sample], DataLoader[Sample] | None, DataLoader[Sample]]:
+    """Sliding-window train / holdout / val loaders from a Hydra data config.
+
+    The holdout is `cfg.holdout_frac` of the train trials, drawn with `seed`
+    (None when that is no trial); the training loop selects its checkpoint on
+    it. Train uses a DistributedSampler under torch.distributed.
+    """
     sessions = load_sessions(Path(cfg.data_root), cfg.dandiset_id, cfg.bin_size_ms, cfg.max_neurons)
-    train_ds, val_ds = (
-        NLBDataset(sessions, split, cfg.bin_size_ms, cfg.window_ms, cfg.stride_ms, cfg.max_neurons)
-        for split in ("train", "val")
+    train_ds, holdout_ds, val_ds = (
+        NLBDataset(
+            sessions,
+            split,
+            cfg.bin_size_ms,
+            cfg.window_ms,
+            cfg.stride_ms,
+            cfg.max_neurons,
+            holdout_frac=cfg.get("holdout_frac", 0.0),
+            holdout_seed=seed,
+            token_bin_ms=cfg.get("token_bin_ms"),
+        )
+        for split in ("train", "holdout", "val")
     )
     sampler: torch.utils.data.Sampler[int] | None = None
     if world_size > 1:
         from torch.utils.data.distributed import DistributedSampler
 
-        sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank)
+        sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank, seed=seed)
 
     kwargs: dict[str, Any] = {
         "batch_size": cfg.get("batch_size", 32),
@@ -534,6 +640,7 @@ def build_dataloaders(
         kwargs["prefetch_factor"] = cfg.prefetch_factor
     return (
         DataLoader(train_ds, shuffle=sampler is None, sampler=sampler, **kwargs),
+        DataLoader(holdout_ds, shuffle=False, **kwargs) if len(holdout_ds) else None,
         DataLoader(val_ds, shuffle=False, **kwargs),
     )
 
@@ -569,7 +676,8 @@ def load_sessions(
 ) -> list[SessionData]:
     """Load every NWB file matching nwb_glob (default: files with behavior labels).
 
-    Sessions get consecutive neuron-id ranges in the shared embedding table.
+    Sessions get consecutive neuron-id ranges in the shared embedding table, and
+    their trials table (spans in bins, `split` column) when the file has one.
     """
     from pynwb import NWBHDF5IO
 
@@ -584,10 +692,17 @@ def load_sessions(
     offset = 0
     for path in files:
         with NWBHDF5IO(str(path), mode="r", load_namespaces=True) as io:
-            bin_counts, velocity, _, _, _ = _read_nwb(io.read(), bin_size_ms)
+            nwb = io.read()
+            bin_counts, velocity, t0_s, _, _ = _read_nwb(nwb, bin_size_ms)
+            trials = None if nwb.trials is None else nwb.trials.to_dataframe()
         if offset + bin_counts.shape[1] > max_neurons:
             raise ValueError(f"{path.name} would overflow max_neurons ({max_neurons})")
-        sessions.append(SessionData(path.stem, bin_counts, velocity, offset))
+        spans = splits = None
+        if trials is not None and "split" in trials:
+            times = trials[["start_time", "stop_time"]].to_numpy(dtype=np.float64)
+            spans = np.round((times - t0_s) / (bin_size_ms / 1000)).astype(np.int64)
+            splits = trials["split"].to_numpy(dtype=str)
+        sessions.append(SessionData(path.stem, bin_counts, velocity, offset, spans, splits))
         offset += bin_counts.shape[1]
         log.info(
             "nwb_session_loaded",

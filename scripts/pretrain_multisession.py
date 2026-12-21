@@ -33,12 +33,11 @@ from cortex.data.multisession import (
     UnitRegistry,
     assert_manifest_clean,
     build_manifest,
-    holdout_trials,
     load_session,
     pretrain_windows,
     velocity_stats,
 )
-from cortex.data.nlb import TrialAlignedDataset, collate_events
+from cortex.data.nlb import TrialAlignedDataset, collate_events, holdout_trials
 from cortex.models import CortexModel
 from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
 from cortex.training.train import build_scheduler, compute_loss
