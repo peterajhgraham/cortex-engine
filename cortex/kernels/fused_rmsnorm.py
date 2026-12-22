@@ -50,8 +50,12 @@ kernel implements RMSNorm.  If the model is to be fully trained with this kernel
 its LayerNorm layers should be replaced with RMSNorm.  The bench/test files
 operate only on the RMSNorm formulation.
 
-For Phase 2, this kernel is the correctness and benchmark reference.  Swapping
-the model layers is a separate Phase 2 task.
+Used by the model: no (the model uses LayerNorm); this kernel is a tested,
+benchmarked building block only.
+
+Precision: x_norm and the W tile are upcast to fp32 before tl.dot, so bf16
+inputs run the matmul in fp32/TF32, not on bf16 tensor cores, and the result
+is not rounded to the input dtype before the matmul as the reference is.
 
 Grid
 ----
@@ -92,10 +96,8 @@ def rms_norm_linear_reference(
 ) -> torch.Tensor:  # (M, N)
     """Reference: RMSNorm then linear, as two separate PyTorch ops.
 
-    The Triton kernel must match this within rtol=1e-2 / atol=1e-2 (bfloat16)
-    or rtol=1e-4 / atol=1e-4 (float32).  Looser tolerances than the tokenizer
-    because floating-point reductions over K accumulate differently between
-    PyTorch and Triton.
+    The correctness target of the Triton kernel; the tolerances it must meet
+    are in tests/unit/test_kernel_fused_rmsnorm.py.
     """
     # RMSNorm: x / rms(x) x gamma
     x_f32 = x.float()

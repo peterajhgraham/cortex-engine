@@ -1,22 +1,23 @@
 """Baseline decoders: Wiener filter (ridge), bidirectional GRU, vanilla Transformer.
 
-All three read dense (B, T, N) spike-count windows built from the same
-NLBDataset windows and z-scoring as the Cortex models, so their R² values
-are directly comparable.
+All three read the windows and z-scored targets of the dataset the Cortex
+model is scored on (NLBDataset sliding windows or TrialAlignedDataset trials),
+as dense spike counts (dense_windows), so their R² values are directly
+comparable.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TypeVar, cast
+from typing import Protocol, TypeVar, cast
 
 import numpy as np
 import torch
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, Dataset, TensorDataset
+from torch.utils.data import DataLoader, TensorDataset
 
-from cortex.data.nlb import NLBDataset
+from cortex.data.nlb import rebin
 from cortex.training.eval import r2_score
 from cortex.utils.logging import get_logger
 
@@ -59,7 +60,13 @@ class WienerFilter(nn.Module):
 
 
 class GRUDecoder(nn.Module):
-    """Bidirectional GRU over time bins; decodes from the final step."""
+    """Bidirectional GRU over time bins; decodes from the output at the final step.
+
+    At that step the backward direction has read only the last bin, so the
+    readout gets the whole window through the forward half alone. That is a
+    weak use of the backward half, not a causality leak: both see only the
+    window. Kept as is because the committed baseline numbers were trained so.
+    """
 
     def __init__(self, n_neurons: int, hidden_dim: int, num_layers: int, behavior_dim: int) -> None:
         super().__init__()
@@ -123,32 +130,24 @@ class DenseBatch:
     behavior: Tensor  # (B, behavior_dim) z-scored targets
 
 
-class DenseWindowDataset(Dataset[DenseBatch]):
-    """Dense (window_bins, total_neurons) view of an NLBDataset's windows and targets."""
+class WindowDataset(Protocol):
+    """What dense_windows reads: NLBDataset and TrialAlignedDataset both qualify."""
 
-    def __init__(self, nlb: NLBDataset) -> None:
-        self.nlb = nlb
-        self.total_neurons = sum(s.bin_counts.shape[1] for s in nlb.sessions)
+    targets_normalized: np.ndarray
 
-    def __len__(self) -> int:
-        return len(self.nlb)
+    def __len__(self) -> int: ...
 
-    def __getitem__(self, idx: int) -> DenseBatch:
-        session_idx, start, end = self.nlb._windows[idx]
-        s = self.nlb.sessions[session_idx]
-        window = s.bin_counts[start:end]
-        features = torch.zeros(self.nlb.window_bins, self.total_neurons)
-        features[:, s.neuron_id_offset : s.neuron_id_offset + window.shape[1]] = torch.from_numpy(
-            window.astype(np.float32)
-        )
-        target = (s.behavior[end - 1] - self.nlb._behavior_mean) / self.nlb._behavior_std
-        return DenseBatch(features, torch.from_numpy(target.astype(np.float32)))
+    def window_counts(self, idx: int) -> np.ndarray: ...
 
 
-def collate_dense(batch: list[DenseBatch]) -> DenseBatch:
-    return DenseBatch(
-        torch.stack([b.features for b in batch]), torch.stack([b.behavior for b in batch])
-    )
+def dense_windows(ds: WindowDataset, rebin_factor: int = 1) -> tuple[Tensor, Tensor]:
+    """Every window of a single-session dataset as dense counts, with its targets.
+
+    Returns (N, T // rebin_factor, n_neurons) float32 counts, summed over
+    `rebin_factor` native bins, and (N, D) float32 z-scored targets.
+    """
+    x = np.stack([rebin(ds.window_counts(i), rebin_factor) for i in range(len(ds))])
+    return torch.from_numpy(x.astype(np.float32)), torch.from_numpy(ds.targets_normalized)
 
 
 def _collate_pairs(items: list[tuple[Tensor, Tensor]]) -> DenseBatch:
@@ -165,14 +164,6 @@ def dense_loader(
         batch_size=batch_size,
         shuffle=shuffle,
         collate_fn=_collate_pairs,
-    )
-
-
-def make_dense_loader(
-    nlb: NLBDataset, batch_size: int, shuffle: bool = True
-) -> DataLoader[DenseBatch]:
-    return DataLoader(
-        DenseWindowDataset(nlb), batch_size=batch_size, shuffle=shuffle, collate_fn=collate_dense
     )
 
 
@@ -231,29 +222,6 @@ def ridge_cv(
                 fold_r2.append(r2_score(Y[val_idx], model(X[val_idx])))
         scores[float(alpha)] = float(np.mean(fold_r2))
     return max(scores, key=scores.__getitem__), scores
-
-
-def _stack(loader: Iterable[DenseBatch]) -> tuple[Tensor, Tensor]:
-    batches = list(loader)
-    return torch.cat([b.features for b in batches]), torch.cat([b.behavior for b in batches])
-
-
-@torch.no_grad()
-def fit_wiener(
-    train_loader: Iterable[DenseBatch],
-    val_loader: Iterable[DenseBatch],
-    *,
-    behavior_dim: int,
-    alpha: float = 1.0,
-) -> tuple[WienerFilter, float]:
-    """Fit ridge on flattened (T * N) windows; returns (model, val R²)."""
-    X, Y = _stack(train_loader)
-    model = WienerFilter(X[0].numel(), behavior_dim, alpha)
-    model.fit_closed_form(X.flatten(1), Y)
-    X_val, Y_val = _stack(val_loader)
-    r2 = r2_score(Y_val, model(X_val.flatten(1)))
-    log.info("wiener_baseline_done", r2=r2, n_train=len(X))
-    return model, r2
 
 
 # ── Gradient-trained baselines ────────────────────────────────────────────────

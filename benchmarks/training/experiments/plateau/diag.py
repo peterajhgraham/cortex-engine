@@ -20,13 +20,13 @@ from einops import rearrange
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader, Subset
 
-from cortex.data.nlb import build_trial_aligned_datasets, collate_events
+from cortex.data.nlb import MC_MAZE_NWB, build_trial_aligned_datasets, collate_events
 from cortex.models import CortexModel
 from cortex.models.config import CORTEX_XS
 from cortex.training.eval import evaluate
 from cortex.training.train import build_optimizer, build_scheduler, compute_loss
 
-NWB = "./data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
+REPO = Path(__file__).resolve().parents[4]
 
 
 def cross_entropy_frac(model: CortexModel, batch: dict[str, torch.Tensor]) -> float:
@@ -65,7 +65,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     config = CORTEX_XS.model_copy(update={"num_latents": args.latents, "num_layers": args.layers})
     train_ds, _ = build_trial_aligned_datasets(
-        Path(NWB),
+        Path("data") / MC_MAZE_NWB,
         train_target_offsets_ms=None,
         window_ms=600,
         target_offset_ms=0,
@@ -135,10 +135,14 @@ def main() -> None:
                 print(json.dumps(rec), flush=True)
             if step >= args.steps:
                 break
+    # Record the output path relative to the repo so the committed JSON carries
+    # no machine-specific directories; outside the repo only the file name is kept.
+    out = args.out.resolve()
+    recorded = vars(args) | {"out": out.relative_to(REPO) if out.is_relative_to(REPO) else out.name}
     args.out.write_text(
         json.dumps(
             {
-                "args": {k: str(v) for k, v in vars(args).items()},
+                "args": {k: str(v) for k, v in recorded.items()},
                 "log": log,
                 "seconds": round(time.time() - t0, 1),
             },

@@ -1,14 +1,16 @@
 """OpenTelemetry distributed tracing.
 
-Wraps the FastAPI app and propagates context through the scheduler and
-inference worker. Critical for debugging tail latency: a request that takes
-80ms when p50 is 10ms will show exactly which stage was slow.
+Wraps the FastAPI app and carries each request's context into the scheduler,
+so a slow request shows whether it waited in the queue or in its batch.
 
 Spans:
     request           (FastAPI handler)
-      ├─ decode.schedule   (scheduler.submit + queue wait + inference)
-      │    └─ scheduler.dispatch  (worker.run_batch for the batch)
-      └─ (serialize — implicitly the handler after await returns)
+      └─ decode.schedule   (scheduler.submit: queue wait + inference; /decode only)
+           └─ scheduler.dispatch  (worker.run_batch for the whole batch)
+
+A batch is one dispatch span: a child of its first request's span, with a
+link to every other request's. The forward pass runs on the worker's executor
+thread, which does not inherit the context, so there is no span below dispatch.
 """
 
 from __future__ import annotations
@@ -26,14 +28,12 @@ from cortex.utils.logging import get_logger
 log = get_logger(__name__)
 
 _OTLPExporter: type[Any] | None = None
-_OTLP_AVAILABLE = False
 try:
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
         OTLPSpanExporter,
     )
 
     _OTLPExporter = OTLPSpanExporter
-    _OTLP_AVAILABLE = True
 except ImportError:  # package not installed in dev; traces still created locally
     pass
 

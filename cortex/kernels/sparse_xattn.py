@@ -24,9 +24,9 @@ Block-sparsity approach
 The mask is computed externally by `build_temporal_block_mask`, which compares
 the time-bin range of each event tile against a ±window around each latent's
 "expected" time (mapped linearly from latent index onto the full time range).
-This is a soft prior, not a hard constraint — latents that specialize outside
-their expected window will still see their events as long as the tile is non-empty
-and within range.
+This is a heuristic prior, not an exact sparsity pattern: a skipped tile drops
+its events from the softmax, so the output differs from dense attention. Only a
+mask that is all True reproduces dense attention.
 
 FlashAttention-2 online softmax
 --------------------------------
@@ -57,6 +57,15 @@ backend is what the model actually runs, it is slower at every Cortex-S
 serving shape (0.27-0.9x) and wins only with many event tiles and few active
 (E=2048, 25% density: 1.57x). At these sizes launch overhead and occupancy,
 not K/V bandwidth, dominate. See benchmarks/kernels/results.md.
+
+Limits
+------
+Used by the model: no. It cannot replace the model's cross-attention as is:
+  - there is no key-padding mask, so a padded (B, E) batch attends to its padding;
+  - one (n_q_tiles, n_k_tiles) block mask is shared by every batch element, and
+    build_temporal_block_mask builds it from a single (E,) time sequence.
+A query row whose tiles are all masked returns 0 here but NaN from
+sparse_cross_attention_reference (softmax over nothing).
 
 API
 ---
@@ -162,8 +171,8 @@ def build_temporal_block_mask(
     time-bin within ±window_bins of any latent centre in tile qi.
 
     Returns a (n_q, n_k) bool tensor: True = compute this tile.
-    This is a conservative (superset) mask — no valid attention weights are
-    masked out, only provably-irrelevant tiles are skipped.
+    A False tile's events get no attention weight at all, so unless every tile
+    is True the result differs from dense attention (see the module docstring).
     """
     E = event_times.shape[0]
     n_q = math.ceil(n_latents / BLOCK_L)

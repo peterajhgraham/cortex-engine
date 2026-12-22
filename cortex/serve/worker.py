@@ -7,11 +7,16 @@ no copy/compute overlap yet: the scheduler waits for each batch before forming
 the next.
 
 Payload: {"request_id": str, "events": [{"neuron_id", "time_bin", "value"}, ...]}
-Requests always use the API's native time bins. A checkpoint trained on coarser
-tokens (its protocol's token_bin_ms) gets each window re-binned the way training
-did it: raw counts summed per (neuron, coarse bin), then clipped to the top value
-bucket (cortex.data.nlb.rebin + events_from_bin_matrix).
+Requests always use the API's native time bins. Every window is normalised the
+way training builds tokens (cortex.data.nlb.rebin + events_from_bin_matrix):
+raw values summed per (neuron, model-token bin), zero sums dropped, then
+clipped to the top value bucket. That holds for every token width, including
+checkpoints whose token is the API bin, so duplicate or zero-valued events never
+reach the model as tokens training could not have produced.
 Result:  {"request_id": str, "behavior": [float] * behavior_dim, "inference_ms": float}
+
+Event ranges are validated by the API (validate_events) before a request is
+queued; the worker trusts its payloads.
 """
 
 from __future__ import annotations
@@ -19,38 +24,27 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any, NamedTuple
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from cortex.models import CortexModel
 from cortex.models.config import CortexConfig, config_from_checkpoint
-from cortex.models.cortex import load_weights, unwrap_state_dict
-from cortex.serve.metrics import BATCH_SIZE, GPU_MEMORY_USED, GPU_UTILIZATION, INFERENCE_LATENCY
+from cortex.models.cortex import load_weights, read_checkpoint, unwrap_state_dict
+from cortex.serve.metrics import BATCH_SIZE, GPU_MEMORY_TOTAL, GPU_MEMORY_USED, INFERENCE_LATENCY
 from cortex.utils.device import select_device
 from cortex.utils.logging import get_logger
 
 log = get_logger(__name__)
 
 Payload = dict[str, Any]
-_LFS_POINTER = b"version https://git-lfs"  # what a clone holds until `make checkpoints`
 
-
-def load_model(
-    config: CortexConfig,
-    checkpoint_path: str | None = None,
-    device: torch.device | None = None,
-) -> nn.Module:
-    """Build a CortexModel in eval mode, optionally loading weights strictly.
-
-    See load_model_with_protocol, which also returns the checkpoint's training
-    protocol; this drops it.
-    """
-    return load_model_with_protocol(config, checkpoint_path, device).model
+# Warmup window: 600 ms of 5 ms API bins over MC_Maze's 137 units, every unit
+# firing once per 35 ms. All values are 1, so no token width can sum a window
+# to nothing and every warmup batch runs a full forward pass.
+_WARMUP_BINS, _WARMUP_NEURONS, _WARMUP_STRIDE = 120, 137, 7
 
 
 class LoadedModel(NamedTuple):
@@ -68,7 +62,9 @@ def load_model_with_protocol(
 ) -> LoadedModel:
     """Build a CortexModel in eval mode; return it with its config and training protocol.
 
-    `config` is the size preset. A checkpoint that stores its own CortexConfig
+    `config` is the size preset; its use_kernels is kept whatever the checkpoint
+    says (it is a serving choice, not part of the architecture). A checkpoint
+    that stores its own CortexConfig
     (train_benchmark does) is built from that instead, so a checkpoint trained
     with a non-preset architecture (e.g. --num-latents) serves as trained; the
     preset is the fallback for checkpoints without one. The protocol is the
@@ -82,6 +78,7 @@ def load_model_with_protocol(
     Raises:
         FileNotFoundError: checkpoint_path is set but missing, or is an unfetched
             git-lfs pointer.
+        ValueError: checkpoint_path is a sharded (multi-GPU) checkpoint directory.
         RuntimeError: checkpoint does not match the architecture.
     """
     device = device or select_device()
@@ -89,26 +86,13 @@ def load_model_with_protocol(
         log.warning("model_random_weights", detail="no checkpoint; predictions are meaningless")
         return LoadedModel(CortexModel(config).to(device).eval(), config, {})
 
-    path = Path(checkpoint_path)
-    if path.is_dir() and not (path / "checkpoint.pt").exists() and (path / "shards").exists():
-        raise ValueError(
-            f"{checkpoint_path!r} is a sharded (multi-GPU) checkpoint; load it under "
-            "torch.distributed with training.checkpoint.load_checkpoint, or point "
-            "CORTEX_CHECKPOINT at a single-file checkpoint"
-        )
-    if path.is_dir():
-        path = path / "checkpoint.pt"
-    if not path.is_file():
+    try:
+        payload = read_checkpoint(checkpoint_path, map_location=device)
+    except FileNotFoundError as e:
         raise FileNotFoundError(
-            f"checkpoint not found at {checkpoint_path!r}; refusing to serve random weights. "
+            f"{e}; refusing to serve random weights. "
             "Unset CORTEX_CHECKPOINT to run with random weights deliberately."
-        )
-    with path.open("rb") as f:
-        if f.read(len(_LFS_POINTER)) == _LFS_POINTER:
-            raise FileNotFoundError(
-                f"{checkpoint_path!r} is a git-lfs pointer, not weights; run `make checkpoints`"
-            )
-    payload = torch.load(path, map_location=device, weights_only=False)
+        ) from e
     meta = payload if isinstance(payload, dict) else {}
     stored = meta.get("config")
     if stored is not None:
@@ -127,7 +111,7 @@ def load_model_with_protocol(
     model = CortexModel(config).to(device).eval()
     load_weights(model, unwrap_state_dict(payload))
     protocol = meta.get("protocol")
-    log.info("checkpoint_loaded", path=str(path), device=str(device), protocol=protocol)
+    log.info("checkpoint_loaded", path=str(checkpoint_path), device=str(device), protocol=protocol)
     return LoadedModel(model, config, dict(protocol or {}))
 
 
@@ -146,21 +130,27 @@ def rebin_factor(protocol: dict[str, Any], input_bin_ms: int) -> int:
     return token_bin_ms // input_bin_ms
 
 
-def rebin_events(events: list[dict[str, int]], factor: int) -> list[dict[str, int]]:
-    """Coarsen native-bin events by `factor`: sum raw values per (neuron, coarse bin).
+def normalize_events(events: list[dict[str, int]], factor: int) -> Tensor:
+    """Native-bin events -> the window's tokens as int64 rows (neuron_ids, time_bins, values).
 
-    Values are summed before any clipping, matching nlb.rebin on the count
-    matrix. Zero-valued events are dropped, as training only emits nonzero bins.
-    Output is sorted by (time_bin, neuron_id).
+    Raw values are summed per (neuron, time_bin // factor) before any clipping,
+    matching nlb.rebin on the count matrix; zero sums are dropped, as training
+    only emits nonzero bins. Columns are sorted by (time_bin, neuron_id), the
+    order events_from_bin_matrix produces. Values are not clipped here.
     """
-    if factor == 1:
-        return events
-    summed: defaultdict[tuple[int, int], int] = defaultdict(int)
-    for ev in events:
-        summed[(ev["time_bin"] // factor, ev["neuron_id"])] += ev["value"]
-    return [
-        {"neuron_id": n, "time_bin": t, "value": v} for (t, n), v in sorted(summed.items()) if v > 0
-    ]
+    if not events:
+        return torch.empty((3, 0), dtype=torch.int64)
+    raw = torch.tensor(
+        [(ev["neuron_id"], ev["time_bin"], ev["value"]) for ev in events], dtype=torch.int64
+    )
+    neuron, coarse = raw[:, 0], raw[:, 1] // factor
+    stride = int(neuron.max()) + 1
+    # unique() sorts the time-major key, which gives the (time_bin, neuron_id) order.
+    keys, slot = torch.unique(coarse * stride + neuron, return_inverse=True)
+    summed = torch.zeros(len(keys), dtype=torch.int64).index_add_(0, slot, raw[:, 2])
+    keep = summed > 0
+    keys = keys[keep]
+    return torch.stack((keys % stride, keys // stride, summed[keep]))
 
 
 class InferenceWorker:
@@ -171,7 +161,6 @@ class InferenceWorker:
         model: nn.Module,
         config: CortexConfig,
         device: torch.device,
-        max_batch_size: int = 32,
         time_rebin: int = 1,
     ) -> None:
         if time_rebin < 1:
@@ -179,7 +168,6 @@ class InferenceWorker:
         self.model = model
         self.config = config
         self.device = device
-        self.max_batch_size = max_batch_size
         self.time_rebin = time_rebin  # native API bins per model token
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
         # torch.cuda.Stream is untyped in some stub versions; bind through Any.
@@ -187,21 +175,29 @@ class InferenceWorker:
         self._stream = stream_cls(device=device) if device.type == "cuda" else None
         if self._stream is not None:  # weights were copied on the default stream
             self._stream.wait_stream(torch.cuda.current_stream(device))
+            GPU_MEMORY_TOTAL.set(torch.cuda.get_device_properties(device).total_memory)
 
     def warmup(self, n_iters: int = 3) -> None:
-        """Run dummy batches so allocator growth and autotuning happen before traffic."""
-        events = [{"neuron_id": 0, "time_bin": 0, "value": 0}] * 64
+        """Run full forward passes so CUDA init, allocator growth and autotuning
+        happen before /ready turns true."""
+        n_bins = min(_WARMUP_BINS, self.config.max_time_bins * self.time_rebin)
+        n_neurons = min(_WARMUP_NEURONS, self.config.max_neurons)
+        events = [
+            {"neuron_id": n, "time_bin": t, "value": 1}
+            for t in range(n_bins)
+            for n in range(t % _WARMUP_STRIDE, n_neurons, _WARMUP_STRIDE)
+        ]
         dummy = [{"request_id": f"warmup_{i}", "events": events} for i in range(n_iters)]
         for _ in range(n_iters):
             self.infer(dummy)
-        log.info("worker_warmup_complete", n_iters=n_iters)
+        log.info("worker_warmup_complete", n_iters=n_iters, events_per_request=len(events))
 
     def validate_events(self, events: list[dict[str, int]]) -> None:
         """Raise ValueError if an event would index outside an embedding table.
 
-        This is an availability guard as much as validation: on CUDA an
-        out-of-range embedding index is a device-side assert that poisons the
-        context for every later request.
+        The API calls this before queueing a request. It is an availability
+        guard as much as validation: on CUDA an out-of-range embedding index is
+        a device-side assert that poisons the context for every later request.
         """
         cfg = self.config
         for i, ev in enumerate(events):
@@ -224,20 +220,14 @@ class InferenceWorker:
     def infer(self, payloads: list[Payload]) -> list[Payload]:
         """Synchronous batched forward pass.
 
-        Requests with no events skip the model and return zeros (the z-scored
-        mean): a fully masked attention row is undefined and backend-dependent.
-
-        Raises:
-            ValueError: an event is out of range (fails the whole batch; the API
-                validates first, so this is a last line of defence).
+        Requests with no nonzero events skip the model and return zeros (the
+        z-scored mean): a fully masked attention row is undefined and
+        backend-dependent. Payloads must already be validated (validate_events).
         """
         t0 = time.perf_counter()
         BATCH_SIZE.observe(len(payloads))
-        for p in payloads:
-            self.validate_events(p["events"])
-
-        windows = [rebin_events(p["events"], self.time_rebin) for p in payloads]
-        nonempty = [i for i, w in enumerate(windows) if w]
+        windows = [normalize_events(p["events"], self.time_rebin) for p in payloads]
+        nonempty = [i for i, w in enumerate(windows) if w.shape[1]]
         outputs = self._forward([windows[i] for i in nonempty]) if nonempty else []
         behavior = dict(zip(nonempty, outputs, strict=True))
 
@@ -253,17 +243,15 @@ class InferenceWorker:
             for i, p in enumerate(payloads)
         ]
 
-    def _forward(self, windows: list[list[dict[str, int]]]) -> list[list[float]]:
-        """Flatten windows into event tensors, run the model, return (B, behavior_dim)."""
-        top_bucket = self.config.spike_value_buckets - 1
-        host = torch.tensor(
-            [
-                (ev["neuron_id"], ev["time_bin"], min(ev["value"], top_bucket), b)
-                for b, events in enumerate(windows)
-                for ev in events
-            ],
-            dtype=torch.int64,
-        ).T.contiguous()  # (4, E): neuron_ids, time_bins, values, batch_indices
+    def _forward(self, windows: list[Tensor]) -> list[list[float]]:
+        """Run the model on non-empty normalised windows; return (B, behavior_dim)."""
+        tokens = torch.cat(windows, dim=1)
+        tokens[2].clamp_(max=self.config.spike_value_buckets - 1)
+        batch_indices = torch.repeat_interleave(
+            torch.arange(len(windows)), torch.tensor([w.shape[1] for w in windows])
+        )
+        # (4, E): neuron_ids, time_bins, values, batch_indices (batch-sorted)
+        host = torch.cat((tokens, batch_indices[None]))
 
         on_cuda = self._stream is not None
         if on_cuda:
@@ -274,9 +262,9 @@ class InferenceWorker:
 
         if self._stream is not None:
             self._stream.synchronize()
+            # Allocator bookkeeping, no driver call. Utilisation needs NVML and
+            # is sampled off the request path (app.sample_gpu_utilization).
             GPU_MEMORY_USED.set(torch.cuda.memory_allocated(self.device))
-            with contextlib.suppress(ModuleNotFoundError, RuntimeError):  # NVML may be absent
-                GPU_UTILIZATION.set(float(torch.cuda.utilization(self.device)))
         elif self.device.type == "mps":
             torch.mps.synchronize()
 

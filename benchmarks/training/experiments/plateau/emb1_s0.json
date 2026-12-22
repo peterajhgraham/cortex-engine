@@ -7,7 +7,7 @@
   "lr": "0.0003",
   "latents": "32",
   "layers": "2",
-  "out": "/tmp/claude-0/-home-user-cortex-engine/ba613944-d91d-5689-8df6-9ba093e0e0b6/scratchpad/plateau/emb1_s0.json"
+  "out": "benchmarks/training/experiments/plateau/emb1_s0.json"
  },
  "log": [
   {

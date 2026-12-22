@@ -1,10 +1,96 @@
+# SLOs (docs/slo.md): latency, 99% of requests under 50 ms (budget 1%);
+# availability, 99.9% of requests without a server fault (budget 0.1%).
+#
+# Requests: POST /decode calls and /stream frames (stream_connect is a session,
+# not a request). Server faults: the 500/503/504 answers, i.e. error_type
+# inference_error, scheduler_not_running, request_timeout. 422s and 429s are
+# excluded, and worker_error is too: it counts batches and would double count
+# the inference_error of every request in the batch.
+#
+# Burn-rate rules follow the multi-window pattern of the SRE workbook: each
+# fires only when both its long and its short window burn too fast, so it pages
+# on a real burn and stops soon after the burn does.
+#   fast: 14.4x budget over 1h and 5m (2% of a 30-day budget in an hour)
+#   slow: 6x budget over 6h and 30m   (5% of a 30-day budget in 6 hours)
 groups:
   - name: cortex-engine-slo
     interval: 30s
     rules:
-      # SLO: 99% of requests under 50ms
+      - alert: AvailabilityBurnRateFast
+        expr: |
+          (
+            sum(rate(cortex_errors_total{error_type=~"inference_error|scheduler_not_running|request_timeout"}[1h]))
+            / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[1h]))
+          ) > 14.4 * 0.001
+          and
+          (
+            sum(rate(cortex_errors_total{error_type=~"inference_error|scheduler_not_running|request_timeout"}[5m]))
+            / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[5m]))
+          ) > 14.4 * 0.001
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "Availability error budget burning at >14.4x (1h and 5m)"
+          description: "Server-fault ratio is {{ $value | humanizePercentage }} over 5m; at this rate the 30-day budget lasts about 2 days."
+
+      - alert: AvailabilityBurnRateSlow
+        expr: |
+          (
+            sum(rate(cortex_errors_total{error_type=~"inference_error|scheduler_not_running|request_timeout"}[6h]))
+            / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[6h]))
+          ) > 6 * 0.001
+          and
+          (
+            sum(rate(cortex_errors_total{error_type=~"inference_error|scheduler_not_running|request_timeout"}[30m]))
+            / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[30m]))
+          ) > 6 * 0.001
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: "Availability error budget burning at >6x (6h and 30m)"
+          description: "Server-fault ratio is {{ $value | humanizePercentage }} over 30m; at this rate the 30-day budget lasts about 5 days."
+
+      - alert: LatencyBurnRateFast
+        expr: |
+          (
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[1h]))
+                / sum(rate(cortex_request_latency_seconds_count[1h]))
+          ) > 14.4 * 0.01
+          and
+          (
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[5m]))
+                / sum(rate(cortex_request_latency_seconds_count[5m]))
+          ) > 14.4 * 0.01
+        labels:
+          severity: critical
+          slo: latency
+        annotations:
+          summary: "Latency error budget burning at >14.4x (1h and 5m)"
+          description: "{{ $value | humanizePercentage }} of requests took over 50 ms in the last 5m."
+
+      - alert: LatencyBurnRateSlow
+        expr: |
+          (
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[6h]))
+                / sum(rate(cortex_request_latency_seconds_count[6h]))
+          ) > 6 * 0.01
+          and
+          (
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[30m]))
+                / sum(rate(cortex_request_latency_seconds_count[30m]))
+          ) > 6 * 0.01
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: "Latency error budget burning at >6x (6h and 30m)"
+          description: "{{ $value | humanizePercentage }} of requests took over 50 ms in the last 30m."
+
+      # Threshold alerts: point-in-time symptoms with runbook entries (docs/runbook.md).
       - alert: HighP99Latency
-        expr: histogram_quantile(0.99, rate(cortex_request_latency_seconds_bucket[5m])) > 0.050
+        expr: histogram_quantile(0.99, sum by (le, endpoint) (rate(cortex_request_latency_seconds_bucket[5m]))) > 0.050
         for: 2m
         labels:
           severity: warning
@@ -13,18 +99,19 @@ groups:
           summary: "p99 latency exceeds SLO"
           description: "p99 request latency is {{ $value | humanizeDuration }}, above the 50ms SLO"
 
-      # SLO: error rate under 0.1%
       - alert: HighErrorRate
-        expr: sum(rate(cortex_errors_total[5m])) / sum(rate(cortex_requests_total[5m])) > 0.001
+        expr: |
+          sum(rate(cortex_errors_total{error_type=~"inference_error|scheduler_not_running|request_timeout"}[5m]))
+          / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[5m])) > 0.001
         for: 2m
         labels:
           severity: critical
           slo: availability
         annotations:
-          summary: "Error rate exceeds SLO"
-          description: "Error rate is {{ $value | humanizePercentage }}, above 0.1% SLO"
+          summary: "Server-fault rate exceeds SLO"
+          description: "Server-fault rate is {{ $value | humanizePercentage }}, above the 0.1% SLO"
 
-      # Capacity: queue saturation
+      # Capacity: the scheduler queue holds CORTEX_MAX_QUEUE requests (default 256).
       - alert: QueueNearSaturation
         expr: cortex_queue_depth > 200
         for: 1m
@@ -33,9 +120,9 @@ groups:
         annotations:
           summary: "Scheduler queue depth approaching limit"
 
-      # GPU memory pressure
+      # A ratio, so it is right for any card (an A10 has 24 GB). No series on CPU.
       - alert: HighGPUMemory
-        expr: cortex_gpu_memory_used_bytes > 0.9 * 80e9
+        expr: cortex_gpu_memory_used_bytes / cortex_gpu_memory_total_bytes > 0.9
         for: 2m
         labels:
           severity: warning

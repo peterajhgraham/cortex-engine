@@ -5,13 +5,14 @@ warmup_steps: 500
 max_steps: 50000
 grad_accum_steps: 1
 grad_clip: 1.0
+# The batch size is data.batch_size (the loaders are built from the data config).
 
-batch_size: 32
-
+log_every: 50
 eval_every: 500
-checkpoint_every: 2000
+checkpoint_every: 2000  # 0 = only the "best" and "final" checkpoints
+event_dropout: 0.0  # drop each spike event with this probability (training batches only)
 
-# Loss weights
+# Loss weights. The masked-spike term also needs model.use_masked_spike_head=true.
 behavior_loss_weight: 1.0
-masked_spike_loss_weight: 0.1
+masked_spike_loss_weight: 0.0
 masked_spike_fraction: 0.15

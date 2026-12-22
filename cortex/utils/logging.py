@@ -7,10 +7,13 @@ import sys
 from typing import Any, cast
 
 import structlog
+from structlog.typing import FilteringBoundLogger
 
 
 def configure_logging(level: str = "INFO", json: bool = False) -> None:
     """Configure structlog at startup. Call once from the entry point."""
+    # structlog below does not go through stdlib logging; this only sets the
+    # format and level of third-party libraries that log through it.
     logging.basicConfig(
         format="%(message)s",
         stream=sys.stdout,
@@ -36,5 +39,6 @@ def configure_logging(level: str = "INFO", json: bool = False) -> None:
     )
 
 
-def get_logger(name: str) -> structlog.stdlib.BoundLogger:
-    return cast(structlog.stdlib.BoundLogger, structlog.get_logger(name))
+def get_logger(name: str) -> FilteringBoundLogger:
+    # configure_logging installs make_filtering_bound_logger, not the stdlib wrapper.
+    return cast(FilteringBoundLogger, structlog.get_logger(name))

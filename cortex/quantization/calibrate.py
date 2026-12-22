@@ -4,8 +4,9 @@ Weights: symmetric per-output-channel INT8,
     scale_w[c] = max|W[c, :]| / 127,  W_int8 = round(W / scale_w)  (error <= scale_w / 2)
 Per-channel scales matter because output rows span very different ranges.
 
-Activations: one per-tensor scale per layer, the 99th percentile of the
-per-batch input abs-max over calibration batches / 127. It is used only in
+Activations: one per-tensor scale per layer, the 99th percentile (nearest
+rank) of the per-batch input abs-max over calibration batches / 127. With
+fewer than 100 batches that is the largest abs-max seen. It is used only in
 W8A8 mode, which fake-quantizes inputs (the numerics of a true INT8 GEMM
 without the kernel); weight-only mode needs no calibration data at all.
 
@@ -39,11 +40,16 @@ class ActivationStats:
 
     @property
     def percentile_99(self) -> float:
-        """99th-percentile abs-max, so one outlier batch cannot set the scale."""
+        """Nearest-rank 99th percentile of the per-batch abs-max.
+
+        With 100+ batches one outlier batch cannot set the scale; with fewer
+        the rank rounds up to the maximum.
+        """
         if not self.abs_max_history:
             return 1.0
         vals = sorted(self.abs_max_history)
-        return vals[max(0, int(len(vals) * 0.99) - 1)]
+        rank = -(-99 * len(vals) // 100)  # ceil(0.99 n) in exact integer arithmetic
+        return vals[rank - 1]
 
 
 @dataclass
@@ -138,7 +144,10 @@ class QuantizedLinear(nn.Module):
 
     def extra_repr(self) -> str:
         mode = "INT8 W8A8" if self.act_scale is not None else "INT8 weight-only"
-        return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}, quantized={mode}"
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bias={self.bias is not None}, quantized={mode}"
+        )
 
 
 def convert_model(

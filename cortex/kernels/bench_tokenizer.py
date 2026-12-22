@@ -59,58 +59,16 @@ Output
 from __future__ import annotations
 
 import json
-import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
 
-# ── CUDA guard ────────────────────────────────────────────────────────────────
-
-_REQUIRES_CUDA = """\
-bench_tokenizer: CUDA required.
-This benchmark measures the Triton fused-tokenizer kernel which only runs on
-CUDA devices.  Triton does not support Apple Metal (MPS) or plain CPU.
-
-To profile the PyTorch reference path on MPS:
-    PYTHONPATH=. .venv/bin/python scripts/profile_inference.py --device auto
-"""
-
-try:
-    import triton  # noqa: F401
-
-    _TRITON_AVAILABLE = True
-except ImportError:
-    _TRITON_AVAILABLE = False
-
-from cortex.kernels.tokenizer import fused_tokenizer, fused_tokenizer_reference  # noqa: E402
-from cortex.utils.logging import configure_logging, get_logger  # noqa: E402
+from cortex.kernels._bench import median_ms, require_cuda_and_triton, run_metadata
+from cortex.kernels.tokenizer import fused_tokenizer, fused_tokenizer_reference
+from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
-
-# ── Timing helpers ────────────────────────────────────────────────────────────
-
-
-def _bench(
-    fn: Callable[..., Any], args: tuple[Any, ...], *, warmup: int = 25, iters: int = 100
-) -> float:
-    """Return median milliseconds per call (CUDA-synchronised)."""
-    for _ in range(warmup):
-        fn(*args)
-    torch.cuda.synchronize()
-
-    times: list[float] = []
-    for _ in range(iters):
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        fn(*args)
-        torch.cuda.synchronize()
-        times.append((time.perf_counter() - t0) * 1000)
-
-    times.sort()
-    return times[len(times) // 2]  # median
 
 
 def _bandwidth_gbs(E: int, D: int, dtype: torch.dtype, time_ms: float) -> float:
@@ -164,8 +122,8 @@ def run(
         val = torch.randint(0, VOCAB["V"], (E,), device=device)
 
         args = (n_emb, t_emb, v_emb, nid, tb, val)
-        t_ref = _bench(fused_tokenizer_reference, args, warmup=warmup, iters=iters)
-        t_triton = _bench(fused_tokenizer, args, warmup=warmup, iters=iters)
+        t_ref = median_ms(fused_tokenizer_reference, args, warmup=warmup, iters=iters)
+        t_triton = median_ms(fused_tokenizer, args, warmup=warmup, iters=iters)
 
         speedup = t_ref / t_triton
         bw_ref = _bandwidth_gbs(E, D, dtype, t_ref)
@@ -188,7 +146,7 @@ def run(
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = {
         "benchmark": "fused_tokenizer",
-        "device": torch.cuda.get_device_name(),
+        **run_metadata(),
         "dtype": str(dtype),
         "results": results,
     }
@@ -208,15 +166,7 @@ def main() -> None:
     args = parser.parse_args()
     configure_logging()
 
-    if not torch.cuda.is_available():
-        log.error("cuda_required", detail=_REQUIRES_CUDA)
-        sys.exit(1)
-
-    if not _TRITON_AVAILABLE:
-        log.error(
-            "triton_unavailable", detail="Triton not installed; cannot benchmark kernel path."
-        )
-        sys.exit(1)
+    require_cuda_and_triton("bench_tokenizer")
 
     dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32
     run(output=args.output, dtype=dtype, warmup=args.warmup, iters=args.iters)

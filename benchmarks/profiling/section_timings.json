@@ -1,0 +1,16 @@
+{
+  "device": "mps",
+  "batch_size": 32,
+  "events_per_sample": 512,
+  "n_timed_iters": 30,
+  "timings_ms": {
+    "full_forward": 129.010337498039,
+    "tokenizer": 1.3857249946643908,
+    "pack_events": 7.826765300706029,
+    "cross_attn": 13.556622232620915,
+    "self_attn_all": 100.58928470437725,
+    "self_attn_single": 14.037323634450633,
+    "mlp_only": 6.9395889062434435,
+    "behavior_head": 3.0149458441883326
+  }
+}

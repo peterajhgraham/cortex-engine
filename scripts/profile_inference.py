@@ -1,4 +1,4 @@
-"""Cortex-S inference profiler — MPS / CPU.
+"""Cortex-S inference profiler (random weights; CUDA, MPS or CPU).
 
 Measures wall-clock time for each model section using explicit sync barriers,
 then collects a torch.profiler trace for op-level breakdown.
@@ -14,19 +14,19 @@ Sections timed:
 
 Usage:
     python scripts/profile_inference.py [--device auto] [--batch-size 32]
-                                        [--events-per-sample 512]
+                                        [--events-per-sample 512] [--out-dir DIR]
 
-Outputs:
-    benchmarks/profiling/section_timings.json
-    benchmarks/profiling/profiler_table.txt
-    benchmarks/profiling/baseline_report.md  (summary)
+Outputs, in --out-dir (default benchmarks/profiling/<device type>/):
+    section_timings.json, profiler_table.txt, profiler_trace.json, report.md
+
+The default directory keeps new runs away from the committed, hand-annotated
+benchmarks/profiling/baseline_report.md (the 2026-04 MPS baseline).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -36,13 +36,11 @@ from torch.profiler import ProfilerActivity, profile, record_function
 
 from cortex.models.config import CORTEX_S
 from cortex.models.cortex import CortexModel, pack_events
-from cortex.utils.device import select_device
+from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 configure_logging(level="WARNING", json=False)
 log = get_logger(__name__)
-
-OUT_DIR = Path("benchmarks/profiling")
 
 
 # ── Sync helpers ──────────────────────────────────────────────────────────────
@@ -58,7 +56,7 @@ def sync(device: torch.device) -> None:
 
 
 def timed_loop(
-    fn: Any, args: tuple, device: torch.device, n_warmup: int = 5, n_timed: int = 30
+    fn: Any, args: tuple[Any, ...], device: torch.device, n_warmup: int = 5, n_timed: int = 30
 ) -> float:
     """Return mean wall-clock time in ms over n_timed calls after n_warmup warmup calls."""
     for _ in range(n_warmup):
@@ -95,10 +93,11 @@ def make_inputs(
     n_events = batch_size * events_per_sample
     neuron_ids = torch.randint(0, min(137, cfg.max_neurons), (n_events,), generator=rng)
     time_bins = torch.randint(0, 120, (n_events,), generator=rng)
-    values = torch.randint(0, cfg.spike_value_buckets, (n_events,), generator=rng)
+    # Training never emits value 0 (only nonzero bins become events).
+    values = torch.randint(1, cfg.spike_value_buckets, (n_events,), generator=rng)
 
-    # Assign events to batch elements (uniform distribution)
-    batch_indices = torch.arange(n_events) % batch_size
+    # Batch-sorted, as collate_events and the serving worker produce them.
+    batch_indices = torch.arange(batch_size).repeat_interleave(events_per_sample)
 
     return {
         "neuron_ids": neuron_ids.to(device),
@@ -187,11 +186,12 @@ def run_section_timings(
     )
 
     # ── 7. MLP only (within a self-attn block) ────────────────────────────────
-    block0 = encoder.self_attn_blocks[0]
+    block0: Any = encoder.self_attn_blocks[0]  # nn.ModuleList indexing is untyped
     latents_post_attn = latents_after_cross  # approximate (avoids timing self-attn)
 
     def run_mlp_only(x: torch.Tensor) -> torch.Tensor:
-        return x + block0.mlp(block0.norm_mlp(x))
+        out: torch.Tensor = x + block0.mlp(block0.norm_mlp(x))
+        return out
 
     timings["mlp_only"] = timed_loop(
         run_mlp_only,
@@ -223,6 +223,8 @@ def run_profiler_trace(
 ) -> str:
     """Capture a torch.profiler trace. Returns formatted key-averages table."""
     activities = [ProfilerActivity.CPU]
+    if device.type == "cuda":
+        activities.append(ProfilerActivity.CUDA)
 
     # Warmup outside the profiler context
     with torch.no_grad():
@@ -242,7 +244,7 @@ def run_profiler_trace(
     prof.export_chrome_trace(str(trace_path))
 
     # Key-averages table (top 30 by self CPU time)
-    table = prof.key_averages().table(
+    table: str = prof.key_averages().table(
         sort_by="self_cpu_time_total",
         row_limit=30,
         max_name_column_width=60,
@@ -264,6 +266,8 @@ def write_report(
     batch_size: int,
     events_per_sample: int,
     cfg: Any,
+    n_params_m: float,
+    n_iters: int,
     out_path: Path,
 ) -> None:
     """Write the baseline profiling report in Markdown."""
@@ -304,28 +308,22 @@ def write_report(
         if k != "full_forward"
     )
 
-    # Triton kernel justification
+    # Which repo kernel targets each heavy section (measured results: kernels/results.md).
     kernel_plan = []
     if timings.get("self_attn_all", 0) / full > 0.05:
         kernel_plan.append(
-            "**Fused RMSNorm + linear projection** (Phase 2.3): "
-            f"Each self-attention block calls LayerNorm twice and has 4 linear projections. "
-            f"Fusing norm+first-linear reduces memory bandwidth by ~2× at this shape. "
-            f"Applies to {n_layers} self-attention blocks + cross-attention."
+            "**Fused RMSNorm + linear** targets the norm + first projection of the "
+            f"{n_layers} self-attention blocks; the model uses LayerNorm, so it does not apply as is."
         )
     if timings.get("cross_attn", 0) / full > 0.05:
         kernel_plan.append(
-            "**Sparse cross-attention** (Phase 2.2): "
-            f"Cross-attention has Q size ({latent_size}, {latent_dim}) and KV size "
-            f"({total_events // batch_size}, {hidden_dim}). "
-            f"Spike events are temporally sparse; a Triton kernel exploiting this "
-            f"sparsity reduces compute and memory vs dense SDPA."
+            "**Block-sparse cross-attention** targets the event cross-attention "
+            f"(Q ({latent_size}, {latent_dim}), KV ({total_events // batch_size}, {hidden_dim}))."
         )
     if timings.get("tokenizer", 0) / full > 0.05:
         kernel_plan.append(
-            "**Fused spike tokenizer** (Phase 2.1): "
-            "Three separate embedding lookups + two additions. "
-            "A single fused kernel eliminates two intermediate write-backs to HBM."
+            "**Fused spike tokenizer** replaces three embedding lookups and two additions "
+            "with one kernel (`CORTEX_USE_KERNELS=1` in serving)."
         )
     if not kernel_plan:
         kernel_plan.append(
@@ -334,17 +332,18 @@ def write_report(
         )
 
     report = f"""\
-# Cortex-S Inference Profile — Baseline (Phase 2)
+# Cortex-S Inference Profile ({device.type})
 
 Generated: {_now()}
-Hardware: {_hardware_desc(device)}
-Profiling method: Manual section timing with `{_sync_fn(device)}` barriers + `torch.profiler` CPU trace
+Hardware: {hardware_name(device)}
+Software: torch {torch.__version__}
+Profiling method: Manual section timing with `{_sync_fn(device)}` barriers + `torch.profiler` trace
 
 ## Configuration
 
 | Field | Value |
 |---|---|
-| Model | Cortex-S (24.80 M params) |
+| Model | Cortex-S ({n_params_m:.2f} M params, random weights) |
 | hidden_dim | {hidden_dim} |
 | latent_dim | {latent_dim} |
 | num_latents | {latent_size} |
@@ -356,7 +355,7 @@ Profiling method: Manual section timing with `{_sync_fn(device)}` barriers + `to
 
 ## Section Timing Table
 
-> All times are mean over 30 synchronization-fenced iterations. Sections are timed
+> All times are mean over {n_iters} synchronization-fenced iterations. Sections are timed
 > independently with pre-computed inputs to avoid cumulative overhead.
 > **Candidate** = section accounts for >5% of full-forward wall-clock (Triton threshold).
 
@@ -384,10 +383,8 @@ Sections exceeding the 5% Triton threshold:
    a QKV projection ({latent_dim}→3×{latent_dim}), SDPA over {latent_size} tokens, output proj,
    and a 4× MLP. This is expected for a transformer at this depth/width.
 
-2. **`pack_events` is pure Python-on-CPU**: The scatter loop iterates over `batch_size={batch_size}`
-   elements in Python. On MPS this serializes CPU↔GPU synchronization. At batch=32 with small
-   event counts this may be measurable; at continuous-batching scales (batch≥128) it becomes
-   a hard bottleneck regardless of GPU speed.
+2. **`pack_events` syncs with the host**: it is vectorised, but sizing the padded
+   (B, E_max, D) output reads two scalars back (`.item()`), which stalls an accelerator queue.
 
 3. **Cross-attention is Q-small, KV-large**: Q is ({latent_size}, {latent_dim}), KV is
    ({events_per_sample}, {hidden_dim}) per sample. The attention map is
@@ -396,26 +393,13 @@ Sections exceeding the 5% Triton threshold:
    zero-attention-weight slots.
 
 4. **Tokenizer is memory-bandwidth-bound**: Three independent embedding lookups each read
-   {hidden_dim}×4 bytes per event, then discard the intermediate tensors. A fused kernel
-   eliminates two HBM round-trips.
+   {hidden_dim}×4 bytes per event, then discard the intermediate tensors.
 
-## Triton Kernel Opportunity Analysis
-
-The three Phase 2 kernels map directly to the bottleneck profile:
+## Kernels that target these sections
 
 {chr(10).join(f"{i+1}. {line}" for i, line in enumerate(kernel_plan))}
 
-### Projected impact (pre-implementation estimates)
-
-| Kernel | Target section | Expected speedup | Memory reduction |
-|---|---|---|---|
-| Fused tokenizer | `tokenizer` | 2–3× | 2× (elim. 2 intermediate tensors) |
-| Sparse cross-attn | `cross_attn` | 2–4× (at high sparsity) | proportional to sparsity |
-| Fused RMSNorm+linear | `self_attn_all` MLP path | 1.5–2× per block | ~30% fewer HBM reads |
-
-These are pre-benchmark estimates. Actual speedup will be measured in Phase 2 per the
-"every claim has a benchmark" principle. If a kernel does not achieve >10% end-to-end
-improvement, it will be documented as such.
+Measured kernel speedups: `benchmarks/kernels/results.md`.
 
 ## `torch.profiler` Op-Level Breakdown
 
@@ -425,19 +409,16 @@ Top 30 ops by self CPU time, 5 iterations with `record_function` annotation:
 {profiler_table.strip()}
 ```
 
-> **MPS caveat**: `torch.profiler` captures CPU dispatch time, not Metal GPU kernel time.
-> The self-CPU-time numbers reflect Python/C++ dispatch overhead. Section timings above
-> (fenced with `torch.mps.synchronize()`) are the authoritative latency numbers.
+{_profiler_caveat(device)}
 
 ## Reproduction
 
 ```bash
-python scripts/profile_inference.py --device auto --batch-size {batch_size} --events-per-sample {events_per_sample}
-# Outputs: benchmarks/profiling/section_timings.json
-#          benchmarks/profiling/profiler_table.txt
-#          benchmarks/profiling/profiler_trace.json  (Chrome trace)
-#          benchmarks/profiling/baseline_report.md   (this file)
+python scripts/profile_inference.py --device {device.type} --batch-size {batch_size} --events-per-sample {events_per_sample} --out-dir {out_path.parent}
 ```
+
+Raw data next to this file: `section_timings.json`, `profiler_table.txt`,
+`profiler_trace.json` (Chrome trace).
 """
 
     out_path.write_text(report)
@@ -453,12 +434,15 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-def _hardware_desc(device: torch.device) -> str:
-    if device.type == "mps":
-        return f"Apple Silicon MPS — {platform.node()} ({platform.processor() or 'arm'})"
+def _profiler_caveat(device: torch.device) -> str:
     if device.type == "cuda":
-        return torch.cuda.get_device_name(device)
-    return f"CPU — {platform.processor()}"
+        return (
+            "> CUDA kernel times are in the trace's CUDA columns; section timings above are fenced."
+        )
+    return (
+        "> **Caveat**: on this device `torch.profiler` sees CPU dispatch time only, not "
+        f"{device.type} kernel time. The fenced section timings above are the latency numbers."
+    )
 
 
 def _sync_fn(device: torch.device) -> str:
@@ -485,12 +469,16 @@ def main() -> None:
     parser.add_argument(
         "--n-iters", type=int, default=30, help="Timed iterations per section (after 5 warmup)."
     )
+    parser.add_argument(
+        "--out-dir", type=Path, default=None, help="default: benchmarks/profiling/<device type>"
+    )
     args = parser.parse_args()
 
     device = select_device(preference=args.device)
-    print(f"Device: {device}  ({_hardware_desc(device)})")
+    print(f"Device: {device}  ({hardware_name(device)})")
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir: Path = args.out_dir or Path("benchmarks/profiling") / device.type
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     model = CortexModel(CORTEX_S).to(device).eval()
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
@@ -514,7 +502,7 @@ def main() -> None:
         bar = "█" * int(v / full * 40)
         print(f"  {k:<26}  {v:7.2f} ms  {v/full*100:5.1f}%  {bar}")
 
-    timings_path = OUT_DIR / "section_timings.json"
+    timings_path = out_dir / "section_timings.json"
     timings_path.write_text(
         json.dumps(
             {
@@ -531,7 +519,7 @@ def main() -> None:
 
     # ── torch.profiler trace ──────────────────────────────────────────────────
     print("\nRunning torch.profiler trace (5 iterations) ...")
-    profiler_table = run_profiler_trace(model, inputs, device, OUT_DIR)
+    profiler_table = run_profiler_trace(model, inputs, device, out_dir)
 
     # ── Write report ──────────────────────────────────────────────────────────
     write_report(
@@ -541,7 +529,9 @@ def main() -> None:
         batch_size=args.batch_size,
         events_per_sample=args.events_per_sample,
         cfg=CORTEX_S,
-        out_path=OUT_DIR / "baseline_report.md",
+        n_params_m=n_params,
+        n_iters=args.n_iters,
+        out_path=out_dir / "report.md",
     )
 
 

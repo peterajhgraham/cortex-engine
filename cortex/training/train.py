@@ -2,8 +2,9 @@
 
 One code path: a single process trains the bare model; under torchrun each
 self-attention block and the root are wrapped with `fully_shard`. Mixed
-precision (bf16 params, fp32 reductions) applies through FSDP's policy, so a
-single-GPU run stays fp32.
+precision (bf16 params, fp32 reductions) applies only through FSDP's policy,
+i.e. under torchrun with world size > 1; a single-process run is fp32 on
+every device, whatever `runtime.mixed_precision` says.
 
 `run_training_loop` is the only supervised training loop: the Hydra entry point
 below (sliding windows) and `scripts/train_benchmark.py` (trial-aligned windows,
@@ -32,7 +33,7 @@ from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 from torch.optim.swa_utils import AveragedModel
 
-from cortex.data.nlb import build_dataloaders
+from cortex.data.nlb import EVENT_KEYS, build_dataloaders
 from cortex.models import CortexConfig, CortexModel
 from cortex.training.checkpoint import save_checkpoint
 from cortex.training.eval import evaluate
@@ -58,6 +59,10 @@ class TrainResult:
     `best_*` describe the step chosen on the holdout (without a holdout, the
     last eval). `best_state` is that step's full, unsharded state dict, kept
     only when asked for (on rank 0 under torch.distributed; empty elsewhere).
+    A `loss_log` entry holds the last micro-batch's loss and components, not
+    the mean over grad_accum_steps micro-batches. `step_ms` times each
+    optimizer step from the moment its first micro-batch has been loaded, so it
+    excludes that load and includes loading the others.
     """
 
     loss_log: list[dict[str, float]] = field(default_factory=list)
@@ -141,7 +146,25 @@ def build_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
-_EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
+def _rand(
+    shape: torch.Size, generator: torch.Generator | None, device: torch.device
+) -> torch.Tensor:
+    """U[0, 1) draws on `device`, made on the generator's own device.
+
+    PyTorch requires a generator to live on the device it draws on, and the
+    callers seed CPU generators while their batches may already be on CUDA or
+    MPS. On CPU this is the plain torch.rand draw.
+    """
+    on = device if generator is None else generator.device
+    return torch.rand(shape, generator=generator, device=on).to(device)
+
+
+def _randint(
+    high: int, shape: torch.Size, generator: torch.Generator | None, device: torch.device
+) -> torch.Tensor:
+    """Integers in [0, high) on `device`, made on the generator's own device (see _rand)."""
+    on = device if generator is None else generator.device
+    return torch.randint(0, high, shape, generator=generator, device=on).to(device)
 
 
 def _keep_one_per_row(keep: torch.Tensor, bidx: torch.Tensor) -> torch.Tensor:
@@ -168,9 +191,9 @@ def drop_events(
     if p <= 0:
         return batch
     bidx = batch["batch_indices"]
-    keep = torch.rand(bidx.shape, generator=generator, device=bidx.device) >= p
+    keep = _rand(bidx.shape, generator, bidx.device) >= p
     keep = _keep_one_per_row(keep, bidx)
-    return {k: (v[keep] if k in _EVENT_KEYS else v) for k, v in batch.items()}
+    return {k: (v[keep] if k in EVENT_KEYS else v) for k, v in batch.items()}
 
 
 def mask_spikes(
@@ -187,8 +210,8 @@ def mask_spikes(
     drawn from each window's own session's units, never from units another
     session recorded.
     """
-    n, t, v, b = (batch[k] for k in _EVENT_KEYS)
-    hide = torch.rand(b.shape, generator=generator, device=b.device) < frac
+    n, t, v, b = (batch[k] for k in EVENT_KEYS)
+    hide = _rand(b.shape, generator, b.device) < frac
     visible = _keep_one_per_row(~hide, b)
     hide = ~visible
 
@@ -197,12 +220,12 @@ def mask_spikes(
     eb = b[hide]
     if "unit_range" in batch:
         lo, hi = batch["unit_range"][eb].unbind(-1)
-        u = torch.rand(eb.shape, generator=generator, device=b.device)
+        u = _rand(eb.shape, generator, b.device)
         en = lo + (u * (hi - lo)).long().clamp(max=(hi - lo - 1).clamp(min=0))
         n_max = max(n_max, int(batch["unit_range"][:, 1].max()))
     else:
-        en = torch.randint(0, n_max, eb.shape, generator=generator, device=b.device)
-    et = torch.randint(0, t_max, eb.shape, generator=generator, device=b.device)
+        en = _randint(n_max, eb.shape, generator, b.device)
+    et = _randint(t_max, eb.shape, generator, b.device)
     occupied = torch.isin((eb * n_max + en) * t_max + et, (b * n_max + n) * t_max + t)
     eb, en, et = eb[~occupied], en[~occupied], et[~occupied]
 
@@ -210,7 +233,7 @@ def mask_spikes(
     order = torch.argsort(qb, stable=True)
     queries = (torch.cat([n[hide], en])[order], torch.cat([t[hide], et])[order], qb[order])
     targets = torch.cat([v[hide], torch.zeros_like(eb)])[order]
-    out = {k: (val[visible] if k in _EVENT_KEYS else val) for k, val in batch.items()}
+    out = {k: (val[visible] if k in EVENT_KEYS else val) for k, val in batch.items()}
     return out, queries, targets
 
 
@@ -222,20 +245,22 @@ def compute_loss(
     masked_spike_weight: float,
     mask_frac: float = 0.15,
     generator: torch.Generator | None = None,
-) -> tuple[torch.Tensor, dict[str, float]]:
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """behavior_weight * velocity MSE + masked_spike_weight * masked-spike CE.
 
     The masked-spike term needs the model's masked_spike_head (config
     use_masked_spike_head) and a positive weight; otherwise only the behavior
     term runs. behavior_weight=0 with masked_spike_weight>0 is pure
-    self-supervised pretraining. Returns (loss, {component: value}).
+    self-supervised pretraining. Returns (loss, {component: detached scalar});
+    the components stay tensors so that only steps that log them pay the
+    device sync of .item().
     """
     queries = targets = None
     if masked_spike_weight > 0 and getattr(model, "masked_spike_head", None) is not None:
         batch, queries, targets = mask_spikes(batch, mask_frac, generator)
-    out = model(*(batch[k] for k in _EVENT_KEYS), queries=queries)
+    out = model(*(batch[k] for k in EVENT_KEYS), queries=queries)
 
-    components: dict[str, float] = {}
+    components: dict[str, torch.Tensor] = {}
     total = torch.zeros((), device=out["behavior"].device)
     if behavior_weight > 0 and "behavior_mask" in batch:
         # Multi-session windows without a velocity target contribute nothing.
@@ -243,15 +268,15 @@ def compute_loss(
         sq = (out["behavior"] - batch["behavior"]).pow(2).mean(-1)
         behavior_loss = (sq * keep).sum() / keep.sum().clamp(min=1)
         total = total + behavior_weight * behavior_loss
-        components["behavior_loss"] = behavior_loss.item()
+        components["behavior_loss"] = behavior_loss.detach()
     elif behavior_weight > 0:
         behavior_loss = nn.functional.mse_loss(out["behavior"], batch["behavior"])
         total = total + behavior_weight * behavior_loss
-        components["behavior_loss"] = behavior_loss.item()
+        components["behavior_loss"] = behavior_loss.detach()
     if targets is not None:
         spike_loss = nn.functional.cross_entropy(out["spike_logits"], targets)
         total = total + masked_spike_weight * spike_loss
-        components["masked_spike_loss"] = spike_loss.item()
+        components["masked_spike_loss"] = spike_loss.detach()
     return total, components
 
 
@@ -259,7 +284,10 @@ def compute_loss(
 def main(cfg: DictConfig) -> None:
     rank, local_rank, world_size = setup_distributed()
     configure_logging(level=cfg.runtime.log_level, json=cfg.runtime.log_json)
-    torch.manual_seed(cfg.seed + rank)
+    # Every rank builds the same initial weights: fully_shard keeps each rank's
+    # slice of its own init and broadcasts nothing, so this makes the sharded
+    # model the one a single process would build with this seed.
+    torch.manual_seed(cfg.seed)
 
     device = select_device(preference=cfg.runtime.device, local_rank=local_rank)
 
@@ -274,6 +302,10 @@ def main(cfg: DictConfig) -> None:
     # Model + FSDP
     model: nn.Module = build_model(cfg.model).to(device)
     model = maybe_wrap_fsdp(model, enable_mixed_precision=cfg.runtime.mixed_precision)
+    if rank:
+        # Dropout and masking draws differ per rank; rank 0 keeps the stream
+        # of a single-process run.
+        torch.manual_seed(cfg.seed + rank)
     if cfg.runtime.compile:
         model = cast(nn.Module, torch.compile(model))
 
@@ -343,11 +375,16 @@ def run_training_loop(
     eval counts as the selected one, so the last step wins. Optional keys in
     cfg.training: `log_every` (50), `event_dropout` (0), `masked_spike_fraction`
     (0.15). `checkpoint_dir=None` skips the sharded checkpoints. With `ema`,
-    the averaged weights are the ones scored and kept.
+    the averaged weights are the ones scored, kept and saved as "best".
+
+    Raises:
+        RuntimeError: keep_best_state is set but no eval was selected (the
+            holdout R² was NaN at every eval), so there are no weights to keep.
     """
     t = cfg.training
     log_every = t.get("log_every", 50)
     event_dropout = t.get("event_dropout", 0.0)
+    scored = model if ema is None else ema.module
     result = TrainResult()
     micro_batches = 0
     t0 = time.time()
@@ -385,20 +422,21 @@ def run_training_loop(
             result.step_ms.append((time.time() - t0) * 1000)
 
             if state.step % log_every == 0:
-                entry = {"step": state.step, "loss": loss.item(), **components}
+                parts = {k: v.item() for k, v in components.items()}
+                entry = {"step": state.step, "loss": loss.item(), **parts}
                 result.loss_log.append(entry)
                 lr = scheduler.get_last_lr()[0]
-                _log(wandb_run, "train", {"loss": entry["loss"], "lr": lr, **components}, state)
+                _log(wandb_run, "train", {"loss": entry["loss"], "lr": lr, **parts}, state)
             if state.step % t.eval_every == 0 or state.step == t.max_steps:
                 save_best = (
                     None
                     if checkpoint_dir is None
                     else lambda d=checkpoint_dir: _checkpoint(
-                        d, "best", model, optimizer, state, wandb_run
+                        d, "best", scored, optimizer, state, wandb_run
                     )
                 )
                 _evaluate_and_select(
-                    model if ema is None else ema.module,
+                    scored,
                     holdout_loader,
                     val_loader,
                     device,
@@ -422,6 +460,8 @@ def run_training_loop(
 
     if checkpoint_dir is not None:
         _checkpoint(checkpoint_dir, "final", model, optimizer, state, wandb_run)
+    if keep_best_state and is_main_process() and result.best_state is None:
+        raise RuntimeError("no step was selected: the holdout R² was NaN at every eval")
     return result
 
 

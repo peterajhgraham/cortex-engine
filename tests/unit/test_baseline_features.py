@@ -1,17 +1,12 @@
-"""Shared dense-feature pipeline used by all three baselines.
-
-Verifies the DenseWindowDataset / collate / loader plumbing produces the
-same windows as NLBDataset, with cross-session neuron offsets respected.
-"""
+"""Dense windows for the baselines: the same windows and targets the dataset gives Cortex."""
 
 from __future__ import annotations
 
 import numpy as np
-import pytest
 import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
-from cortex.training.baselines import DenseWindowDataset, collate_dense, make_dense_loader
+from cortex.training.baselines import dense_loader, dense_windows
 
 
 def _linear_session(n_bins: int = 600, n_units: int = 16, seed: int = 0) -> SessionData:
@@ -34,56 +29,24 @@ def _make_nlb(seed: int) -> NLBDataset:
     )
 
 
-def test_dense_window_dataset_shapes() -> None:
+def test_dense_windows_match_the_dataset_windows_and_targets() -> None:
     nlb = _make_nlb(seed=0)
-    dense = DenseWindowDataset(nlb)
-    item = dense[0]
-    assert item.features.shape == (10, 16)
-    assert item.features.dtype == torch.float32
-    assert item.behavior.shape == (2,)
+    X, Y = dense_windows(nlb)
+    assert X.shape == (len(nlb), 10, 16) and X.dtype == torch.float32
+    for i in (0, len(nlb) - 1):
+        np.testing.assert_array_equal(X[i].numpy(), nlb.window_counts(i))
+    np.testing.assert_array_equal(Y.numpy(), nlb.targets_normalized)
+    np.testing.assert_array_equal(Y[3].numpy(), nlb[3]["behavior"].numpy())
 
 
-def test_dense_window_dataset_places_neurons_at_offset() -> None:
-    s1 = _linear_session(seed=1)
-    s2_base = _linear_session(seed=2)
-    s2 = SessionData(
-        session_id=s2_base.session_id,
-        bin_counts=s2_base.bin_counts,
-        behavior=s2_base.behavior,
-        neuron_id_offset=s1.bin_counts.shape[1],
-    )
-    nlb = NLBDataset(
-        split="train",
-        bin_size_ms=5,
-        window_ms=50,
-        stride_ms=25,
-        max_neurons=64,
-        sessions=[s1, s2],
-    )
-    dense = DenseWindowDataset(nlb)
-    n1 = s1.bin_counts.shape[1]
-
-    for idx in range(len(dense)):
-        if nlb._windows[idx][0] == 1:  # session-1 window
-            item = dense[idx]
-            assert torch.all(item.features[:, :n1] == 0)
-            assert item.features[:, n1:].abs().sum() > 0
-            return
-    pytest.fail("No session-1 windows in dataset; raise n_bins.")
+def test_dense_windows_rebin_sums_native_bins() -> None:
+    nlb = _make_nlb(seed=1)
+    X, _ = dense_windows(nlb, rebin_factor=5)
+    assert X.shape[1:] == (2, 16)
+    np.testing.assert_array_equal(X[0, 0].numpy(), nlb.window_counts(0)[:5].sum(0))
 
 
-def test_collate_dense_stacks_correctly() -> None:
-    nlb = _make_nlb(seed=0)
-    dense = DenseWindowDataset(nlb)
-    items = [dense[i] for i in range(3)]
-    batch = collate_dense(items)
-    assert batch.features.shape == (3, 10, 16)
-    assert batch.behavior.shape == (3, 2)
-
-
-def test_make_dense_loader_yields_dense_batches() -> None:
-    loader = make_dense_loader(_make_nlb(seed=0), batch_size=4, shuffle=False)
-    batch = next(iter(loader))
-    assert batch.features.shape[0] == 4
-    assert batch.features.ndim == 3
-    assert batch.behavior.shape[0] == 4
+def test_dense_loader_yields_dense_batches_in_order() -> None:
+    X, Y = dense_windows(_make_nlb(seed=0))
+    batch = next(iter(dense_loader(X, Y, batch_size=4, shuffle=False)))
+    assert torch.equal(batch.features, X[:4]) and torch.equal(batch.behavior, Y[:4])

@@ -61,56 +61,16 @@ Output
 from __future__ import annotations
 
 import json
-import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
 
-_REQUIRES_CUDA = """\
-bench_fused_rmsnorm: CUDA required.
-This benchmark measures the Triton fused RMSNorm+linear kernel which only runs
-on CUDA devices.  Triton does not support Apple Metal (MPS) or CPU.
-
-To profile the PyTorch reference path on MPS:
-    PYTHONPATH=. .venv/bin/python scripts/profile_inference.py --device auto
-"""
-
-try:
-    import triton  # noqa: F401
-
-    _TRITON_AVAILABLE = True
-except ImportError:
-    _TRITON_AVAILABLE = False
-
-from cortex.kernels.fused_rmsnorm import rms_norm_linear, rms_norm_linear_reference  # noqa: E402
-from cortex.utils.logging import configure_logging, get_logger  # noqa: E402
+from cortex.kernels._bench import median_ms, require_cuda_and_triton, run_metadata
+from cortex.kernels.fused_rmsnorm import rms_norm_linear, rms_norm_linear_reference
+from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
-
-# ── Timing helpers ────────────────────────────────────────────────────────────
-
-
-def _bench(
-    fn: Callable[..., Any], args: tuple[Any, ...], *, warmup: int = 25, iters: int = 100
-) -> float:
-    """Return median milliseconds per call (CUDA-synchronised)."""
-    for _ in range(warmup):
-        fn(*args)
-    torch.cuda.synchronize()
-
-    times: list[float] = []
-    for _ in range(iters):
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        fn(*args)
-        torch.cuda.synchronize()
-        times.append((time.perf_counter() - t0) * 1000)
-
-    times.sort()
-    return times[len(times) // 2]
 
 
 def _bandwidth_gbs(M: int, K: int, N: int, dtype: torch.dtype, time_ms: float) -> float:
@@ -161,8 +121,10 @@ def run(
         gamma = torch.ones(K, device=device, dtype=dtype)
         w = torch.randn(K, N, device=device, dtype=dtype)
 
-        t_ref = _bench(rms_norm_linear_reference, (x, gamma, w, None), warmup=warmup, iters=iters)
-        t_triton = _bench(rms_norm_linear, (x, gamma, w), warmup=warmup, iters=iters)
+        t_ref = median_ms(
+            rms_norm_linear_reference, (x, gamma, w, None), warmup=warmup, iters=iters
+        )
+        t_triton = median_ms(rms_norm_linear, (x, gamma, w), warmup=warmup, iters=iters)
 
         speedup = t_ref / t_triton
         bw_ref = _bandwidth_gbs(M, K, N, dtype, t_ref)
@@ -186,7 +148,7 @@ def run(
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = {
         "benchmark": "fused_rmsnorm_linear",
-        "device": torch.cuda.get_device_name(),
+        **run_metadata(),
         "dtype": str(dtype),
         "results": results,
     }
@@ -206,15 +168,7 @@ def main() -> None:
     args = parser.parse_args()
     configure_logging()
 
-    if not torch.cuda.is_available():
-        log.error("cuda_required", detail=_REQUIRES_CUDA)
-        sys.exit(1)
-
-    if not _TRITON_AVAILABLE:
-        log.error(
-            "triton_unavailable", detail="Triton not installed; cannot benchmark kernel path."
-        )
-        sys.exit(1)
+    require_cuda_and_triton("bench_fused_rmsnorm")
 
     dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32
     run(output=args.output, dtype=dtype, warmup=args.warmup, iters=args.iters)

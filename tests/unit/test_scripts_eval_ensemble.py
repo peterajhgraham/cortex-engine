@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-from pathlib import Path
 from types import ModuleType
 
 import numpy as np
@@ -12,16 +9,11 @@ import pytest
 import torch
 
 from cortex.training.eval import r2_score
+from tests.unit._scripts import load_script
 
 
 def _script() -> ModuleType:
-    path = Path(__file__).resolve().parents[2] / "scripts" / "eval_ensemble.py"
-    spec = importlib.util.spec_from_file_location("eval_ensemble", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["eval_ensemble"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("eval_ensemble")
 
 
 def test_bootstrap_r2_on_identity_resample_matches_r2_score() -> None:

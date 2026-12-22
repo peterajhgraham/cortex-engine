@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CKPT=${CKPT:-benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt}
 OUT=${OUT:-docs/figures/demo.gif}
-CAST=$(mktemp --suffix=.cast)
+CAST=$(mktemp "${TMPDIR:-/tmp}/demo-cast.XXXXXX")  # portable: BSD mktemp has no --suffix
 trap 'rm -f "$CAST"' EXIT
 
 if head -c 40 "$CKPT" | grep -q "git-lfs"; then

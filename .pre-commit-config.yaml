@@ -1,10 +1,16 @@
+# Hook versions match constraints.txt (what `make dev-install` and CI install).
+# black is the formatter; ruff lints, isort sorts imports.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v6.0.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
+        # Syntax only, so compose tags such as !reset load; Helm templates are
+        # Go templates, not YAML, until rendered (CI lints them with helm).
+        args: [--unsafe]
+        exclude: ^ops/helm/cortex-engine/templates/
       - id: check-toml
       - id: check-added-large-files
         args: ["--maxkb=500"]
@@ -12,28 +18,29 @@ repos:
       - id: debug-statements
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.5.5
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
-      - id: ruff-format
 
-  - repo: https://github.com/psf/black
-    rev: 24.4.2
+  - repo: https://github.com/psf/black-pre-commit-mirror
+    rev: 26.12.0
     hooks:
       - id: black
 
   - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
+    rev: 9.0.2
     hooks:
       - id: isort
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.10.1
+  # Runs in the active environment: mypy --strict needs the real dependencies
+  # (torch, fastapi, numpy...), which an isolated hook environment lacks.
+  - repo: local
     hooks:
       - id: mypy
-        additional_dependencies:
-          - pydantic>=2.7
-          - types-pyyaml
-        args: [--config-file=pyproject.toml]
+        name: mypy --strict
+        entry: mypy cortex
+        language: system
+        types: [python]
         files: ^cortex/
+        pass_filenames: false

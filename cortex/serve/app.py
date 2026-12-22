@@ -29,8 +29,14 @@ from prometheus_client import make_asgi_app
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
-from cortex.serve.metrics import ERROR_COUNTER, QUEUE_DEPTH, REQUEST_COUNTER, REQUEST_LATENCY
+from cortex.models.config import PRESETS
+from cortex.serve.metrics import (
+    ERROR_COUNTER,
+    GPU_UTILIZATION,
+    QUEUE_DEPTH,
+    REQUEST_COUNTER,
+    REQUEST_LATENCY,
+)
 from cortex.serve.scheduler import (
     QueueFullError,
     RequestTimeoutError,
@@ -54,7 +60,6 @@ from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
 
-MODELS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
 _tracer = get_tracer("cortex.serve")
 
 
@@ -67,12 +72,14 @@ class ServerSettings(BaseSettings):
     checkpoint: str | None = None  # must exist if set; unset = random weights
     device: str = "auto"
     max_batch: int = 32
+    max_queue: int = 256  # queued requests beyond this get 429
     batch_timeout_ms: float = 0.0  # wait for more requests after draining the queue; 0 = none
     deadline_ms: float = 30.0
     request_timeout_ms: float = 2000.0
     warmup_iters: int = 3
     log_level: str = "INFO"
     input_bin_ms: int = 5  # width of a request time_bin; coarser checkpoints are re-binned
+    use_kernels: bool = False  # fused Triton tokenizer; takes effect on CUDA only
     otel_endpoint: str | None = None
 
 
@@ -89,6 +96,22 @@ def _resolve_device(pref: str) -> torch.device:
     return device
 
 
+async def sample_gpu_utilization(device: torch.device, interval_s: float = 1.0) -> None:
+    """Export NVML GPU utilisation every interval_s, off the request path.
+
+    Each reading is a driver query (milliseconds), so it runs on a thread and
+    never inside a batch. Logs one warning and stops if NVML (pynvml) is unavailable.
+    """
+    while True:
+        try:
+            util = await asyncio.to_thread(torch.cuda.utilization, device)
+        except (ModuleNotFoundError, RuntimeError) as exc:
+            log.warning("gpu_utilization_unavailable", error=repr(exc))
+            return
+        GPU_UTILIZATION.set(float(util))
+        await asyncio.sleep(interval_s)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     s = ServerSettings()
@@ -96,22 +119,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_tracing(endpoint=s.otel_endpoint or None)
     instrument_fastapi(app)
 
-    config = MODELS[s.model]
+    config = PRESETS[s.model].model_copy(update={"use_kernels": s.use_kernels})
     device = _resolve_device(s.device)
     checkpoint = s.checkpoint or None
     model, config, protocol = load_model_with_protocol(config, checkpoint, device)
     time_rebin = rebin_factor(protocol, s.input_bin_ms)
-    worker = InferenceWorker(model, config, device, s.max_batch, time_rebin=time_rebin)
+    worker = InferenceWorker(model, config, device, time_rebin=time_rebin)
     await asyncio.to_thread(worker.warmup, s.warmup_iters)
 
     scheduler = Scheduler(
         worker,
         max_batch_size=s.max_batch,
+        max_queue_size=s.max_queue,
         batch_timeout_ms=s.batch_timeout_ms,
         default_deadline_ms=s.deadline_ms,
         request_timeout_ms=s.request_timeout_ms,
     )
     task = asyncio.create_task(scheduler.run())
+    gpu_sampler = (
+        asyncio.create_task(sample_gpu_utilization(device)) if device.type == "cuda" else None
+    )
 
     def on_exit(t: asyncio.Task[None]) -> None:  # stop routing traffic if the loop dies
         app.state.ready = False
@@ -123,11 +150,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.weights_source = "checkpoint" if checkpoint else "random"
     app.state.input_bin_ms, app.state.token_bin_ms = s.input_bin_ms, s.input_bin_ms * time_rebin
     app.state.ready = True
-    log.info("server_ready", device=str(device), model=s.model, weights=app.state.weights_source)
+    log.info(
+        "server_ready",
+        device=str(device),
+        model=s.model,
+        weights=app.state.weights_source,
+        use_kernels=config.use_kernels,
+    )
 
     yield
 
     app.state.ready = False
+    if gpu_sampler is not None:
+        gpu_sampler.cancel()
     await scheduler.stop()
     # Let the batch in flight finish (its callers get answers), then cancel.
     with contextlib.suppress(TimeoutError):
@@ -263,11 +298,12 @@ async def stream(ws: WebSocket) -> None:
                     ).model_dump()
                 )
                 continue
-            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+            latency_s = time.perf_counter() - t0
+            REQUEST_LATENCY.labels(endpoint="stream").observe(latency_s)
             response = StreamResponse(
                 sequence_number=frame.sequence_number,
                 behavior=result["behavior"],
-                latency_ms=latency_ms,
+                latency_ms=round(latency_s * 1000, 3),
             )
             await ws.send_json(response.model_dump())
     except WebSocketDisconnect:

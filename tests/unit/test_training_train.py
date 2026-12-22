@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +53,20 @@ def test_lr_schedule_zero_warmup_clamped() -> None:
 
 
 # ── Optimizer ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["cortex_xs", "cortex_s", "cortex_m"])
+def test_hydra_configs_build_a_model_config(name: str) -> None:
+    """Every key in configs/model is a CortexConfig field (unknown ones are rejected),
+    and the data config's neuron table follows the model's."""
+    from hydra import compose, initialize_config_dir
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    with initialize_config_dir(config_dir=str(configs), version_base="1.3"):
+        cfg = compose(config_name=name, overrides=["model.per_dim_readout=true"])
+    config = CortexConfig(**OmegaConf.to_container(cfg.model, resolve=True))  # type: ignore[arg-type]
+    assert config.per_dim_readout
+    assert cfg.data.max_neurons == config.max_neurons
 
 
 def test_build_optimizer_uses_config_values() -> None:
@@ -250,12 +263,6 @@ def test_training_loop_loss_decreases_on_overfit(tmp_path: Path) -> None:
     assert train_set_loss() < 0.5 * initial_loss
 
 
-def test_train_state_serializable() -> None:
-    state = TrainState(step=42, epoch=3, best_holdout_r2=0.5)
-    d = asdict(state)
-    assert d == {"step": 42, "epoch": 3, "best_holdout_r2": 0.5}
-
-
 def test_grad_accumulation_counts_optimizer_steps(tmp_path: Path) -> None:
     """max_steps counts optimizer steps, so the LR schedule (built for max_steps)
     runs to completion; each step consumes grad_accum_steps micro-batches."""
@@ -326,6 +333,31 @@ def test_drop_events_keeps_every_element_and_targets() -> None:
     lens = {k: len(v) for k, v in out.items() if k != "behavior"}
     assert len(set(lens.values())) == 1 and lens["neuron_ids"] < 102
     assert drop_events(batch, p=0.0) is batch
+
+
+@pytest.mark.skipif(
+    not (torch.cuda.is_available() or torch.backends.mps.is_available()), reason="no accelerator"
+)
+def test_masking_draws_from_a_cpu_generator_on_an_accelerator() -> None:
+    """The scripts seed CPU generators while batches sit on the accelerator; the
+    draws must work there and match the same draws made on CPU."""
+    from cortex.training.train import drop_events, mask_spikes
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "mps")
+    bidx = torch.arange(200) // 50
+    batch = {
+        "neuron_ids": torch.arange(200) % 37,
+        "time_bins": torch.arange(200) % 12,
+        "values": torch.ones(200, dtype=torch.long),
+        "batch_indices": bidx,
+        "behavior": torch.zeros(4, 2),
+    }
+    on_device = {k: v.to(device) for k, v in batch.items()}
+    for fn in (lambda b, g: drop_events(b, 0.3, g), lambda b, g: mask_spikes(b, 0.3, g)[0]):
+        ref = fn(batch, torch.Generator().manual_seed(0))
+        out = fn(on_device, torch.Generator().manual_seed(0))
+        for k, v in ref.items():
+            assert torch.equal(out[k].cpu(), v), k
 
 
 def test_mask_spikes_queries_and_targets() -> None:
@@ -412,7 +444,7 @@ def test_masked_spike_pretraining_step_reduces_loss() -> None:
         opt.zero_grad()
         loss.backward()
         opt.step()
-        losses.append(parts["masked_spike_loss"])
+        losses.append(parts["masked_spike_loss"].item())
     assert "behavior_loss" not in parts
     assert np.mean(losses[-5:]) < np.mean(losses[:5])
 
@@ -447,7 +479,7 @@ def test_masked_spike_head_beats_the_bucket_marginal() -> None:
     _, _, targets = mask_spikes(batch, frac=0.15, generator=g.manual_seed(0))
     p = torch.bincount(targets).float() / len(targets)
     marginal_entropy = float(-(p[p > 0] * p[p > 0].log()).sum())
-    assert parts["masked_spike_loss"] < 0.7 * marginal_entropy
+    assert parts["masked_spike_loss"].item() < 0.7 * marginal_entropy
 
 
 # ── Checkpoint selection ───────────────────────────────────────────────────────
@@ -519,6 +551,12 @@ def test_loop_selects_the_step_on_the_holdout_not_val(monkeypatch: pytest.Monkey
     assert result.best_state is not None
     for k, v in snapshots[1].items():
         assert torch.equal(result.best_state[k], v), k
+
+
+def test_loop_raises_when_no_step_is_selected(monkeypatch: pytest.MonkeyPatch) -> None:
+    nan = float("nan")
+    with pytest.raises(RuntimeError, match="no step was selected"):
+        _selection_run(monkeypatch, [nan, nan, nan], [0.9, 0.2, 0.8])
 
 
 def test_loop_without_holdout_keeps_the_last_step(monkeypatch: pytest.MonkeyPatch) -> None:

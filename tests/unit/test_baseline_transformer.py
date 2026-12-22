@@ -11,7 +11,12 @@ import numpy as np
 import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
-from cortex.training.baselines import VanillaTransformer, make_dense_loader, train_transformer
+from cortex.training.baselines import (
+    VanillaTransformer,
+    dense_loader,
+    dense_windows,
+    train_transformer,
+)
 
 
 def _session(seed: int) -> SessionData:
@@ -36,8 +41,8 @@ def _split(split: str, sessions: list[SessionData]) -> NLBDataset:
 
 def test_transformer_baseline_runs_end_to_end() -> None:
     sessions = [_session(seed=12)]
-    train_loader = make_dense_loader(_split("train", sessions), batch_size=8, shuffle=True)
-    val_loader = make_dense_loader(_split("val", sessions), batch_size=8, shuffle=False)
+    train_loader = dense_loader(*dense_windows(_split("train", sessions)), 8, shuffle=True)
+    val_loader = dense_loader(*dense_windows(_split("val", sessions)), 8, shuffle=False)
 
     model, r2 = train_transformer(
         train_loader,

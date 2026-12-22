@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 import torch
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
@@ -85,13 +86,9 @@ def test_loop_logs_to_wandb_when_run_provided(tmp_path: Path) -> None:
     assert any("train/lr" in keys for keys in log_keys)
 
 
-def test_log_checkpoint_artifact_is_noop_when_wandb_off(tmp_path: Path) -> None:
-    """A None wandb_run must not raise or attempt any I/O."""
-    (tmp_path / "checkpoint.pt").write_bytes(b"\x00")
-    _log_checkpoint_artifact(None, tmp_path, name="best")  # no exception
-
-
-def test_log_checkpoint_artifact_uploads_directory(tmp_path: Path) -> None:
+def test_log_checkpoint_artifact_uploads_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (tmp_path / "checkpoint.pt").write_bytes(b"\x00")
 
     artifact = MagicMock()
@@ -103,11 +100,8 @@ def test_log_checkpoint_artifact_uploads_directory(tmp_path: Path) -> None:
 
     fake_wandb = types.ModuleType("wandb")
     fake_wandb.Artifact = MagicMock(return_value=artifact)  # type: ignore[attr-defined]
-    sys.modules["wandb"] = fake_wandb
-    try:
-        _log_checkpoint_artifact(wandb_run, tmp_path, name="best")
-    finally:
-        del sys.modules["wandb"]
+    monkeypatch.setitem(sys.modules, "wandb", fake_wandb)
+    _log_checkpoint_artifact(wandb_run, tmp_path, name="best")
 
     fake_wandb.Artifact.assert_called_once_with(name="run-name-best", type="model")  # type: ignore[attr-defined]
     artifact.add_dir.assert_called_once_with(str(tmp_path))

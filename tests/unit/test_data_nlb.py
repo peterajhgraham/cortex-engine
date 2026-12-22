@@ -37,6 +37,24 @@ def test_bin_spikes_excludes_out_of_range() -> None:
     assert counts.sum() == 2
 
 
+def test_bin_spikes_match_histogram_on_bin_edges() -> None:
+    """Spikes on, just beside and beyond the edges land where np.histogram puts
+    them (it binned the committed results), including the closed last edge."""
+    rng = np.random.default_rng(0)
+    for t0, bs, n in ((0.0, 0.005, 40), (-3.7, 0.001, 25), (12.345, 0.05, 7)):
+        edges = t0 + np.arange(n + 1) * bs
+        spikes = np.concatenate(
+            [
+                rng.choice(edges, 30),
+                rng.uniform(edges[0] - bs, edges[-1] + bs, 50),
+                np.nextafter(edges[[0, -1]], -np.inf),
+                np.nextafter(edges[[0, -1]], np.inf),
+            ]
+        )
+        expected = np.histogram(spikes, bins=edges)[0]
+        np.testing.assert_array_equal(bin_spikes(spikes, n, bs, t0), expected)
+
+
 def test_bin_spikes_rejects_invalid_args() -> None:
     with pytest.raises(ValueError):
         bin_spikes(np.array([0.0]), n_bins=0, bin_size_s=0.01)
@@ -142,9 +160,9 @@ def test_sliding_window_splits_share_train_statistics() -> None:
     a, b = (
         NLBDataset([session], split, 5, 200, 25, 8, holdout_frac=0.25) for split in ("train", "val")
     )
-    np.testing.assert_array_equal(a._behavior_mean, b._behavior_mean)
+    np.testing.assert_array_equal(a.behavior_mean, b.behavior_mean)
     rows = np.concatenate([session.behavior[s : s + 200] for s in (0, 408, 816, 1224)])
-    np.testing.assert_allclose(a._behavior_mean, rows.mean(0), rtol=1e-5)
+    np.testing.assert_allclose(a.behavior_mean, rows.mean(0), rtol=1e-5)
 
 
 def test_sliding_window_token_bins_coarsen_time_not_counts() -> None:
@@ -229,7 +247,7 @@ def test_dataset_neuron_offset_applied_across_sessions() -> None:
 
     seen_max_per_session = {0: 0, 1: 0}
     for win_idx in range(len(ds)):
-        session_idx, _, _ = ds._windows[win_idx]
+        session_idx, _, _ = ds.windows[win_idx]
         item = ds[win_idx]
         if item["neuron_ids"].numel() > 0:
             seen_max_per_session[session_idx] = max(
@@ -357,7 +375,7 @@ def test_trial_aligned_default_window_is_causal() -> None:
     src = _trial_source(onsets, ["train", "train", "train"])
     ds = TrialAlignedDataset(src, "train", window_ms=600)
     assert ds.causal
-    for (start, end), onset in zip(ds._windows, onsets, strict=True):
+    for (start, end), onset in zip(ds.windows, onsets, strict=True):
         assert end * 0.005 <= onset + 1e-9  # last input bin ends at/before the target
         assert end - start == 120
 
@@ -367,12 +385,12 @@ def test_trial_aligned_window_positions() -> None:
 
     src = _trial_source([2.0], ["train"])
     causal = TrialAlignedDataset(src, "train", window_ms=600)
-    assert causal._windows == [(400 - 120, 400)]  # ends at onset bin 400
+    assert causal.windows == [(400 - 120, 400)]  # ends at onset bin 400
     legacy = TrialAlignedDataset(src, "train", window_ms=600, post_target_ms=500)
     assert not legacy.causal
-    assert legacy._windows == [(400 - 20, 400 + 100)]  # -100 .. +500 ms
+    assert legacy.windows == [(400 - 20, 400 + 100)]  # -100 .. +500 ms
     shifted = TrialAlignedDataset(src, "train", window_ms=600, target_offset_ms=250)
-    assert shifted._windows == [(450 - 120, 450)]
+    assert shifted.windows == [(450 - 120, 450)]
 
 
 def test_trial_aligned_target_uses_timestamp_and_split() -> None:
@@ -381,7 +399,7 @@ def test_trial_aligned_target_uses_timestamp_and_split() -> None:
     src = _trial_source([2.0, 3.0, 5.0], ["train", "val", "train"])
     ds = TrialAlignedDataset(src, "train", window_ms=600)
     assert len(ds) == 2
-    raw = ds._targets_normalized * ds._behavior_std + ds._behavior_mean
+    raw = ds.targets_normalized * ds.behavior_std + ds.behavior_mean
     np.testing.assert_allclose(raw[:, 0], [2.0, 5.0], atol=1e-3)  # vel == time
 
 
@@ -426,13 +444,13 @@ def test_trial_aligned_multiple_offsets_per_trial() -> None:
     assert ds.trial_ids == [0, 0, 0, 1, 1, 1]
     assert ds.offsets_ms == [-100, 0, 250, -100, 0, 250]
     # every window stays causal: it ends at its own target time
-    for (start, end), trial, off in zip(ds._windows, ds.trial_ids, ds.offsets_ms, strict=True):
+    for (start, end), trial, off in zip(ds.windows, ds.trial_ids, ds.offsets_ms, strict=True):
         assert end == int((src.trial_onsets_s[trial] + off / 1000) / 0.005)
         assert end - start == 120
     # each offset is z-scored on its own: two trials per offset -> targets are +-1
-    np.testing.assert_allclose(np.abs(ds._targets_normalized), 1.0, atol=1e-4)
+    np.testing.assert_allclose(np.abs(ds.targets_normalized), 1.0, atol=1e-4)
     # reported stats are those of the reference (first) offset: vel == time
-    np.testing.assert_allclose(ds._behavior_mean[0], (1.9 + 3.9) / 2, atol=1e-3)
+    np.testing.assert_allclose(ds.behavior_mean[0], (1.9 + 3.9) / 2, atol=1e-3)
 
 
 def test_unlabeled_windows_never_touch_excluded_trials() -> None:
@@ -450,6 +468,16 @@ def test_unlabeled_windows_never_touch_excluded_trials() -> None:
     assert sample["behavior"].shape == (2,) and len(sample["neuron_ids"]) > 0
 
 
+def test_trial_aligned_rejects_a_reference_offset_it_does_not_sample() -> None:
+    from cortex.data.nlb import TrialAlignedDataset
+
+    src = _trial_source([2.0, 4.0], ["train", "train"])
+    with pytest.raises(ValueError, match="reference_offset_ms"):
+        TrialAlignedDataset(
+            src, "train", window_ms=600, target_offset_ms=[-50, 50], reference_offset_ms=0
+        )
+
+
 def test_val_normalisation_unchanged_by_train_offsets() -> None:
     """Training windows at extra offsets must not change how val is scaled."""
     from cortex.data.nlb import TrialAlignedDataset
@@ -459,8 +487,8 @@ def test_val_normalisation_unchanged_by_train_offsets() -> None:
     jittered = TrialAlignedDataset(
         src, "train", window_ms=600, target_offset_ms=[-50, 0, 50], reference_offset_ms=0
     )
-    np.testing.assert_allclose(jittered._behavior_mean, plain._behavior_mean)
-    np.testing.assert_allclose(jittered._behavior_std, plain._behavior_std)
+    np.testing.assert_allclose(jittered.behavior_mean, plain.behavior_mean)
+    np.testing.assert_allclose(jittered.behavior_std, plain.behavior_std)
 
 
 def test_token_bins_coarsen_time_but_keep_counts() -> None:

@@ -10,9 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       torch:
-        description: "torch version to install (blank: latest CPU wheel)"
+        description: "torch version to install (blank: the constraints.txt pin)"
         required: false
         default: ""
+
+permissions:
+  contents: read
 
 jobs:
   e20:
@@ -26,18 +29,29 @@ jobs:
       REF: benchmarks/training/experiments/cortex_xs_e20_pd_lat32l2_s1000_seed0_train.json
       OUT: /tmp/repro
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      # Python and package versions of the environment behind the committed run.
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
-      - name: Install (CPU torch wheel)
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - name: Install (CPU torch wheel, constraints.txt)
+        # 2.16.0+cpu from the CPU index satisfies the torch==2.16.0 pin.
+        env:
+          TORCH: ${{ inputs.torch }}
         run: |
-          pip install --upgrade pip
-          pip install --index-url https://download.pytorch.org/whl/cpu "torch${{ inputs.torch && format('=={0}', inputs.torch) || '' }}"
-          pip install -e .
+          if [ -n "$TORCH" ]; then
+            sed "s/^torch==.*/torch==$TORCH/" constraints.txt > "$RUNNER_TEMP/constraints.txt"
+          else
+            cp constraints.txt "$RUNNER_TEMP/constraints.txt"
+          fi
+          pip install -c "$RUNNER_TEMP/constraints.txt" \
+            --extra-index-url https://download.pytorch.org/whl/cpu -e ".[train]"
       - name: Cache MC_Maze
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/000128
           key: mc-maze-000128-v1
@@ -48,10 +62,7 @@ jobs:
           lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core'
           python -c "import torch, numpy; print('torch', torch.__version__, '| numpy', numpy.__version__, '| threads', torch.get_num_threads())"
       - name: Train e20 seed 0
-        run: |
-          python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
-            --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 \
-            --device cpu --token-bin-ms 50 --seed 0 --tag repro --out-dir "$OUT"
+        run: make train-xs DEVICE=cpu SEED=0 TOKEN_BIN_MS=50 TAG=repro OUT_DIR="$OUT"
       - name: Compare with the committed run
         run: |
           python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -72,7 +83,7 @@ jobs:
           print(f"first differing loss-log step: {first}")
           sys.exit(0 if all(same.values()) else 1)
           EOF
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e20-seed0-x86

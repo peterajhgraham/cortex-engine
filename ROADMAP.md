@@ -34,11 +34,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
-
-| PR | What | Blocks |
-|---|---|---|
-| #36 | Repo cleanup: bug fixes, dead code, comments, packaging, CI, Docker/Helm, docs, A10 list; committed results reproduce bit for bit (#35, the sliding-window recipe, merged) | nothing |
+**In flight (open PRs):** none (#35, the sliding-window recipe, and #36, the repo cleanup, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
@@ -70,53 +66,104 @@ creates it, and CPU work carries on. Before the session, check that the list is
 complete, ordered and runnable top to bottom.
 
 Why an A10: the latency target is "p99 under 30 ms for Cortex-S on a single A10",
-and the Triton kernels only run on NVIDIA GPUs. The earlier A10 serving and kernel
-numbers are superseded (serving skipped the scheduler; kernels were compared with an
-eager reference instead of SDPA), and the serving code has changed since (batch
-timeout default 0, streaming cache removed).
+and the Triton kernels only run on NVIDIA GPUs. The earlier A10 serving numbers are
+superseded (the harness skipped the scheduler), and the serving code has changed
+since (batch timeout default 0, streaming cache removed). The kernel rows were
+measured against SDPA / cuBLAS on an A10 in 2026-05, on older code, and only their
+"27×" headline (against an eager reference) is superseded; the rerun refreshes them
+and fills `sdpa_masked_ms`.
 
-The session, top to bottom (the box needs git-lfs and push access to the repo):
+The session, top to bottom (the box needs git-lfs, Python 3.12, docker with
+nvidia-container-toolkit, a driver for CUDA 13, and push access to the repo):
 
 ```bash
 # Setup
+git lfs install                        # before the clone, so the new Cortex-M weights are stored in LFS
 git clone https://github.com/peterajhgraham/cortex-engine.git && cd cortex-engine
-make checkpoints                       # trained weights from git-lfs
-make dev-install
+make checkpoints                       # trained weights from git-lfs; the load tests serve Cortex-S
+python3.12 -m venv .venv && . .venv/bin/activate     # constraints.txt pins wheels for Python 3.12
+pip install -c constraints.txt -e ".[dev,train]"     # the committed runs' versions; torch is the CUDA build here
 make data                              # MC_Maze, ~690 MB; Cortex-M training needs it
 git config user.name "Peter Alexander 捷虎 Graham" && git config user.email peterajhgraham@gmail.com
 git switch -c a10-session
 mkdir -p benchmarks/serving/a10
 nvidia-smi -L | tee benchmarks/serving/a10/gpu.txt     # the GPU name for every result
+nvidia-smi --query-gpu=driver_version --format=csv,noheader | tee -a benchmarks/serving/a10/gpu.txt
+# Fails if the driver is too old for torch's CUDA build (torch 2.16.0 from PyPI: CUDA 13).
+python -c "import torch, triton; assert torch.cuda.is_available(); print('torch', torch.__version__, 'cuda', torch.version.cuda, 'triton', triton.__version__)" \
+    | tee -a benchmarks/serving/a10/gpu.txt
+# The shipped Cortex-S: 50 ms tokens, so requests take the production re-binning path.
+CKPT=benchmarks/training/cortex_s_tok50_seed0_final.pt
 
-# 1. Scheduler p99 against the 30 ms SLO, and GPU utilisation at peak
-python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c8.md
-nvidia-smi dmon -s u > benchmarks/serving/a10/gpu_util_c32.txt & DMON=$!
-python scripts/load_test.py --compare --model s --concurrency 32 --requests 2000 \
-    --output benchmarks/serving/a10/cortex_s_c32.md
-kill $DMON
-
-# 2. Batch timeout 0 (default, chosen on CPU) vs 5 ms
-python scripts/load_test.py --model s --concurrency 32 --requests 2000 --batch-timeout-ms 0 \
-    --output benchmarks/serving/a10/cortex_s_c32_bt0.md
-python scripts/load_test.py --model s --concurrency 32 --requests 2000 --batch-timeout-ms 5 \
-    --output benchmarks/serving/a10/cortex_s_c32_bt5.md
-
-# 3. Batch-1 latency (replaces the superseded ~3.9 ms forward)
-python scripts/load_test.py --compare --model s --concurrency 1 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c1.md
-
-# 4. Kernel sweeps against SDPA / cuBLAS (fills the sdpa_masked_ms column)
-make bench-kernels
-
-# 5. Triton correctness tests (no CI runner covers them; item 7)
+# 1. Correctness on CUDA, before any sweep. Triton tests, including the model-level
+#    use_kernels path and the bucketed autotune key (no CI runner covers them; item 7):
 make test-gpu 2>&1 | tee benchmarks/kernels/test_gpu_a10.log
+# Masked-spike pretraining, aux loss and event dropout on CUDA (fixed and checked on MPS only):
+python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --per-dim-readout \
+    --max-steps 20 --warmup-steps 5 --eval-every 10 --pretrain-steps 20 --spike-loss-weight 0.1 \
+    --event-dropout 0.1 --device cuda --token-bin-ms 50 --tag a10_masked --out-dir /tmp/a10_masked
+# use_kernels: training takes the differentiable PyTorch path (embeddings get gradients),
+# inference takes the fused kernel with the same output:
+python -c "import torch; from cortex.models import CortexModel; from cortex.models.config import CORTEX_XS; m = CortexModel(CORTEX_XS.model_copy(update={'use_kernels': True})).cuda().train(); n, t, v = (torch.randint(1, 8, (256,), device='cuda') for _ in range(3)); b = torch.arange(256, device='cuda') // 64; m(n, t, v, b)['behavior'].sum().backward(); assert m.tokenizer.neuron_emb.weight.grad.abs().sum() > 0; m.eval(); x = torch.no_grad()(lambda: m(n, t, v, b)['behavior'])(); m.tokenizer.use_kernels = False; y = torch.no_grad()(lambda: m(n, t, v, b)['behavior'])(); torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5); print('ok')"
 
-# 6. Cortex-M, never trained (Phase 1: all three sizes train to convergence)
-make train-m
+# 2. Kernel sweeps against SDPA / cuBLAS (fills the sdpa_masked_ms column)
+make bench-kernels
+# Autotune runs once per power-of-two event-count bucket: new counts must not re-tune
+# (max per-call time well under 1 ms, not tens of ms).
+python -c "import time,torch; from cortex.kernels.tokenizer import fused_tokenizer as f; d='cuda'; t=[torch.randn(n,512,device=d) for n in (512,1024,16)]; [f(*t,*(torch.randint(0,16,(e,),device=d) for _ in range(3))) for e in (600,1200,2400,4800,9600,19200)]; torch.cuda.synchronize(); ts=[]; [ (torch.cuda.synchronize(), s:=time.perf_counter(), f(*t,*(torch.randint(0,16,(e,),device=d) for _ in range(3))), torch.cuda.synchronize(), ts.append((time.perf_counter()-s)*1e3)) for e in range(513,19000,97)]; print(f'max {max(ts):.3f} ms over {len(ts)} new E values')" \
+    | tee benchmarks/kernels/autotune_buckets_a10.txt
 
-# Ship the results
-git add benchmarks/ && git commit -m "[a10] GPU session results" && git push -u origin a10-session
+# 3. Scheduler p99 against the 30 ms SLO, and its gain over the naive baseline
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c8.md
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
+    --output benchmarks/serving/a10/cortex_s_c32.md
+
+# 4. Batch timeout 0 (default, chosen on CPU) vs 5 ms. GPU utilisation at peak is
+#    traced, with timestamps, over the scheduler-only run: --compare above spends
+#    half its time in the naive baseline.
+nvidia-smi dmon -s u -o DT > benchmarks/serving/a10/gpu_util_c32.txt & DMON=$!
+python scripts/load_test.py --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
+    --batch-timeout-ms 0 --output benchmarks/serving/a10/cortex_s_c32_bt0.md
+kill $DMON
+python scripts/load_test.py --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
+    --batch-timeout-ms 5 --output benchmarks/serving/a10/cortex_s_c32_bt5.md
+# Fused tokenizer in the serving path (CORTEX_USE_KERNELS); compare with cortex_s_c32_bt0.
+python scripts/load_test.py --model s --checkpoint $CKPT --use-kernels --concurrency 32 --requests 2000 \
+    --output benchmarks/serving/a10/cortex_s_c32_kernels.md
+
+# 5. Batch-1 latency (replaces the old ~3.9 ms per-request figure)
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c1.md
+# The first request after /ready is warm (warmup runs real forward passes), and the GPU
+# gauges are exported (utilisation sampled off the request path; total memory for the
+# HighGPUMemory alert).
+CORTEX_DEVICE=cuda CORTEX_MODEL=s CORTEX_CHECKPOINT=$CKPT uvicorn cortex.serve.app:app --port 8080 & SERVER=$!
+until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
+{ python scripts/load_test.py --url http://localhost:8080 --requests 1 --concurrency 1
+  curl -s localhost:8080/metrics/ | grep -E '^cortex_gpu_(utilization_percent|memory_total_bytes|memory_used_bytes)'
+} 2>&1 | tee benchmarks/serving/a10/cold_start.txt
+kill $SERVER
+
+# 6. First CUDA section profile, written beside (not over) the MPS baseline_report.md
+python scripts/profile_inference.py --device cuda --out-dir benchmarks/profiling/cuda
+
+# 7. CUDA serving image (needs docker + nvidia-container-toolkit): sees the GPU, passes
+#    /ready, and its size goes into gpu.txt
+docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . \
+    && docker run -d --name ce --gpus all -p 8080:8080 cortex-engine:cuda \
+    && until curl -sf localhost:8080/ready; do sleep 2; done \
+    && docker exec ce python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())" \
+    && docker images cortex-engine:cuda --format '{{.Size}}' | tee -a benchmarks/serving/a10/gpu.txt
+docker rm -f ce
+
+# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence)
+make train-m DEVICE=cuda
+
+# Ship the results (benchmark JSON and the new checkpoint are not git-ignored)
+git add benchmarks/ && git status --short
+git lfs status | grep cortex_m_        # must say (LFS: ...), not (Git: ...)
+git commit -m "[a10] GPU session results" && git push -u origin a10-session
 ```
 
 Back on the Mac, after merging the session branch: `make eval` scores Cortex-M with
@@ -140,72 +187,55 @@ BENCHMARKS.md row from "pending" to "measured" with a link to its report.
 
 ## 2. Close the gap to the baselines
 
-**Partly done (2026-11-30, [experiment log](benchmarks/training/experiments/README.md)).**
-Holdout selection plus 50 ms token bins lifted Cortex-XS from 0.617 to
-0.705 ± 0.019 val R² (3 seeds), above the Wiener filter (0.671) on every seed.
-The baselines gain from the same bins (GRU 0.725 ± 0.007, Transformer 0.711), so
-the GRU still leads by about one seed std. Tested and rejected: target-offset
+**Partly done.** Numbers and their history are in the
+[experiment log](benchmarks/training/experiments/README.md); the summary is in
+[`BENCHMARKS.md`](BENCHMARKS.md). In short: holdout selection plus 50 ms token
+bins lifted Cortex-XS above the Wiener filter on every seed, but the baselines
+gain from the same bins and the GRU still leads. The selected recipe since
+2026-12-14 is e20 (`make train-xs`: 32 latents, 2 layers, per-dimension readout,
+1,000 steps), chosen for the best holdout R²; it is level with the full XS
+preset on val with half the parameters. Tested and rejected: target-offset
 jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
-auxiliary masked-spike loss. Cortex-S at 50 ms scores 0.631. A second sweep
-(2026-12-06: weight EMA, fewer latents/layers, learning rate, schedule length,
-refit on all train trials) found no gain in val R² but a cheaper equal model:
-32 latents, 2 layers, 1,000 steps scores 0.704 ± 0.006 with half the
-parameters and ~11× less training time. It also found the main source of seed
-variance: a loss plateau whose escape time depends on the seed. What is left:
+auxiliary masked-spike loss, weight EMA, learning-rate and schedule changes, a
+50 ms hyperparameter sweep of the XS preset, refitting on all train trials, and
+a larger Cortex-S. Done or decided within this item:
 
-- **Early-phase optimisation: done (2026-12-07).** The plateau came from the
-  behaviour head: one shared readout for vx and vy, so the two predictions
-  were tied until attention broke the symmetry. `per_dim_readout` halves the
-  plateau on every seed and stops the all-train refit losing a seed, but val
-  R² is unchanged (0.702 ± 0.007). The gap is generalisation, not
-  optimisation. Since 2026-12-14 this model (e20) is the selected recipe,
-  `make train-xs`: best holdout R², level on val, half the parameters.
-
+- **Early-phase optimisation: done (2026-12-07).** The loss plateau that drove
+  most of the seed variance came from the behaviour head's shared readout for vx
+  and vy. `per_dim_readout` halves the plateau on every seed but leaves val R²
+  unchanged, so the gap is generalisation, not optimisation.
 - **Seed ensembles: done (2026-12-14, [results](benchmarks/training/ensemble_causal.md)).**
-  Averaging 3 seeds lifts every model and Cortex most (4.83 M XS 0.705 → 0.749;
-  GRU 0.725 → 0.741). A paired bootstrap over the 574 val trials shows that no
-  difference between the neural models, ensembled or not, is resolvable: the
-  single-model Cortex − GRU gap (−0.022) has a 95% interval of −0.051 to +0.007.
-  Differences under ~0.03 R² are val-set noise on MC_Maze.
+  Averaging 3 seeds lifts every model and Cortex most. A paired bootstrap over
+  the 574 val trials shows that no difference between the neural models,
+  ensembled or not, is resolvable with one target per trial.
 - **A test set that can resolve the gap: done for sliding windows (2026-12-19,
-  [report](benchmarks/training/sliding_window.md)).** One target per trial
-  cannot decide the phase-1 goal ("beat all three baselines"). Scoring every
-  50 ms of the same 574 val trials (33,650 targets) can: the paired 95%
-  intervals over val trials are about ±0.005 wide. On that protocol, with its
-  recipe chosen on the holdout (2026-12-21), Cortex (0.886) beats the Wiener
-  filter by 0.31 and the Transformer by 0.008 [0.004, 0.012], and trails the
-  GRU by 0.013 [0.009, 0.017], with every interval excluding 0. The per-bin
+  [report](benchmarks/training/sliding_window.md)).** Scoring every 50 ms of the
+  same val trials gives intervals narrow enough to rank models. With its recipe
+  chosen on the holdout (2026-12-21), Cortex beats the Wiener filter and the
+  Transformer and trails the GRU, every interval excluding 0. The per-bin
   protocol below is the trial-aligned version of the same idea.
-- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
-  inductive bias the GRU has and a set of latents lacks; narrower token
-  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
-  judged against the noise level above.
+- **Hyperparameters for 50 ms tokens: done (2026-12-14, [log](benchmarks/training/experiments/README.md#50-ms-hyperparameter-sweep-2026-12-14-cpu)).**
+  No setting beat the default by more than seed noise on the holdout, and every
+  one scored lower on val. This tuned the 4.83 M preset; e20 came from the
+  separate 2026-12-06 sweep.
+- **Multi-session data, Tier A: done, no gain ([log](benchmarks/training/experiments/README.md#multi-session-pretraining-tier-a-2026-12)).**
+  Pretrained arms tie or trail training from scratch, also with 10% and 25% of
+  the labels, and an unseen session fine-tuned from the Tier A trunk is worse
+  than training from scratch. Tiers B and C of
+  [the design](docs/multi_session_pretraining.md) need a GPU and a larger
+  download; not worth a GPU yet.
+
+Open:
 
 - **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
   trial rather than one point at onset. The one cheap version of this tested
-  (±50 ms target jitter) hurt, because the extra targets are at other movement phases;
-  a per-time-step readout (one behavior query per output bin) is the real version.
-- **Hyperparameters for 50 ms tokens.** Swept on CPU (2026-12-14, 3 seeds each,
-  [log](benchmarks/training/experiments/README.md)): learning rate 1e-4 / 1e-3,
-  4,000 steps, 32 / 64 latents, 3 layers. None beat the default by more than seed
-  noise on the holdout (best: lr 1e-4, 0.699 ± 0.049 vs 0.692) and every one has a
-  lower val score (0.662–0.682 vs 0.695 on the same machine). This tuned the 4.83 M
-  preset; e20 above came from the separate 2026-12-06 sweep.
-- **Multi-session data.** Tier A (five NLB sessions, CPU) is done and gave no
-  gain: pretrained arms tie or trail training from scratch, also at 10% and 25%
-  of the labels ([log](benchmarks/training/experiments/README.md)). Tiers B and C
-  of [the design](docs/multi_session_pretraining.md) need a GPU and a larger
-  download; not worth a GPU yet: an unseen session fine-tuned from the Tier A trunk
-  is worse than training from scratch (0.654 vs 0.695; 0.320 vs 0.471 at 10%
-  of labels), with masked-spike, supervised and early-stopped neuron fitting alike.
-
-## 3. Masked-spike self-supervision
-
-Implemented: real `MaskedSpikeHead` (queries = neuron + time embeddings, query
-residual), `mask_spikes`, and `--pretrain-steps` / `--spike-loss-weight` in
-`scripts/train_benchmark.py`, on unlabelled windows that exclude every val/test
-trial. It trains (loss 1.00 → ~0.85) but gives no decoding gain on one session
-(item 2), and across five NLB sessions it does not either (item 2).
+  (±50 ms target jitter) hurt, because the extra targets are at other movement
+  phases; a per-time-step readout (one behavior query per output bin) is the real
+  version.
+- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
+  inductive bias the GRU has and a set of latents lacks; narrower token
+  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
+  judged with paired intervals, not single seeds.
 
 ## 4. Serving latency at batch 1–8
 
@@ -213,27 +243,6 @@ At serving shapes, launch overhead rather than FLOPs is the cost, which is why e
 Triton kernel loses to vendor libraries there. Try `torch.compile(mode="reduce-overhead")` /
 CUDA graphs with bucketed event counts before writing more kernels. A pipelined
 scheduler (form batch N+1 while batch N runs) would give the CUDA streams something to overlap.
-
-## 5. Streaming latency outside the model
-
-**Streaming cache: removed (2026-11-30, [profile](benchmarks/profiling/stream_cache.md)).**
-On real MC_Maze streams through the Cortex-XS checkpoint, the tokenizer is 0.7% of the batch-1
-forward and cross-attention K/V projection is 2.6%. Tokens use window-relative time bins, so a
-spike's K/V changes when the window slides. Only 21.5% of tokens repeat from the previous window.
-An exact precomputed K/V table (25.7 MB, every lookup a hit) saves 0.25–0.35 ms of 10 ms, about 1%
-of the 30 ms `/stream` round trip. The cache, its tests, its two gauges and their dashboard panels
-are gone.
-
-The same run showed where `/stream` time actually goes. Both follow-ups are closed
-(2026-12-05, [serving results](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)):
-
-- **Batch timeout: default now 0.** `batch_timeout_ms=0` used to disable batching entirely
-  (a bug: queued requests were left behind). With that fixed, 0 beats the old 5 ms everywhere
-  it was measured on CPU: the `/stream` round trip falls from about 19 ms to 14 ms, and Cortex-XS
-  throughput at c=8 rises from 147–157 to 173–185 req/s.
-- **In-server worker time** is CPU intra-op threads waking up between paced frames (12 ms paced
-  against 7 ms back-to-back, in or out of the server). It is not a scheduler or event-loop problem,
-  and no thread setting fixed it.
 
 ## 6. True INT8 matmul
 
@@ -246,3 +255,23 @@ W8A8 accuracy is now measurable through fake-quantization
 GitHub Actions runs lint, mypy --strict, and the CPU suite, including the serving
 integration tests and a two-process sharded-checkpoint test. The Triton correctness
 tests still have no continuous coverage; they need a self-hosted CUDA runner.
+
+## Closed
+
+Kept here, under their original numbers, so references to them still resolve.
+
+### 3. Masked-spike self-supervision
+
+Implemented (`MaskedSpikeHead` with a query residual, `mask_spikes`,
+`--pretrain-steps` / `--spike-loss-weight` in `scripts/train_benchmark.py`, on
+unlabelled windows that exclude every val/test trial). It trains but gives no
+decoding gain on one session or across five NLB sessions (item 2).
+
+### 5. Streaming latency outside the model
+
+Closed 2026-12-05. The streaming embedding cache was removed: tokens use
+window-relative time bins, so a spike's K/V changes when the window slides, and
+even an exact K/V table saves too little to matter
+([profile](benchmarks/profiling/stream_cache.md)). The default batch timeout is now
+0 after a batching bug was fixed, and the remaining in-server worker time is a CPU
+thread wake-up artefact ([serving results](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)).

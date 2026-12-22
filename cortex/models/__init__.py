@@ -1,4 +1,4 @@
-"""Model architectures: tokenizer, Perceiver encoder, decoder heads, baselines."""
+"""Cortex model: spike tokenizer, Perceiver encoder, decoder heads, checkpoint loading."""
 
 from cortex.models.config import CortexConfig
 from cortex.models.cortex import CortexModel

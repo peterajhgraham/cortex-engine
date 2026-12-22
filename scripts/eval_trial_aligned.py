@@ -1,4 +1,5 @@
-"""Trial-aligned evaluation on MC_Maze: Wiener baselines and (optionally) Cortex-S.
+"""Trial-aligned evaluation on MC_Maze: Wiener baselines, optionally GRU / Transformer
+baselines, and any number of Cortex checkpoints.
 
 Protocol (default, causal)
 --------------------------
@@ -19,7 +20,7 @@ on the train split (never on val):
                 for a model that sees spike timing.
 
 Usage:
-    python scripts/eval_trial_aligned.py [--checkpoint PATH] [--legacy-acausal]
+    python scripts/eval_trial_aligned.py [--checkpoint PATH ...] [--legacy-acausal]
 """
 
 from __future__ import annotations
@@ -35,24 +36,37 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events, rebin
-from cortex.models.config import CORTEX_S, config_from_checkpoint
-from cortex.training.baselines import WienerFilter, history_features, ridge_cv
-from cortex.training.eval import r2_score, r2_score_per_dim
+from cortex.data.nlb import (
+    MC_MAZE_NWB,
+    TrialAlignedDataset,
+    build_trial_aligned_datasets,
+    collate_events,
+)
+from cortex.models.config import CORTEX_S
+from cortex.models.cortex import is_lfs_pointer, load_checkpoint_model
+from cortex.training.baselines import (
+    WienerFilter,
+    dense_loader,
+    dense_windows,
+    history_features,
+    ridge_cv,
+    train_gru,
+    train_transformer,
+)
+from cortex.training.eval import evaluate, r2_score, r2_score_per_dim
 from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 configure_logging(level="INFO", json=False)
 log = get_logger(__name__)
 
-NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 ALPHAS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0, 1e4]
 BIN_MS = 5
 
 
 def _features(ds: TrialAlignedDataset, n_hist: int) -> tuple[torch.Tensor, torch.Tensor]:
     X = np.stack([history_features(ds.window_counts(i), n_hist) for i in range(len(ds))])
-    Y = ds._targets_normalized
+    Y = ds.targets_normalized
     return torch.from_numpy(X), torch.from_numpy(Y)
 
 
@@ -106,14 +120,7 @@ def run_neural_baseline(
     Fixed hyperparameters and epoch count, no early stopping: val is touched
     once per seed, after training, exactly like the Wiener and Cortex rows.
     """
-    from cortex.training.baselines import dense_loader, train_gru, train_transformer
-
-    def dense(ds: TrialAlignedDataset) -> tuple[torch.Tensor, torch.Tensor]:
-        x = np.stack([rebin(ds.window_counts(i), bin_ms // BIN_MS) for i in range(len(ds))])
-        x = x.astype(np.float32)
-        return torch.from_numpy(x), torch.from_numpy(ds._targets_normalized)
-
-    (X_tr, Y_tr), (X_va, Y_va) = dense(train_ds), dense(val_ds)
+    (X_tr, Y_tr), (X_va, Y_va) = (dense_windows(ds, bin_ms // BIN_MS) for ds in (train_ds, val_ds))
     n_neurons = X_tr.shape[2]
     r2s, n_params = [], 0
     for seed in range(seeds):
@@ -159,20 +166,12 @@ def run_cortex(
     val_ds: TrialAlignedDataset, checkpoint: Path, device: torch.device
 ) -> dict[str, Any]:
     """Score one Cortex checkpoint; its architecture comes from the checkpoint itself."""
-    from cortex.models import CortexModel
-    from cortex.models.cortex import load_weights, unwrap_state_dict
-    from cortex.training.eval import evaluate
-
-    state = torch.load(str(checkpoint), map_location=device, weights_only=False)
-    config = config_from_checkpoint(state.get("config"))
-    model = CortexModel(config).to(device)
-    meta = state.get("protocol") if isinstance(state, dict) else None
+    model, config, protocol = load_checkpoint_model(checkpoint, device)
     expected = _protocol_of(val_ds)
-    if meta is not None and {k: meta.get(k) for k in expected} != expected:
-        log.warning("checkpoint_protocol_mismatch", checkpoint=meta, eval=_protocol_of(val_ds))
-    load_weights(model, unwrap_state_dict(state))
+    if protocol and {k: protocol.get(k) for k in expected} != expected:
+        log.warning("checkpoint_protocol_mismatch", checkpoint=protocol, eval=expected)
     view = copy.copy(val_ds)  # score at the token resolution the model was trained with
-    view.token_bin_ms = int((meta or {}).get("token_bin_ms", val_ds.bin_size_ms))
+    view.token_bin_ms = int(protocol.get("token_bin_ms", val_ds.bin_size_ms))
     loader = DataLoader(view, batch_size=64, shuffle=False, collate_fn=collate_events)
     return {
         "model": SIZES.get(config.latent_dim, "Cortex"),
@@ -180,18 +179,12 @@ def run_cortex(
         "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
         "token_bin_ms": view.token_bin_ms,
         "checkpoint": str(checkpoint),
-        "trained_protocol": meta,
+        "trained_protocol": protocol or None,
     }
 
 
-def _is_lfs_pointer(path: Path) -> bool:
-    """A git-lfs pointer file, which a clone holds until `make checkpoints`."""
-    with path.open("rb") as f:
-        return f.read(23) == b"version https://git-lfs"
-
-
 def _has_weights(path: Path) -> bool:
-    return path.exists() and not _is_lfs_pointer(path)
+    return path.exists() and not is_lfs_pointer(path)
 
 
 def _protocol_of(ds: TrialAlignedDataset) -> dict[str, Any]:
@@ -330,12 +323,9 @@ def main() -> None:
     )
 
     device = select_device(preference=args.device)
-    nwb_path = Path(args.data_root) / NWB_REL
+    nwb_path = Path(args.data_root) / MC_MAZE_NWB
     if not nwb_path.exists():
-        raise FileNotFoundError(
-            f"NWB file not found at {nwb_path}. Download with "
-            "`python -c 'from cortex.data.nlb import download_mc_maze; download_mc_maze(\"data\")'`"
-        )
+        raise FileNotFoundError(f"NWB file not found at {nwb_path}; download it with `make data`")
 
     train_ds, val_ds = build_trial_aligned_datasets(
         nwb_path=nwb_path,
@@ -386,16 +376,15 @@ def main() -> None:
         if prev["protocol"] != res["protocol"]:
             raise ValueError("--keep-neural-baselines: previous results used a different protocol")
         for kind in [k for k in prev if k.split("_")[0] in ("gru", "transformer")]:
-            if kind in prev:
-                res[kind] = {
-                    **prev[kind],
-                    "carried_over_from": prev[kind].get("carried_over_from", prev["date"]),
-                }
+            res[kind] = {
+                **prev[kind],
+                "carried_over_from": prev[kind].get("carried_over_from", prev["date"]),
+            }
     res["cortex"] = []
     for ckpt in map(Path, args.checkpoint):
         if not ckpt.exists():
             raise FileNotFoundError(f"checkpoint not found: {ckpt}")
-        if _is_lfs_pointer(ckpt):
+        if is_lfs_pointer(ckpt):
             log.warning("checkpoint_not_fetched", checkpoint=str(ckpt), fix="make checkpoints")
             continue
         res["cortex"].append(run_cortex(val_ds, ckpt, device))

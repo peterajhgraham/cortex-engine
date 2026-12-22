@@ -27,9 +27,9 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 ### Definition of Done
 
 - [ ] All three Cortex sizes (XS, S, M) train to convergence on MC_Maze
-- [ ] Cortex-S beats all three baselines by at least 0.05 R² on hand velocity
+- [ ] The best Cortex size beats all three baselines on R² for hand velocity, on the causal protocol and with the same input binning (the original plan said Cortex-S by at least 0.05; `CLAUDE.md` carries the current wording)
 - [ ] W&B run links pasted into `benchmarks/training/results.md`
-- [ ] `make train-s` produces a checkpoint reproducibly
+- [ ] `make train-xs` / `make train-s` produce checkpoints reproducibly (bit for bit on the same CPU and thread count)
 - [ ] All unit tests pass; integration smoke test passes
 - [ ] mypy --strict passes on the cortex package
 
@@ -39,13 +39,13 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 
 | ID | Task | Files | Status |
 |----|------|-------|--------|
-| 2.1 | Profile baseline inference | `benchmarks/profiling/baseline.md` | done |
+| 2.1 | Profile baseline inference | `benchmarks/profiling/baseline_report.md` | done |
 | 2.2 | Fused tokenizer kernel | `cortex/kernels/tokenizer.py` | done |
 | 2.3 | Sparse cross-attention kernel | `cortex/kernels/sparse_xattn.py` | done |
 | 2.4 | Fused RMSNorm kernel | `cortex/kernels/fused_rmsnorm.py` | done |
-| 2.5 | Kernel benchmarks | `benchmarks/kernels/*.md` | partial (CUDA perf numbers pending) |
+| 2.5 | Kernel benchmarks | `benchmarks/kernels/results.md` | done (A10, 2026-05; rerun in the A10 session) |
 | 2.6 | INT8 calibration | `cortex/quantization/calibrate.py` | done |
-| 2.7 | QuantizedLinear + conversion | `cortex/quantization/quantize.py` | done |
+| 2.7 | QuantizedLinear + conversion | `cortex/quantization/calibrate.py` | done |
 | 2.8 | Quantization benchmark | `benchmarks/quantization/results.md` | done |
 
 ### Definition of Done
@@ -65,7 +65,7 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 | 3.1 | Pydantic API schemas | `cortex/serve/schemas.py` | done |
 | 3.2 | Continuous batching scheduler | `cortex/serve/scheduler.py` | done |
 | 3.3 | Inference worker | `cortex/serve/worker.py` | done |
-| 3.4 | Streaming KV cache | removed: ≤1% of `/stream` latency ([profile](../benchmarks/profiling/stream_cache.md)) | dropped |
+| 3.4 | Streaming KV cache | removed: about 2% of the `/stream` round trip at best ([profile](../benchmarks/profiling/stream_cache.md)) | dropped |
 | 3.5 | FastAPI app | `cortex/serve/app.py` | done |
 | 3.6 | WebSocket streaming endpoint | `cortex/serve/app.py` | done |
 | 3.7 | Load test scripts | `ops/k6/*.js` | done |
@@ -89,7 +89,7 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 | 4.2 | Grafana dashboards | `ops/dashboards/*.json` | done |
 | 4.3 | OpenTelemetry tracing | `cortex/serve/tracing.py` | done |
 | 4.4 | Structured logging | `cortex/utils/logging.py` | done |
-| 4.5 | Alertmanager rules | `ops/docker/alerts.yml` | done |
+| 4.5 | Prometheus alert rules (SLO burn rates and thresholds) | `ops/docker/alerts.yml` | done |
 | 4.6 | Multi-stage Dockerfile | `ops/docker/Dockerfile` | done |
 | 4.7 | docker-compose stack | `ops/docker/docker-compose.yml` | done |
 | 4.8 | Helm chart skeleton | `ops/helm/cortex-engine/` | done |
@@ -111,8 +111,8 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 |----|------|-------|--------|
 | 5.1 | README polish | `README.md` | done |
 | 5.2 | Long-form writeup | `docs/writeup.md` | done |
-| 5.3 | Architecture diagrams | `docs/diagrams/` | partial (ASCII in README; Mermaid deferred) |
-| 5.4 | Demo gif/video | `docs/demo.gif` | deferred (requires CUDA host) |
+| 5.3 | Architecture diagrams | Mermaid in `README.md` and `docs/writeup.md` | done |
+| 5.4 | Demo gif/video | `docs/figures/demo.gif` (`make demo-gif`, recorded on CPU) | done |
 
 ### Definition of Done
 

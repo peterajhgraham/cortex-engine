@@ -39,12 +39,11 @@ from cortex.data.multisession import (
 )
 from cortex.data.nlb import TrialAlignedDataset, collate_events, holdout_trials
 from cortex.models import CortexModel
-from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
+from cortex.models.config import PRESETS
 from cortex.training.train import build_scheduler, compute_loss
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
-MODELS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
 BIN_MS = 5
 log = get_logger(__name__)
 
@@ -88,14 +87,14 @@ def evaluate_pretrain(
                 generator=gen,
             )
             for k, v in parts.items():
-                totals[k] = totals.get(k, 0.0) + v
+                totals[k] = totals.get(k, 0.0) + v.item()
             n += 1
     return {f"eval_{k}": v / max(n, 1) for k, v in totals.items()}
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model", choices=MODELS, default="xs")
+    p.add_argument("--model", choices=PRESETS, default="xs")
     p.add_argument("--sessions", default=",".join(TIER_A), help="comma list from SESSIONS")
     p.add_argument("--exclude-mc-maze", action="store_true", help="arm A2': MC_Maze not in mix")
     p.add_argument("--objective", choices=("ssl", "ssl_sup"), default="ssl_sup")
@@ -160,7 +159,7 @@ def main() -> None:
     manifest = build_manifest(sessions, train_w + eval_w)
     assert_manifest_clean(manifest, mc.source)  # refuses to run on any val/test overlap
 
-    config = MODELS[args.model].model_copy(
+    config = PRESETS[args.model].model_copy(
         update={
             "max_neurons": registry.n_units,
             "num_sessions": len(registry.sessions),
@@ -228,8 +227,9 @@ def main() -> None:
         scheduler.step()
         step_ms.append((time.time() - t0) * 1000)
         if step % 100 == 0:
-            loss_log.append({"step": step, "loss": loss.item(), **parts})
-            log.info("pretrain_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
+            values = {k: v.item() for k, v in parts.items()}
+            loss_log.append({"step": step, "loss": loss.item(), **values})
+            log.info("pretrain_step", step=step, **{k: round(v, 4) for k, v in values.items()})
         if step % args.eval_every == 0 or step == args.steps:
             ev_parts = evaluate_pretrain(model, eval_loader, device, behavior_weight)
             eval_log.append({"step": step, **ev_parts})

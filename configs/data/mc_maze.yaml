@@ -1,10 +1,9 @@
-name: mc_maze
 dandiset_id: "000128"
 data_root: ./data
 bin_size_ms: 5
 window_ms: 600
 stride_ms: 50
-max_neurons: 512
+max_neurons: ${model.max_neurons}  # neuron ids must fit the model's embedding table
 token_bin_ms: 5   # time resolution of model tokens (counts summed into bins this wide)
 
 # Splits follow the NWB trials `split` column: a window belongs to the trial its

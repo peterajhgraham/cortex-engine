@@ -13,9 +13,12 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    # `make checkpoints` puts the weights in benchmarks/training/. Serve one with
+    # CORTEX_CHECKPOINT=/app/checkpoints/<file>.pt make docker-up; unset = random weights.
     volumes:
-      - ../../checkpoints:/app/checkpoints:ro
+      - ../../benchmarks/training:/app/checkpoints:ro
     environment:
+      - CORTEX_CHECKPOINT=${CORTEX_CHECKPOINT:-}
       - CORTEX_LOG_LEVEL=INFO
       - CORTEX_DEVICE=auto
       - CORTEX_MAX_BATCH=32
@@ -25,8 +28,9 @@ services:
     depends_on:
       prometheus:
         condition: service_started
+    # /ready, so loadgen (service_healthy) starts only after warmup.
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/ready', timeout=2)"]
       interval: 10s
       timeout: 5s
       start_period: 60s
@@ -42,7 +46,6 @@ services:
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.retention.time=7d"
-      - "--web.enable-remote-write-receiver"
 
   grafana:
     image: grafana/grafana:11.1.0

@@ -19,7 +19,7 @@ References: Pei et al. 2021; https://github.com/neurallatents/nlb_tools
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -34,22 +34,45 @@ log = get_logger(__name__)
 
 Sample = dict[str, torch.Tensor]
 SPLITS = ("train", "val", "test")
+# The MC_Maze train+behavior file, relative to the data root (`make data` puts it under ./data).
+MC_MAZE_NWB = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
+# The flat event fields of a batch, in CortexModel.forward's argument order.
+EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
 
 
 # ── Pure array functions ──────────────────────────────────────────────────────
 
 
-def bin_spikes(
-    spike_times_s: np.ndarray, n_bins: int, bin_size_s: float, t0_s: float = 0.0
+def bin_spike_trains(
+    spike_times_s: Sequence[np.ndarray], n_bins: int, bin_size_s: float, t0_s: float = 0.0
 ) -> np.ndarray:
-    """One unit's spike times -> (n_bins,) int32 counts on [t0, t0 + n_bins * bin_size)."""
+    """Spike times of N units -> (n_bins, N) int32 counts.
+
+    Bin i holds spikes with edges[i] <= t < edges[i + 1], where edges =
+    t0 + arange(n_bins + 1) * bin_size; the last bin also takes a spike at
+    exactly edges[-1]. That is np.histogram's rule on the same edge array, so
+    the counts equal np.histogram's bit for bit (the committed results were
+    binned with it). Searching the edge array instead of dividing by the bin
+    size matters: floor((t - t0) / bin_size) can put a spike that sits on an
+    edge into the neighbouring bin.
+    """
     if bin_size_s <= 0 or n_bins <= 0:
         raise ValueError(f"bin_size_s ({bin_size_s}) and n_bins ({n_bins}) must be positive")
     edges = t0_s + np.arange(n_bins + 1) * bin_size_s
-    # Typed local, not cast(): numpy's stubs type this as ndarray in some
-    # releases and Any in others, and cast() is "redundant" in the former.
-    counts: np.ndarray = np.histogram(spike_times_s, bins=edges)[0].astype(np.int32)
+    counts = np.zeros((n_bins, len(spike_times_s)), np.int32)
+    for unit, times in enumerate(spike_times_s):
+        idx = np.searchsorted(edges, times, side="right") - 1
+        idx[times == edges[-1]] = n_bins - 1
+        rows, n = np.unique(idx[(idx >= 0) & (idx < n_bins)], return_counts=True)
+        counts[rows, unit] = n
     return counts
+
+
+def bin_spikes(
+    spike_times_s: np.ndarray, n_bins: int, bin_size_s: float, t0_s: float = 0.0
+) -> np.ndarray:
+    """One unit's spike times -> (n_bins,) int32 counts (see bin_spike_trains)."""
+    return bin_spike_trains([spike_times_s], n_bins, bin_size_s, t0_s)[:, 0]
 
 
 def bucket_values(counts: np.ndarray, n_buckets: int) -> np.ndarray:
@@ -70,13 +93,32 @@ def events_from_bin_matrix(
     return neuron_idx.astype(np.int64), time_idx.astype(np.int64), values
 
 
+def _window_starts(n_time_bins: int, window_bins: int, stride_bins: int) -> np.ndarray:
+    """Start bin of every full sliding window; the trailing partial window is dropped."""
+    if window_bins <= 0 or stride_bins <= 0:
+        raise ValueError(f"window_bins ({window_bins}) and stride_bins ({stride_bins}) must be > 0")
+    return np.arange(0, max(n_time_bins - window_bins + 1, 0), stride_bins, dtype=np.int64)
+
+
 def build_window_index(
     n_time_bins: int, window_bins: int, stride_bins: int
 ) -> list[tuple[int, int]]:
     """(start, end) of every full sliding window; the trailing partial window is dropped."""
-    if window_bins <= 0 or stride_bins <= 0:
-        raise ValueError(f"window_bins ({window_bins}) and stride_bins ({stride_bins}) must be > 0")
-    return [(s, s + window_bins) for s in range(0, n_time_bins - window_bins + 1, stride_bins)]
+    starts = _window_starts(n_time_bins, window_bins, stride_bins).tolist()
+    return [(s, s + window_bins) for s in starts]
+
+
+def _covered_prefix(spans: Iterable[tuple[int, int]], n_bins: int) -> np.ndarray:
+    """(n_bins + 1,) prefix count of bins inside any [lo, hi) span.
+
+    Window [s, e) touches no span iff prefix[e] == prefix[s].
+    """
+    delta = np.zeros(n_bins + 1, dtype=np.int64)
+    for lo, hi in spans:
+        delta[lo] += 1
+        delta[hi] -= 1
+    covered = np.cumsum(delta)[:-1] > 0
+    return np.concatenate([[0], np.cumsum(covered)])
 
 
 def velocity_on_bin_grid(
@@ -95,17 +137,24 @@ def velocity_on_bin_grid(
         raise ValueError("bin_size_s and n_bins must be positive")
     idx = np.floor((timestamps_s - t0_s) / bin_size_s).astype(np.int64)
     keep = (idx >= 0) & (idx < n_bins) & np.isfinite(values).all(axis=1)
-    sums = np.zeros((n_bins, values.shape[1]))
-    np.add.at(sums, idx[keep], values[keep])
-    counts = np.bincount(idx[keep], minlength=n_bins)[:, None]
+    idx, kept = idx[keep], values[keep]
+    # float64 sums accumulated in sample order (as np.add.at would, but ~4x faster).
+    sums = np.stack(
+        [np.bincount(idx, weights=kept[:, d], minlength=n_bins) for d in range(values.shape[1])],
+        axis=1,
+    )
+    counts = np.bincount(idx, minlength=n_bins)[:, None]
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(counts > 0, sums / counts, np.nan).astype(np.float32)
 
 
-def _sample(
+def make_sample(
     counts: np.ndarray, target: np.ndarray, n_buckets: int, max_neurons: int, offset: int = 0
 ) -> Sample:
-    """One window of spike counts + its normalized target -> model sample."""
+    """One window of spike counts + its normalized target -> model sample.
+
+    `offset` shifts the neuron ids into this session's rows of the shared table.
+    """
     neuron_ids, time_bins, values = events_from_bin_matrix(counts, n_buckets)
     neuron_ids = neuron_ids + offset
     if neuron_ids.size and neuron_ids.max() >= max_neurons:
@@ -125,15 +174,20 @@ def rebin(counts: np.ndarray, factor: int) -> np.ndarray:
     T, N = counts.shape
     if T % factor:
         raise ValueError(f"window of {T} bins does not split into bins of {factor}")
-    # Typed local, not cast(): see bin_spikes.
+    # Typed local, not cast(): numpy's stubs type this as ndarray in some
+    # releases and Any in others, and cast() is "redundant" in the former.
     rebinned: np.ndarray = counts.reshape(T // factor, factor, N).sum(axis=1)
     return rebinned
 
 
-def _zscore_stats(targets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Mean and std (std floored at 1e-6) of (N, D) targets, ignoring rows with NaN."""
+def zscore_stats(targets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """float32 mean and std (std floored at 1e-6) of (N, D) targets, ignoring rows with NaN.
+
+    With no finite rows, or only all-zero ones (nothing labelled, e.g. a
+    session without behaviour), returns mean 0 and std 1: an identity scaling.
+    """
     rows = targets[np.isfinite(targets).all(axis=1)]
-    if not len(rows) or not rows.any():  # nothing labelled (e.g. synthetic tests)
+    if not len(rows) or not rows.any():
         return np.zeros(targets.shape[1], np.float32), np.ones(targets.shape[1], np.float32)
     return rows.mean(0).astype(np.float32), rows.std(0).clip(min=1e-6).astype(np.float32)
 
@@ -161,7 +215,13 @@ class SessionData:
 
 
 def holdout_trials(trial_ids: Sequence[int], seed: int, frac: float) -> set[int]:
-    """The train trials held out for checkpoint selection (same draw in every script)."""
+    """The train trials held out for checkpoint selection.
+
+    The draw depends on the exact trial-id set as well as the seed: scripts
+    that pass the same set and seed hold out the same trials, but any
+    difference in the set (skipped trials, a --train-fraction subset) changes
+    the whole draw.
+    """
     rng = np.random.default_rng(seed)
     trials = sorted(set(trial_ids))
     return set(rng.choice(trials, size=int(len(trials) * frac), replace=False).tolist())
@@ -208,25 +268,25 @@ def sliding_windows(
         labels[k] = "holdout"
     T = len(session.bin_counts)
     trial_of_bin = np.full(T, -1, dtype=np.int64)
-    blocked = np.zeros(T + 1, dtype=np.int64)
+    blocked = []
     for k, (a, b) in enumerate(spans):
         a, b = max(int(a), 0), min(int(b), T)
         trial_of_bin[a:b] = k
         if labels[k] != "train":
-            blocked[a] += 1
-            blocked[b] -= 1
-    # Prefix count of bins inside a non-train trial: window [s, e) is clean if 0.
-    n_blocked = np.concatenate([[0], np.cumsum(np.cumsum(blocked)[:-1] > 0)])
-    labelled = np.isfinite(session.behavior).all(axis=1)
-    out: dict[str, list[tuple[int, int, int]]] = {s: [] for s in (*SPLITS, "holdout")}
-    for start, end in build_window_index(T, window_bins, stride_bins):
-        k = int(trial_of_bin[end - 1])
-        if k < 0 or not labelled[end - 1]:
-            continue
-        split = str(labels[k])
-        if split == "train" and n_blocked[end] - n_blocked[start]:
-            continue
-        out[split].append((start, end, k))
+            blocked.append((a, b))
+    n_blocked = _covered_prefix(blocked, T)
+
+    starts = _window_starts(T, window_bins, stride_bins)
+    ends = starts + window_bins
+    trial = trial_of_bin[ends - 1]
+    keep = (trial >= 0) & np.isfinite(session.behavior[ends - 1]).all(axis=1)
+    starts, ends, trial = starts[keep], ends[keep], trial[keep]
+    split_of = labels[trial]
+    clean = n_blocked[ends] == n_blocked[starts]
+    out: dict[str, list[tuple[int, int, int]]] = {}
+    for split in (*SPLITS, "holdout"):
+        m = (split_of == split) & (clean if split == "train" else True)
+        out[split] = list(zip(starts[m].tolist(), ends[m].tolist(), trial[m].tolist(), strict=True))
     return out
 
 
@@ -237,6 +297,12 @@ class NLBDataset(Dataset[Sample]):
     every labelled bin in the sessions' train trials (holdout included), so all
     splits share one normalisation. `token_bin_ms` coarsens the time axis of
     the model's tokens; window_counts() always returns the native bins.
+
+    Attributes:
+        windows: (session index, start, end) bins of every window, in order
+        trial_ids: (session index, trial index) of every window
+        targets_normalized: (len, D) float32 z-scored targets of every window
+        behavior_mean, behavior_std: (D,) the z-score statistics
     """
 
     def __init__(
@@ -270,9 +336,9 @@ class NLBDataset(Dataset[Sample]):
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
 
-        self._windows: list[tuple[int, int, int]] = []
-        self.trial_ids: list[tuple[int, int]] = []  # (session, trial) of each window
-        train_targets = []
+        self.windows: list[tuple[int, int, int]] = []
+        self.trial_ids: list[tuple[int, int]] = []
+        train_targets, raw_targets = [], []
         for i, s in enumerate(sessions):
             by_split = sliding_windows(
                 s,
@@ -282,44 +348,39 @@ class NLBDataset(Dataset[Sample]):
                 holdout_frac,
                 holdout_seed,
             )
-            self._windows += [(i, a, b) for a, b, _ in by_split[split]]
+            self.windows += [(i, a, b) for a, b, _ in by_split[split]]
             self.trial_ids += [(i, k) for _, _, k in by_split[split]]
+            ends = np.asarray([e for _, e, _ in by_split[split]], dtype=np.int64)
+            raw_targets.append(s.behavior[ends - 1])
             spans, labels = _trial_table(s, split_fractions)
             for (a, b), label in zip(spans, labels, strict=True):
                 if label == "train":
                     train_targets.append(s.behavior[int(a) : int(b)])
-        self._behavior_mean, self._behavior_std = _zscore_stats(
+        self.behavior_mean, self.behavior_std = zscore_stats(
             np.concatenate(train_targets) if train_targets else np.zeros((0, 2), np.float32)
         )
+        raw = np.concatenate(raw_targets) if raw_targets else np.zeros((0, 2), np.float32)
+        self.targets_normalized: np.ndarray = (
+            (raw - self.behavior_mean) / self.behavior_std
+        ).astype(np.float32)
         log.info(
-            "nlb_dataset_built", split=split, n_sessions=len(sessions), n_windows=len(self._windows)
+            "nlb_dataset_built", split=split, n_sessions=len(sessions), n_windows=len(self.windows)
         )
 
     def __len__(self) -> int:
-        return len(self._windows)
+        return len(self.windows)
 
     def window_counts(self, idx: int) -> np.ndarray:
         """(window_bins, N) spike counts of window idx at the native bin size."""
-        session_idx, start, end = self._windows[idx]
+        session_idx, start, end = self.windows[idx]
         return self.sessions[session_idx].bin_counts[start:end]
 
-    @property
-    def _targets_normalized(self) -> np.ndarray:
-        """(len, D) z-scored targets of every window, in order."""
-        if not self._windows:
-            return np.zeros((0, 2), np.float32)
-        raw = np.stack([self.sessions[i].behavior[e - 1] for i, _, e in self._windows])
-        # Typed local, not cast(): see bin_spikes.
-        targets: np.ndarray = ((raw - self._behavior_mean) / self._behavior_std).astype(np.float32)
-        return targets
-
     def __getitem__(self, idx: int) -> Sample:
-        session_idx, start, end = self._windows[idx]
+        session_idx, start, end = self.windows[idx]
         s = self.sessions[session_idx]
-        target = (s.behavior[end - 1] - self._behavior_mean) / self._behavior_std
-        return _sample(
+        return make_sample(
             rebin(s.bin_counts[start:end], self.token_bin_ms // self.bin_size_ms),
-            target,
+            self.targets_normalized[idx],
             self.spike_value_buckets,
             self.max_neurons,
             s.neuron_id_offset,
@@ -372,14 +433,20 @@ class TrialAlignedDataset(Dataset[Sample]):
     sees the future and is kept for comparison only.
 
     Targets are z-scored per offset; behavior_mean / behavior_std report the
-    statistics at reference_offset_ms (default: the first offset). Pass them to
-    the val split so it is normalised like the training windows at that offset.
+    statistics at reference_offset_ms (default: the first offset, and it must
+    be one of the offsets). Pass them to the val split so it is normalised like
+    the training windows at that offset.
     Trials whose window leaves the recording, or whose target falls in a
     velocity gap (> max_target_gap_ms from any sample), are skipped.
     token_bin_ms coarsens the time axis of the model's tokens (counts summed
     into bins of that width); window_counts() always returns the native bins.
     neuron_id_offset places this session's units in a shared multi-session
     embedding table (0 for a single-session model).
+
+    Attributes:
+        windows: (start, end) bins of every sample, in order
+        trial_ids, offsets_ms: source trial index and target offset of every sample
+        targets_normalized: (len, D) float32 z-scored targets
     """
 
     def __init__(
@@ -421,9 +488,12 @@ class TrialAlignedDataset(Dataset[Sample]):
         offsets = (
             [target_offset_ms] if isinstance(target_offset_ms, int) else list(target_offset_ms)
         )
-        self._windows: list[tuple[int, int]] = []
-        self.trial_ids: list[int] = []  # source trial index of each sample
-        self.offsets_ms: list[int] = []  # target offset of each sample
+        ref = offsets[0] if reference_offset_ms is None else reference_offset_ms
+        if behavior_mean is None and ref not in offsets:
+            raise ValueError(f"reference_offset_ms ({ref}) must be one of {offsets}")
+        self.windows: list[tuple[int, int]] = []
+        self.trial_ids: list[int] = []
+        self.offsets_ms: list[int] = []
         targets: list[np.ndarray] = []
         for trial, (onset_s, trial_split) in enumerate(
             zip(source.trial_onsets_s, source.trial_splits, strict=True)
@@ -442,11 +512,11 @@ class TrialAlignedDataset(Dataset[Sample]):
                     source.vel_data, source.vel_timestamps, t_s, max_target_gap_ms / 1000
                 )
                 if start >= 0 and end <= len(source.bin_counts) and target is not None:
-                    self._windows.append((start, end))
+                    self.windows.append((start, end))
                     self.trial_ids.append(trial)
                     self.offsets_ms.append(offset_ms)
                     targets.append(target)
-        if not self._windows:
+        if not self.windows:
             raise ValueError(f"No valid trial windows found for split={split!r}")
 
         raw = np.stack(targets)
@@ -459,27 +529,26 @@ class TrialAlignedDataset(Dataset[Sample]):
             offs = np.asarray(self.offsets_ms)
             mean, std = np.empty_like(raw), np.empty_like(raw)
             for off in np.unique(offs):
-                m, sd = _zscore_stats(raw[offs == off])
+                m, sd = zscore_stats(raw[offs == off])
                 mean[offs == off], std[offs == off] = m, sd
-            ref = offsets[0] if reference_offset_ms is None else reference_offset_ms
-            behavior_mean, behavior_std = _zscore_stats(raw[offs == ref])
-        self._behavior_mean = behavior_mean.astype(np.float32)  # stats at the reference offset
-        self._behavior_std = behavior_std.astype(np.float32)
-        self._targets_normalized = ((raw - mean) / std).astype(np.float32)
+            behavior_mean, behavior_std = zscore_stats(raw[offs == ref])
+        self.behavior_mean = behavior_mean.astype(np.float32)  # stats at the reference offset
+        self.behavior_std = behavior_std.astype(np.float32)
+        self.targets_normalized = ((raw - mean) / std).astype(np.float32)
         log.info("trial_aligned_dataset_built", split=split, n_trials=len(self), causal=self.causal)
 
     def __len__(self) -> int:
-        return len(self._windows)
+        return len(self.windows)
 
     def window_counts(self, idx: int) -> np.ndarray:
         """(window_bins, N) spike counts of trial idx."""
-        start, end = self._windows[idx]
+        start, end = self.windows[idx]
         return self._bin_counts[start:end]
 
     def __getitem__(self, idx: int) -> Sample:
-        return _sample(
+        return make_sample(
             rebin(self.window_counts(idx), self.token_bin_ms // self.bin_size_ms),
-            self._targets_normalized[idx],
+            self.targets_normalized[idx],
             self.spike_value_buckets,
             self.max_neurons,
             self.neuron_id_offset,
@@ -496,30 +565,34 @@ def unlabeled_windows(
 ) -> list[tuple[int, int]]:
     """Sliding (start, end) bin windows for self-supervised pretraining.
 
-    Windows overlapping any trial of `exclude_splits` or any trial index in
-    `exclude_trials` (e.g. the train trials held out for checkpoint selection),
-    plus one window length before it so no window ends inside it either, are
-    dropped, so pretraining never sees evaluation spikes.
+    A window is dropped if it overlaps any trial of `exclude_splits` or any
+    trial index in `exclude_trials` (e.g. the train trials held out for
+    checkpoint selection), or the `window_bins` before such a trial. The
+    padding covers the evaluation inputs: a val/test/holdout sample's window
+    ends inside its trial and can start up to one window length before the
+    trial does. So pretraining never sees an evaluation input spike only when
+    `window_bins` is at least the evaluation window length.
     """
     if source.trial_spans_s is None:
         raise ValueError("source has no trial spans; reload it with load_trial_aligned_source")
-    blocked = np.zeros(len(source.bin_counts) + 1, dtype=np.int64)
+    T = len(source.bin_counts)
     b = bin_size_ms / 1000
     excluded = set(exclude_trials)
-    for trial, ((t0, t1), split) in enumerate(
-        zip(source.trial_spans_s, source.trial_splits, strict=True)
-    ):
-        if split in exclude_splits or trial in excluded:
-            lo = max(int((t0 - source.t0_s) / b) - window_bins, 0)
-            hi = min(int(np.ceil((t1 - source.t0_s) / b)), len(source.bin_counts))
-            blocked[lo] += 1
-            blocked[hi] -= 1
-    free = np.cumsum(blocked)[:-1] == 0  # bin is outside every excluded span
-    good = np.concatenate([[0], np.cumsum(~free)])  # prefix count of blocked bins
+    blocked = [
+        (
+            max(int((t0 - source.t0_s) / b) - window_bins, 0),
+            min(int(np.ceil((t1 - source.t0_s) / b)), T),
+        )
+        for trial, ((t0, t1), split) in enumerate(
+            zip(source.trial_spans_s, source.trial_splits, strict=True)
+        )
+        if split in exclude_splits or trial in excluded
+    ]
+    n_blocked = _covered_prefix(blocked, T)
     return [
         (s, e)
-        for s, e in build_window_index(len(source.bin_counts), window_bins, stride_bins)
-        if good[e] - good[s] == 0
+        for s, e in build_window_index(T, window_bins, stride_bins)
+        if n_blocked[e] == n_blocked[s]
     ]
 
 
@@ -535,17 +608,17 @@ class SpikeWindowDataset(Dataset[Sample]):
         rebin_factor: int = 1,
     ) -> None:
         self._bin_counts = source.bin_counts
-        self._windows = windows
+        self.windows = windows
         self.rebin_factor = rebin_factor
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
 
     def __len__(self) -> int:
-        return len(self._windows)
+        return len(self.windows)
 
     def __getitem__(self, idx: int) -> Sample:
-        start, end = self._windows[idx]
-        return _sample(
+        start, end = self.windows[idx]
+        return make_sample(
             rebin(self._bin_counts[start:end], self.rebin_factor),
             np.zeros(2, np.float32),
             self.spike_value_buckets,
@@ -576,8 +649,8 @@ def build_trial_aligned_datasets(
         source,
         "val",
         bin_size_ms,
-        behavior_mean=train._behavior_mean,
-        behavior_std=train._behavior_std,
+        behavior_mean=train.behavior_mean,
+        behavior_std=train.behavior_std,
         **kwargs,
     )
     return train, val
@@ -588,11 +661,9 @@ def build_trial_aligned_datasets(
 
 def collate_events(batch: list[Sample]) -> Sample:
     """Concatenate variable-length samples into one flat event batch (CortexModel's input)."""
-    keys = ("neuron_ids", "time_bins", "values")
-    out = {k: torch.cat([b[k] for b in batch]) for k in keys}
-    out["batch_indices"] = torch.cat(
-        [torch.full((len(b["neuron_ids"]),), i, dtype=torch.int64) for i, b in enumerate(batch)]
-    )
+    out = {k: torch.cat([b[k] for b in batch]) for k in EVENT_KEYS[:3]}
+    sizes = torch.tensor([len(b["neuron_ids"]) for b in batch])
+    out["batch_indices"] = torch.repeat_interleave(torch.arange(len(batch)), sizes)
     out["behavior"] = torch.stack([b["behavior"] for b in batch])
     for k in ("behavior_mask", "unit_range"):  # per-window extras of multi-session samples
         if k in batch[0]:
@@ -755,7 +826,7 @@ def _read_nwb(
     (the test split) get all-NaN velocity and empty raw arrays.
     """
     units = nwb.units
-    heldin = np.flatnonzero(~units.to_dataframe()["heldout"].to_numpy())
+    heldin = np.flatnonzero(~np.asarray(units["heldout"].data[:], dtype=bool))
     spikes = [np.asarray(units["spike_times"][int(i)], dtype=np.float64) for i in heldin]
 
     behavior = nwb.processing.get("behavior")
@@ -775,6 +846,6 @@ def _read_nwb(
 
     bin_size_s = bin_size_ms / 1000
     n_bins = max(int((t_end - t0_s) / bin_size_s), 1)
-    bin_counts = np.stack([bin_spikes(s, n_bins, bin_size_s, t0_s) for s in spikes], axis=1)
+    bin_counts = bin_spike_trains(spikes, n_bins, bin_size_s, t0_s)
     velocity = velocity_on_bin_grid(vel, vel_ts, t0_s, n_bins, bin_size_s)
     return bin_counts, velocity, t0_s, vel, vel_ts

@@ -1,18 +1,19 @@
 # Serving Benchmarks
 
 Status: **A10 numbers need a rerun.** The CPU numbers below were measured through
-the real scheduler path. The previous A10 numbers came from a harness that
-skipped the scheduler; they are kept at the bottom and labelled as such.
+the real scheduler path, before serving began merging repeated (neuron, bin)
+events and dropping zero-count events (2026-12-21); the synthetic payloads contain
+repeats, so a re-run sends fewer tokens per request. The previous A10 numbers came
+from a harness that skipped the scheduler; they are kept at the bottom and labelled
+as such.
 
 ## How to measure
 
-```bash
-# naive 1x baseline + continuous-batching scheduler, same model / device / payloads
-python scripts/load_test.py --compare --model s --concurrency 8  --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c8.md
-python scripts/load_test.py --compare --model s --concurrency 32 --requests 2000 \
-    --output benchmarks/serving/a10/cortex_s_c32.md
-```
+`python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 --output <report>.md`
+runs the naive batch-1 baseline and the continuous-batching scheduler on the same
+model, device and payloads (`make bench-serving` writes `benchmarks/serving/latest.md`).
+The A10 commands, in order, are in
+[ROADMAP item 1](../../ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu).
 
 The harness ([`scripts/load_test.py`](../../scripts/load_test.py)):
 
@@ -97,9 +98,11 @@ wait", "batches typically contain 8 requests") was hardcoded in the template, no
 measured. No warmup was discarded, so the p99 is a first-batch JIT spike, and
 the "~28 ms steady-state p99" quoted elsewhere was never measured.
 
-These numbers still tell us one thing. 500 requests in 1.96 s means **one batch-1
-Cortex-S forward takes about 3.9 ms on the A10**. The 27 ms p50 was almost all
-queueing: each request waited behind the other 7 concurrent requests in the
-serial executor. So per-request compute is well inside the 30 ms budget. Whether
+These numbers still give one rough figure. 500 serial batch-1 requests in 1.96 s is
+**about 3.9 ms per Cortex-S request on the A10**: wall time divided by requests, so it
+includes host overhead and the warm-up spike, and the GPU model is from the author.
+The 27 ms p50 was almost all queueing: each request waited behind the other 7
+concurrent requests in the serial executor. So per-request compute is well inside
+the 30 ms budget. The A10 batch-1 rerun replaces this figure. Whether
 p99 stays under 30 ms with real batching at load is the open question the rerun
 above answers.

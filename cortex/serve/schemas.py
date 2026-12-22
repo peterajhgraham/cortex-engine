@@ -9,23 +9,35 @@ from pydantic import BaseModel, Field
 MAX_EVENTS_PER_REQUEST = 65_536
 
 
+# MAX_EVENTS_PER_REQUEST x MAX_EVENT_VALUE (2**36) stays far inside int64, so
+# the worker's per-token sums cannot overflow.
+MAX_EVENT_VALUE = 2**20
+
+
 class SpikeEvent(BaseModel):
     """A single spike event in a request window.
 
-    Only lower bounds are enforced here.  Upper bounds depend on the loaded
-    model (max_neurons, max_time_bins) and are checked by the server against
-    the live config before anything reaches the GPU.
+    Upper bounds on neuron_id and time_bin depend on the loaded model
+    (max_neurons, max_time_bins) and are checked by the server against the live
+    config before anything reaches the GPU. Events may repeat a
+    (neuron_id, time_bin) and may be zero: the server sums values per
+    (neuron, model token) and drops zero sums, as training does.
+
+    `value` is capped far above any real per-bin spike count so that the
+    server's int64 sum over a full request cannot overflow.
     """
 
     neuron_id: int = Field(..., ge=0)
     time_bin: int = Field(..., ge=0)
-    value: int = Field(..., ge=0)
+    value: int = Field(..., ge=0, le=MAX_EVENT_VALUE)
 
 
 class DecodeRequest(BaseModel):
     """Single decode request: spike events -> behavioral output."""
 
     request_id: str
+    # Reserved: part of the API contract (k6, the demo and load_test send it),
+    # but the server does not read it.
     session_id: str
     events: list[SpikeEvent] = Field(..., max_length=MAX_EVENTS_PER_REQUEST)
     deadline_ms: int | None = Field(None, gt=0, description="Override default SLO deadline")

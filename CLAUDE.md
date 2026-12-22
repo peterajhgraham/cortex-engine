@@ -28,7 +28,7 @@ Author every commit as the repository owner, Peter Alexander 捷虎 Graham <pete
    - **Tune baselines like the model.** Choose baseline hyperparameters (e.g. the ridge penalty) by cross-validation on the training split, and give them the same input information (spike timing) the model gets.
    - **Decode causally.** The input window must end at the target time; a closed-loop BCI cannot see the future. The acausal protocol exists only to compare against old results.
    - **Benchmark the production path against the production baseline.** Load tests go through the scheduler; kernels are compared with what the model actually runs (SDPA, cuBLAS), never only with an eager reference.
-   - **Verify on real data.** A refactor of data, training or eval code must reproduce the committed results exactly on the MC_Maze file before it lands.
+   - **Verify on real data.** A refactor of data, training or eval code must reproduce the committed results exactly on the MC_Maze file before it lands. Exact means bit for bit against a run of the old code with the same command on the same CPU and thread count: floating-point results differ between machines (see `benchmarks/training/experiments/README.md`, "Same code, other CPUs").
 4. **FSDP from day one.** Even on single GPU. The infrastructure is the point.
 5. **Type everything.** Strict mypy. Pydantic for I/O boundaries. The codebase should read like production code, not research code.
 6. **Tests are not optional.** Every kernel has a correctness test against a PyTorch reference. Every API endpoint has integration tests. Smoke tests for the training loop.
@@ -53,10 +53,10 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 
 **Definition of done for Phase 1** (status in brackets; measured numbers live in `BENCHMARKS.md`):
 - All three model sizes train to convergence on MC_Maze [XS and S done; Cortex-M needs a GPU run]
-- The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning [open: Cortex-XS beats Wiener, trails the GRU and Transformer]
+- The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning [open: Cortex beats Wiener but not the GRU; see the `ROADMAP.md` definition-of-done table]
 - W&B run links pasted into the training results doc [open: `make train-xs WANDB=1` logs a run; no run has been logged yet]
 - Sharded checkpoints saved and loadable [done]
-- `make train-xs` / `make train-s` produce trained checkpoints reproducibly [done; seeded reruns match step for step]
+- `make train-xs` / `make train-s` produce trained checkpoints reproducibly [done; seeded reruns match step for step on the same CPU and thread count; other CPUs give different floating-point trajectories]
 
 ### Phase 2: Going Down to the Metal (Weeks 4-6)
 
@@ -136,11 +136,10 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 - Use einops for any tensor reshape that involves more than two dimensions
 - Logging: never use print in cortex/. Use structlog.
 
-## Tools and Dependencies (already pinned in pyproject.toml)
+## Tools and Dependencies (declared in pyproject.toml)
 
-**Core:** torch, triton, einops, hydra-core, pydantic, structlog
-**Data:** pynwb, dandi, numpy, pandas
-**Training:** wandb, accelerate (for utilities, not the primary training driver)
+**Core (models + serving):** torch (on Linux the CUDA wheels bring triton), einops, numpy, pydantic, structlog
+**`train` extra:** hydra-core, omegaconf, pynwb, dandi, wandb
 **Serving:** fastapi, uvicorn, prometheus-client, opentelemetry-api
 **Testing:** pytest, pytest-asyncio, hypothesis
 **Quality:** mypy, ruff, black, pre-commit
@@ -164,7 +163,7 @@ Execute strictly in order. Do not start Phase N+1 until Phase N's deliverables a
 3. Write the tests first where possible, especially for kernels (correctness vs reference).
 4. Implement.
 5. Run benchmarks. Record numbers in the relevant `benchmarks/` markdown.
-6. Update the README with a one-line summary of what was completed.
+6. Record what was completed in `ROADMAP.md` "Status at a glance" and, for new numbers, `BENCHMARKS.md`. The README's tone and structure stay as they are until the README step in `ROADMAP.md`; until then only fix facts and links in it.
 7. Commit with a message that references the phase: `[phase-2] Triton fused tokenizer kernel`.
 
 ## When You Are Stuck
@@ -192,8 +191,6 @@ If any of those four checkpoints fails, the corresponding artifact (README, writ
 
 **`ROADMAP.md` is the single tracker** for open work, in-flight PRs and the GPU to-do list. Every session that opens, merges or closes a PR updates its "Status at a glance" section in the same PR. Do not keep to-do lists only in chat.
 
-**GPU policy.** Never ask the user to rent a GPU mid-task. Anything that needs an NVIDIA GPU (A10 serving and p99, Triton kernel benchmarks and correctness tests, Cortex-M training, anything CUDA-only) is not run now: add it to the single A10 list in `ROADMAP.md` item 1, with its exact command, in the same PR as the work that creates it, and keep doing CPU work. The user rents one A10 once, at the end, and runs the whole list in one session. Before that session, make sure the list is complete, ordered and runnable top to bottom, starting with `make checkpoints`.
+**GPU policy.** Never ask the user to rent a GPU mid-task. Anything that needs an NVIDIA GPU is not run now: it goes on the single A10 list in [`ROADMAP.md` item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu), which states the rules, and CPU work carries on.
 
-All five phases have working code; see `BENCHMARKS.md` for what is measured, derived, pending or superseded, and `ROADMAP.md` for open work. Under the causal protocol the selected recipe (`make train-xs`: Cortex-XS cut to 32 latents and 2 layers, 2.44 M params, per-dimension readout, 50 ms tokens, 1,000 steps) scores 0.702 ± 0.007 val R² over 3 seeds, level with the 4.83 M XS preset (0.705 ± 0.019): above Wiener (0.671) on every seed but below the GRU and Transformer given the same 50 ms bins (0.725, 0.711). Cortex-S scores 0.631. Regularisation, target jitter, masked-spike pretraining, multi-session pretraining on five NLB sessions (Tier A of `docs/multi_session_pretraining.md`), weight EMA, learning-rate changes, a 50 ms hyperparameter sweep of the XS preset and refitting on all train trials were tried and did not help; the per-dimension readout removed an early training plateau but not the gap (`benchmarks/training/experiments/README.md`); closing the rest of the gap is ROADMAP.md item 2. A paired bootstrap over the 574 val trials puts the single-model Cortex − GRU gap at −0.022 (95% CI −0.051 to +0.007), and 3-seed ensembles reach 0.749 (4.83 M XS) vs 0.741 (GRU), also not resolvable: on this val set, differences under ~0.03 R² are noise (`benchmarks/training/ensemble_causal.md`). GPU-only numbers (scheduler p99 on an A10, kernel sweeps) are pending and must never be estimated.
-
-**Next steps:** the order of the remaining work is in `ROADMAP.md` "Status at a glance": CPU work first (training on the FSDP loop, per-time-bin targets, Docker and W&B on the Mac, the README), the A10 session last.
+**Where things stand:** `ROADMAP.md` "Status at a glance" for what is done, open and next; `BENCHMARKS.md` for every number and whether it is measured, derived, pending or superseded. Do not copy numbers or status into this file.

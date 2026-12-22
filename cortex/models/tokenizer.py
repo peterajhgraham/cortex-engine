@@ -5,7 +5,12 @@ token = neuron_emb[neuron_id] + time_emb[time_bin] + value_emb[value]
 
 The same factorisation as POYO. Neuron identity is learned rather than tied
 to electrode geometry, which is what lets one model span sessions. With
-`use_kernels` on CUDA, the three lookups run as one fused Triton kernel.
+`use_kernels` on CUDA, the three lookups run as one fused Triton kernel during
+inference; the kernel has no backward, so with gradients enabled the PyTorch
+lookups run instead (otherwise the tables would silently get no gradient).
+
+`cortex.kernels`, a leaf package that imports nothing from the repo, is
+imported lazily on that path only.
 """
 
 from __future__ import annotations
@@ -55,7 +60,7 @@ class SpikeTokenizer(nn.Module):
                 f"shape mismatch: neuron_ids={neuron_ids.shape}, "
                 f"time_bins={time_bins.shape}, values={values.shape}"
             )
-        if self.use_kernels and neuron_ids.is_cuda:
+        if self.use_kernels and neuron_ids.is_cuda and not torch.is_grad_enabled():
             from cortex.kernels.tokenizer import fused_tokenizer
 
             fused: Tensor = fused_tokenizer(

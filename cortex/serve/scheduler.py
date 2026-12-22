@@ -193,11 +193,19 @@ class Scheduler:
         return [r for r in batch if not r.future.done()]
 
     async def _dispatch(self, batch: list[Request]) -> None:
-        """Run one batch and resolve its futures; a failure fails only this batch."""
+        """Run one batch and resolve its futures; a failure fails only this batch.
+
+        The dispatch span is a child of the first request's span and carries a
+        link to every other request's, so each request's trace reaches its batch.
+        """
         token = otel_context.attach(batch[0].trace_ctx) if batch[0].trace_ctx else None
+        others = (
+            trace.get_current_span(r.trace_ctx).get_span_context() for r in batch[1:] if r.trace_ctx
+        )
+        links = [trace.Link(span_ctx) for span_ctx in others if span_ctx.is_valid]
         try:
             with _tracer.start_as_current_span(
-                "scheduler.dispatch", attributes={"batch_size": len(batch)}
+                "scheduler.dispatch", attributes={"batch_size": len(batch)}, links=links
             ):
                 results = await self.worker.run_batch([r.payload for r in batch])
             if len(results) != len(batch):

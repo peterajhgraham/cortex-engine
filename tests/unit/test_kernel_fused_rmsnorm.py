@@ -156,7 +156,7 @@ def test_triton_matches_reference(M: int, K: int, N: int, dtype: torch.dtype):
 
 
 @pytest.mark.gpu
-def test_triton_bias(self=None):
+def test_triton_bias():
     """Triton kernel with bias must match reference + bias."""
     if not torch.cuda.is_available():
         pytest.skip("CUDA required")

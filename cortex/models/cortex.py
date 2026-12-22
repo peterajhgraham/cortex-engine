@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple, cast
 
 import torch
 from torch import Tensor, nn
 
-from cortex.models.config import CortexConfig
+from cortex.models.config import CORTEX_S, CortexConfig, config_from_checkpoint
 from cortex.models.perceiver import PerceiverEncoder, attend
 from cortex.models.tokenizer import SpikeTokenizer
 
@@ -115,7 +116,8 @@ class CortexModel(nn.Module):
 
         Args:
             neuron_ids, time_bins, values: (E,) int64 event fields
-            batch_indices: (E,) int64, which batch element each event belongs to
+            batch_indices: (E,) int64, which batch element each event belongs to;
+                sorted, with at least one event per element (see pack_events)
             queries: optional (neuron_ids, time_bins, batch_indices), each (Q,),
                 batch-sorted, for the masked-spike head
         Returns:
@@ -165,48 +167,96 @@ def load_weights(model: CortexModel, state: dict[str, Tensor]) -> None:
 def pack_events(flat: Tensor, batch_indices: Tensor) -> tuple[Tensor, Tensor]:
     """Scatter flat (E, D) tokens into a padded (B, E_max, D) batch.
 
-    Vectorised: each event's slot is its rank within its batch element,
-    computed with a stable sort and a cumulative count, so there is no Python
-    loop and only the two .item() syncs needed to size the output.
+    batch_indices must be sorted (collate_events, drop_events and mask_spikes
+    keep them sorted), so an event's slot is its index minus the index of its
+    element's first event: no sort, no copy of `flat`, and one host sync to
+    size the output and check the order. B is max(batch_indices) + 1, so every
+    element needs at least one event: a trailing empty element would shrink
+    the batch, and an empty one in the middle gets an all-False mask row, for
+    which attention returns NaN. Real windows always hold events, and serving
+    skips empty ones.
 
     Returns:
         tokens (B, E_max, D) and mask (B, E_max), True at real events
+    Raises:
+        ValueError: batch_indices is not sorted
     """
     if batch_indices.numel() == 0:
         return flat.new_zeros(1, 0, flat.shape[-1]), flat.new_zeros(1, 0, dtype=torch.bool)
 
     counts = torch.bincount(batch_indices)
-    batch_size, max_events = counts.numel(), int(counts.max().item())
-
-    order = torch.argsort(batch_indices, stable=True)
-    rows = batch_indices[order]
+    max_events, n_unsorted = torch.stack([counts.max(), (batch_indices.diff() < 0).sum()]).tolist()
+    if n_unsorted:
+        raise ValueError("batch_indices must be sorted")
     starts = torch.cumsum(counts, 0) - counts
-    cols = torch.arange(rows.numel(), device=flat.device) - starts[rows]
+    cols = torch.arange(batch_indices.numel(), device=flat.device) - starts[batch_indices]
 
-    tokens = flat.new_zeros(batch_size, max_events, flat.shape[-1])
-    mask = torch.zeros(batch_size, max_events, dtype=torch.bool, device=flat.device)
-    tokens[rows, cols] = flat[order]
-    mask[rows, cols] = True
+    tokens = flat.new_zeros(counts.numel(), max_events, flat.shape[-1])
+    mask = torch.zeros(counts.numel(), max_events, dtype=torch.bool, device=flat.device)
+    tokens[batch_indices, cols] = flat
+    mask[batch_indices, cols] = True
     return tokens, mask
 
 
-def fold_session_embeddings(model: CortexModel) -> CortexModel:
-    """A single-session-format copy: each session vector added into its units' rows.
+_LFS_POINTER = b"version https://git-lfs"
 
-    The result has no session table (num_sessions=0), so the fused tokenizer and
-    the serving path see an ordinary model, and its outputs are identical.
+
+def is_lfs_pointer(path: str | Path) -> bool:
+    """Whether `path` is a git-lfs pointer file, which a clone holds until `make checkpoints`."""
+    with Path(path).open("rb") as f:
+        return f.read(len(_LFS_POINTER)) == _LFS_POINTER
+
+
+def read_checkpoint(path: str | Path, map_location: torch.device | str = "cpu") -> dict[str, Any]:
+    """torch.load a checkpoint, failing clearly when the file is missing or not fetched.
+
+    `path` is a .pt file or a single-process training checkpoint directory
+    (cortex.training.checkpoint). The payload is any layout unwrap_state_dict
+    accepts, optionally with "config" (a CortexConfig) and "protocol" entries.
+
+    Raises:
+        FileNotFoundError: the file is missing or is an unfetched git-lfs pointer.
+        ValueError: `path` is a sharded (multi-GPU) checkpoint directory, which
+            only cortex.training.checkpoint.load_checkpoint can read.
     """
-    tok = model.tokenizer
-    if tok.session_emb is None:
-        return model
-    folded = CortexModel(model.config.model_copy(update={"num_sessions": 0}))
-    state = {k: v for k, v in model.state_dict().items() if k not in _SESSION_KEYS}
-    with torch.no_grad():
-        state["tokenizer.neuron_emb.weight"] = tok.neuron_emb.weight + tok.session_emb(
-            tok.get_buffer("unit_session")
-        )
-    folded.load_state_dict(state)
-    return folded
+    file = Path(path)
+    if file.is_dir():
+        if not (file / "checkpoint.pt").exists() and (file / "shards").exists():
+            raise ValueError(
+                f"{path} is a sharded (multi-GPU) checkpoint; load it under torch.distributed "
+                "with cortex.training.checkpoint.load_checkpoint"
+            )
+        file = file / "checkpoint.pt"
+    if not file.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {path}")
+    if is_lfs_pointer(file):
+        raise FileNotFoundError(f"{path} is a git-lfs pointer, not weights; run `make checkpoints`")
+    return cast(dict[str, Any], torch.load(file, map_location=map_location, weights_only=False))
+
+
+class LoadedCheckpoint(NamedTuple):
+    """A model in eval mode with its weights, the config it was built from, and its protocol."""
+
+    model: CortexModel
+    config: CortexConfig
+    protocol: dict[str, Any]
+
+
+def load_checkpoint_model(
+    path: str | Path, device: torch.device | str = "cpu", default: CortexConfig = CORTEX_S
+) -> LoadedCheckpoint:
+    """Build the model a checkpoint describes and load its weights (see read_checkpoint).
+
+    The architecture is the CortexConfig stored with the weights (`default` for
+    checkpoints without one), minus the training-only masked-spike head. The
+    protocol is the training-data description saved next to the weights
+    (window, token_bin_ms, ...), empty if there is none.
+    """
+    payload = read_checkpoint(path, map_location=device)
+    config = config_from_checkpoint(payload.get("config"), default)
+    model = CortexModel(config).to(device).eval()
+    load_weights(model, unwrap_state_dict(payload))
+    return LoadedCheckpoint(model, config, dict(payload.get("protocol") or {}))
 
 
 def grow_embeddings(model: CortexModel, max_neurons: int, num_sessions: int) -> CortexModel:
@@ -237,6 +287,3 @@ def grow_embeddings(model: CortexModel, max_neurons: int, num_sessions: int) -> 
                 new_state[k] = v
     grown.load_state_dict(new_state)
     return grown
-
-
-_SESSION_KEYS = ("tokenizer.session_emb.weight", "tokenizer.unit_session")

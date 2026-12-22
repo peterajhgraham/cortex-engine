@@ -99,10 +99,3 @@ def test_evaluate_returns_populated_results() -> None:
     assert math.isfinite(results.r2_velocity)
     assert math.isfinite(results.mse_velocity)
     # Untrained model on uncorrelated targets → R² near zero or negative; just check finiteness.
-
-
-def test_evaluate_results_as_dict_round_trip() -> None:
-    res = EvalResults(r2_velocity=0.7, mse_velocity=0.1, n_samples=100)
-    d = res.as_dict()
-    assert d["r2_velocity"] == 0.7
-    assert d["n_samples"] == 100

@@ -1,15 +1,18 @@
 # Overfitting experiments (causal protocol, MC_Maze)
 
-Goal: close the gap between Cortex and the baselines (Wiener 0.671, GRU 0.704,
-Transformer 0.700 val R²) without touching val during model selection.
+Goal: close the gap between Cortex and the baselines without touching val during
+model selection. At the start (2026-11-30) the bar was the 5 ms baselines (Wiener
+0.671, GRU 0.704, Transformer 0.700 val R²); given the same 50 ms bins as Cortex,
+the GRU and Transformer later scored 0.725 and 0.711.
 
 All runs: `scripts/train_benchmark.py --device cpu`, 600 ms causal window,
-target = hand velocity at movement onset, 2,000 steps, batch 32, lr 3e-4.
+target = hand velocity at movement onset, batch 32, lr 3e-4, 2,000 steps unless a
+section says otherwise (e17, e18, e20 and the sliding-window runs differ).
 10% of the training trials (split by trial) are held out; the checkpoint with
 the best **holdout** R² is kept and only then scored on val (574 trials). Each
 `*_train.json` here holds the full config, loss curve and eval log.
 
-## Results (Cortex-XS, 4.83 M params)
+## Results (Cortex-XS, 4.83 M params; 5.03 M with the masked-spike head in e10/e11)
 
 | Run | Change vs plain | Holdout R² (selects) | Val R² |
 |---|---|---|---|
@@ -72,14 +75,14 @@ representation, not the architecture.
     good seed (0.709) and two bad ones. Unstable, so not adopted.
 
   One recording of 137 neurons is little data for self-supervision; the
-  objective is meant to pay off across sessions, which this repo does not
-  have yet.
+  objective is meant to pay off across sessions. Five sessions (Tier A, below)
+  did not change that.
 
 ## Multi-session pretraining, Tier A (2026-12)
 
 Design: [`docs/multi_session_pretraining.md`](../../../docs/multi_session_pretraining.md).
 Pretraining mix: the five NLB sessions with hand or finger velocity (MC_Maze,
-MC_Maze L/M/S, MC_RTT; 412 units in total). MC_Maze val and test trials and the
+MC_Maze L/M/S, MC_RTT; 578 held-in units in total). MC_Maze val and test trials and the
 fine-tuning holdout of the paired seed are never read; a manifest audit checks
 every span before training. Pretraining is 3,000 steps of Cortex-XS (per-session
 vectors added to the neuron embeddings, sessions sampled by sqrt of size), then
@@ -96,7 +99,7 @@ rescore exactly), so all arms are compared with A0 trained on this machine.
 | A0 | none | 0.695 ± 0.023 (0.690 / 0.669 / 0.726) | 0.692 |
 | A1 | masked spikes only, MC_Maze train spans in mix | 0.678 (seed 0 only) | 0.725 |
 | A2 | masked spikes + velocity, MC_Maze train spans in mix | 0.696 ± 0.020 (0.722 / 0.673 / 0.692) | 0.694 |
-| A2′ | A2 without MC_Maze; 500 steps fitting MC_Maze's new neuron rows first | 0.685 ± 0.011 (0.689 / 0.670 / 0.695) | 0.705 |
+| A2′ | A2 without MC_Maze; 500 steps fitting MC_Maze's new neuron rows first | 0.685 ± 0.010 (0.689 / 0.670 / 0.695) | 0.705 |
 
 Label-scarce runs (seed 0; holdout carved from the subset, so 17 and 43 trials):
 
@@ -120,7 +123,7 @@ What the logs show:
 - In A2′ the new-neuron fitting stage looked flat in its log (0.83 → 0.84 from
   step 100 to 500), but it had already done its work by step 100 (from 1.03).
   What it learns does not help decoding; see the follow-up below.
-- Tier A is small: the four extra sessions add ~64 k windows from 275 units,
+- Tier A is small: the four extra sessions add ~54 k training windows from 441 units,
   and three are other days of the same monkey and task. Whether more and more
   varied data (Tiers B and C, a GPU job) changes this is still open.
 
@@ -142,7 +145,7 @@ steps. Results (A2′-sup, `cortex_xs_a2ps_*`):
 
 | | Scratch (A0) | A2′, masked-spike step | A2′, supervised step |
 |---|---|---|---|
-| All labels, 3 seeds | 0.695 ± 0.023 | 0.685 ± 0.011 | 0.651 ± 0.016 |
+| All labels, 3 seeds | 0.695 ± 0.023 | 0.685 ± 0.010 | 0.651 ± 0.016 |
 | 25% of labels (seed 0) | 0.498 | 0.483 | 0.534 |
 | 10% of labels (seed 0) | 0.466 | 0.316 | 0.415 |
 
@@ -178,20 +181,20 @@ The 50 ms recipe kept settings tuned for 5 ms tokens. This sweep changes one
 setting at a time from the default (lr 3e-4, 2,000 steps, 128 latents, 5 layers),
 3 seeds each, all on the same CPU machine as the A0 rerun. The checkpoint and the
 winner are picked on the holdout (10% of train trials) only; val is reported but
-not used to choose.
+not used to choose. ± is the seed std (ddof=0, as everywhere in this log).
 
 | Setting | Holdout R² (picks) | Val R² | Per-seed val |
 |---|---|---|---|
-| Default (A0 rerun) | 0.692 | **0.695 ± 0.023** | 0.690 / 0.669 / 0.726 |
-| lr 1e-4 | **0.699 ± 0.049** | 0.673 ± 0.025 | 0.700 / 0.669 / 0.651 |
-| lr 1e-3 | 0.667 ± 0.080 | 0.662 ± 0.046 | 0.706 / 0.614 / 0.665 |
-| 4,000 steps | 0.667 ± 0.040 | 0.666 ± 0.008 | 0.662 / 0.662 / 0.675 |
-| 32 latents | 0.678 ± 0.044 | 0.677 ± 0.014 | 0.682 / 0.662 / 0.688 |
-| 64 latents | 0.686 ± 0.050 | 0.664 ± 0.006 | 0.660 / 0.671 / 0.662 |
-| 3 layers | 0.685 ± 0.048 | 0.682 ± 0.026 | 0.684 / 0.655 / 0.708 |
+| Default (A0 rerun) | 0.692 ± 0.039 | **0.695 ± 0.023** | 0.690 / 0.669 / 0.726 |
+| lr 1e-4 | **0.699 ± 0.040** | 0.673 ± 0.020 | 0.700 / 0.669 / 0.651 |
+| lr 1e-3 | 0.667 ± 0.065 | 0.662 ± 0.038 | 0.706 / 0.614 / 0.665 |
+| 4,000 steps | 0.667 ± 0.033 | 0.666 ± 0.006 | 0.662 / 0.662 / 0.675 |
+| 32 latents | 0.678 ± 0.036 | 0.677 ± 0.011 | 0.682 / 0.662 / 0.688 |
+| 64 latents | 0.686 ± 0.041 | 0.664 ± 0.005 | 0.660 / 0.671 / 0.662 |
+| 3 layers | 0.685 ± 0.039 | 0.682 ± 0.021 | 0.684 / 0.655 / 0.708 |
 
 **Verdict: not adopted; the default stays.** The holdout pick (lr 1e-4) is
-0.007 above the default, far inside its seed spread (0.049), and its val score
+0.007 above the default, far inside its seed spread (0.040), and its val score
 is lower. No setting beats the default on val. The holdout is 172 trials and
 swings by ±0.05 between seeds, so it cannot separate settings this close.
 Results: `../sweep_tok50/cortex_xs_sweep_{setting}_seed{0,1,2}_train.json`.
@@ -210,7 +213,7 @@ defaults reproduce e6 exactly, checked on seed 0 at every eval step).
 
 | Run | Change vs e6 | Params | Holdout R² (selects) | Val R² | CPU s/run |
 |---|---|---|---|---|---|
-| e6_tok50 | none | 4.83 M | 0.719 | 0.705 ± 0.019 | ~1,000 |
+| e6_tok50 | none | 4.83 M | 0.719 | 0.705 ± 0.019 | 753 (median; seed 1 took 3,716) |
 | e12_ema999 | weight EMA, decay 0.999 | 4.83 M | 0.621 | 0.627 ± 0.050 | 750 |
 | e13_lat32 | 32 latents (from 128) | 4.80 M | 0.722 | 0.701 ± 0.006 | 258 |
 | e14_lat32l2 | 32 latents, 2 layers (from 5) | 2.44 M | 0.726 | 0.702 ± 0.013 | 166 |
@@ -226,9 +229,9 @@ None of it closes the gap to the GRU (0.725 ± 0.007). What it does show:
   lose nothing (holdout 0.726 vs 0.719). With the cosine schedule cut to the
   step where val used to peak, e17 has the best holdout of any recipe, val
   equal to e6 (0.704 vs 0.705) at a third of e6's seed std, half the
-  parameters and about 11× less CPU training time. By the selection rule it
-  is the new holdout winner; it is not yet the shipped recipe (that needs
-  retrained checkpoints and the official eval in `../trial_aligned_causal.md`).
+  parameters and about 8× less CPU training time than e6's median run. By the
+  selection rule it was the holdout winner; its per-dim-readout version, e20,
+  became the selected recipe on 2026-12-14 (below).
 - **EMA hurts here.** At decay 0.999 the average spans ~1,000 of 2,000 steps
   and carries the weak early weights; its best step is always the last.
 - **The learning rate is already right.** 1e-4 and 1e-3 are both worse.
@@ -423,7 +426,8 @@ two minutes per seed on a 4-core CPU, and reproduces e20 exactly.
 Why it replaced e6: it has the best holdout R² of any recipe (0.744 vs
 0.719), which is the selection rule. On val it is level with e6, 0.702 ±
 0.007 vs 0.705 ± 0.019 (the difference is well inside e6's seed spread), with
-a third of the seed spread, half the parameters and ~9× less training time.
+a third of the seed spread, half the parameters and about 6.5× less training
+time (115 s per run against e6's median of 753 s).
 It does not close the gap to the GRU.
 
 Checkpoints `../cortex_xs_l32l2_tok50_seed{0,1,2}_final.pt` (9.8 MB each) are

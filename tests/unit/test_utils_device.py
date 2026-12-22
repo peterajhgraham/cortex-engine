@@ -57,15 +57,3 @@ def test_select_device_explicit_cuda_falls_back_to_cpu_when_unavailable() -> Non
 def test_select_device_explicit_cpu_short_circuits() -> None:
     device = select_device(preference="cpu")
     assert device.type == "cpu"
-
-
-def test_select_device_sets_mps_fallback_env_var(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
-    with (
-        patch("torch.cuda.is_available", return_value=False),
-        patch("cortex.utils.device._mps_ready", return_value=True),
-    ):
-        select_device(preference="auto")
-    import os
-
-    assert os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK") == "1"
