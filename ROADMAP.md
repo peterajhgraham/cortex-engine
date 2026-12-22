@@ -40,6 +40,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 |---|---|---|
 | #37 | Project guide moves into `CONTRIBUTING.md` and `docs/PROJECT_PLAN.md`; agent-tool files leave the repo; single-GPU CUDA training runs in bf16 autocast (`make train-m DEVICE=cuda`), CPU and MPS stay fp32 bit for bit | nothing |
 | #38 | Docker stack verified end to end on the Mac (engine, Prometheus, Grafana, k6); image sizes recorded; `docker-down` removes profiled containers; screenshot axes in UTC | nothing |
+| #39 | Per-bin evaluation (step 2): Cortex 0.892 trails the GRU 0.903 (−0.012 [−0.016, −0.008]), beats the Transformer; history probe: the streaming GRU's gain comes from dense per-step training, not longer history | nothing |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
