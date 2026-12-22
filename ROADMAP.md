@@ -38,7 +38,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 
 | PR | What | Blocks |
 |---|---|---|
-| #35 | Sliding-window recipe chosen on the holdout (batch 128, lr 1e-4): Cortex 0.861 → 0.886, beats the Transformer, trails the GRU by 0.013 | nothing |
+| #36 | Repo cleanup: bug fixes, dead code, comments, packaging, CI, Docker/Helm, docs, A10 list; committed results reproduce bit for bit (#35, the sliding-window recipe, merged) | nothing |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
