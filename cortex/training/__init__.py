@@ -1,1 +1,1 @@
-"""Training pipeline: FSDP, mixed precision, sharded checkpoints, W&B logging."""
+"""Training: the FSDP loop, evaluation, checkpoints and the baseline decoders."""

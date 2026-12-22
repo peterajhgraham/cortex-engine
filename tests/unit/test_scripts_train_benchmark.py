@@ -1,9 +1,8 @@
-"""scripts/train_benchmark.py: the new-session unit-identification stage."""
+"""scripts/train_benchmark.py: the new-session unit-identification stage and W&B logging."""
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -13,16 +12,11 @@ import torch
 
 from cortex.models import CortexModel
 from cortex.models.config import CORTEX_XS
+from tests.unit._scripts import load_script
 
 
 def _script() -> ModuleType:
-    path = Path(__file__).resolve().parents[2] / "scripts" / "train_benchmark.py"
-    spec = importlib.util.spec_from_file_location("train_benchmark", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["train_benchmark"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("train_benchmark")
 
 
 def _labelled_batches(n_batches: int) -> list[dict[str, torch.Tensor]]:

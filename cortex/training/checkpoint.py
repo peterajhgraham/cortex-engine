@@ -1,6 +1,11 @@
 """Checkpoints in a directory: one file in a single process, sharded under
 torch.distributed (DCP: each rank writes its shards, and loading can reshard
 to a different world size). load_checkpoint detects which layout is present.
+
+They hold model weights, optimizer state and the TrainState, but not the LR
+scheduler, the sampler epoch position or the RNG states, and no entry point
+resumes from them: they are snapshots for inspection and loading weights, not
+resumable training state.
 """
 
 from __future__ import annotations

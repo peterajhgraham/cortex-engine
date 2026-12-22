@@ -22,6 +22,7 @@ whole trials, so the ~60 overlapping windows of a trial move together).
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import time
 from pathlib import Path
@@ -32,15 +33,15 @@ import torch
 from torch import Tensor
 from torch.utils.data import DataLoader
 
-from cortex.data.nlb import NLBDataset, SessionData, collate_events, load_sessions, rebin
-from cortex.models import CortexModel
-from cortex.models.config import CORTEX_S, config_from_checkpoint
-from cortex.models.cortex import load_weights, unwrap_state_dict
+from cortex.data.nlb import EVENT_KEYS, NLBDataset, SessionData, collate_events, load_sessions
+from cortex.models.config import CORTEX_S
+from cortex.models.cortex import load_checkpoint_model
 from cortex.training.baselines import (
     GRUDecoder,
     VanillaTransformer,
     WienerFilter,
     dense_loader,
+    dense_windows,
     fit_on_holdout,
     history_features,
     predict,
@@ -76,11 +77,6 @@ def datasets(
     }
 
 
-def dense(ds: NLBDataset, bin_ms: int) -> tuple[Tensor, Tensor]:
-    x = np.stack([rebin(ds.window_counts(i), bin_ms // BIN_MS) for i in range(len(ds))])
-    return torch.from_numpy(x.astype(np.float32)), torch.from_numpy(ds._targets_normalized)
-
-
 def run_wiener(
     sessions: list[SessionData], args: argparse.Namespace, n_hist: int
 ) -> dict[str, Any]:
@@ -95,7 +91,7 @@ def run_wiener(
             np.stack([history_features(ds.window_counts(i), n_hist) for i in range(len(ds))])
         )
 
-    X_tr, Y_tr = feats(train), torch.from_numpy(train._targets_normalized)
+    X_tr, Y_tr = feats(train), torch.from_numpy(train.targets_normalized)
     groups = np.array([t for _, t in train.trial_ids])
     alpha, cv = ridge_cv(X_tr, Y_tr, ALPHAS, groups=groups)
     model = WienerFilter(X_tr.shape[1], 2, alpha=alpha)
@@ -119,7 +115,8 @@ def run_neural(
     for seed in range(args.seeds):
         ds = datasets(sessions, args, holdout_seed=seed)
         (X_tr, Y_tr), (X_ho, Y_ho), (X_va, Y_va) = (
-            dense(ds[s], args.baseline_bin_ms) for s in ("train", "holdout", "val")
+            dense_windows(ds[s], args.baseline_bin_ms // BIN_MS)
+            for s in ("train", "holdout", "val")
         )
         torch.manual_seed(seed)
         train = dense_loader(X_tr, Y_tr, batch_size=32, shuffle=True)
@@ -148,19 +145,21 @@ def run_neural(
 
 
 @torch.no_grad()
-def cortex_predictions(val: NLBDataset, checkpoint: Path, device: torch.device) -> Tensor:
-    state = torch.load(str(checkpoint), map_location=device, weights_only=False)
-    model = CortexModel(config_from_checkpoint(state.get("config"))).to(device).eval()
-    load_weights(model, unwrap_state_dict(state))
-    protocol = state.get("protocol") or {}
+def cortex_predictions(
+    val: NLBDataset, checkpoint: Path, device: torch.device
+) -> tuple[Tensor, int, dict[str, Any]]:
+    """(N_val, 2) predictions of one checkpoint at the token width it was trained
+    with, its parameter count and its training protocol."""
+    model, _, protocol = load_checkpoint_model(checkpoint, device)
     if protocol.get("protocol") != "sliding_window":
         raise ValueError(f"{checkpoint} was not trained on sliding windows: {protocol}")
-    val.token_bin_ms = int(protocol.get("token_bin_ms", BIN_MS))
-    loader = DataLoader(val, batch_size=256, shuffle=False, collate_fn=collate_events)
-    keys = ("neuron_ids", "time_bins", "values", "batch_indices")
-    return torch.cat(
-        [model(*(b[k].to(device) for k in keys))["behavior"].float().cpu() for b in loader]
+    view = copy.copy(val)
+    view.token_bin_ms = int(protocol.get("token_bin_ms", BIN_MS))
+    loader = DataLoader(view, batch_size=256, shuffle=False, collate_fn=collate_events)
+    preds = torch.cat(
+        [model(*(b[k].to(device) for k in EVENT_KEYS))["behavior"].float().cpu() for b in loader]
     )
+    return preds, sum(p.numel() for p in model.parameters()), protocol
 
 
 def trial_bootstrap(
@@ -262,18 +261,21 @@ def main() -> None:
     )
     ds = datasets(sessions, args, holdout_seed=0)
     val = ds["val"]
-    y = val._targets_normalized
+    y = val.targets_normalized
     trials = np.array([t for _, t in val.trial_ids])
 
     runs: dict[str, dict[str, Any]] = {}
     notes: dict[str, str] = {}
     if args.checkpoint:
-        cortex = [cortex_predictions(val, Path(c), device) for c in args.checkpoint]
-        meta = torch.load(args.checkpoint[0], map_location="cpu", weights_only=False)
-        n = sum(v.numel() for v in meta["model_state_dict"].values()) / 1e6
-        name = f"Cortex ({n:.2f} M)"
-        runs[name] = {"preds": cortex, "checkpoints": args.checkpoint}
-        notes[name] = f"{meta['protocol'].get('token_bin_ms')} ms tokens, step chosen on holdout"
+        # The checkpoints are seeds of one model: one row, so they must agree.
+        scored = [cortex_predictions(val, Path(c), device) for c in args.checkpoint]
+        kinds = {(n_params, protocol.get("token_bin_ms")) for _, n_params, protocol in scored}
+        if len(kinds) > 1:
+            raise ValueError(f"checkpoints differ in size or token width: {sorted(kinds)}")
+        ((n_params, token_bin_ms),) = kinds
+        name = f"Cortex ({n_params / 1e6:.2f} M)"
+        runs[name] = {"preds": [p for p, _, _ in scored], "checkpoints": args.checkpoint}
+        notes[name] = f"{token_bin_ms} ms tokens, step chosen on holdout"
     for n_hist, label in ((1, "Wiener, mean rate"), (12, "Wiener, 12×50 ms history")):
         runs[label] = run_wiener(sessions, args, n_hist)
         notes[label] = f"CV alpha = {runs[label]['alpha']:g}"

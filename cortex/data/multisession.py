@@ -29,13 +29,15 @@ import torch
 from torch.utils.data import Dataset
 
 from cortex.data.nlb import (
+    MC_MAZE_NWB,
     Sample,
     TrialAlignedSource,
-    _sample,
     load_trial_aligned_source,
+    make_sample,
     rebin,
     unlabeled_windows,
     velocity_on_bin_grid,
+    zscore_stats,
 )
 from cortex.utils.logging import get_logger
 
@@ -63,7 +65,7 @@ SESSIONS: dict[str, SessionSpec] = {
         SessionSpec(
             MC_MAZE,
             "000128",
-            "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb",
+            MC_MAZE_NWB,
             "26e85f09-39b7-480f-b337-278a8f034007",
             "Jenkins",
             "2009-09-25",
@@ -225,13 +227,9 @@ def pretrain_windows(
 
 
 def velocity_stats(session: LoadedSession, windows: Sequence[tuple[int, int]]) -> np.ndarray:
-    """(2, D) mean and std of the velocity at each window's last bin (NaN ignored)."""
+    """(2, D) mean and std of the velocity at each window's last bin (see zscore_stats)."""
     ends = np.asarray([e - 1 for _, e in windows], dtype=np.int64)
-    v = session.velocity[ends] if len(ends) else np.zeros((0, 2), np.float32)
-    v = v[np.isfinite(v).all(axis=1)]
-    if not len(v):
-        return np.stack([np.zeros(2), np.ones(2)]).astype(np.float32)
-    return np.stack([v.mean(0), v.std(0).clip(min=1e-6)]).astype(np.float32)
+    return np.stack(zscore_stats(session.velocity[ends]))
 
 
 class MultiSessionDataset(Dataset[Sample]):
@@ -270,7 +268,7 @@ class MultiSessionDataset(Dataset[Sample]):
         raw = s.velocity[end - 1]
         ok = bool(np.isfinite(raw).all())
         target = (raw - self.stats[i][0]) / self.stats[i][1] if ok else np.zeros(2, np.float32)
-        out = _sample(
+        out = make_sample(
             rebin(s.source.bin_counts[start:end], self.rebin_factor),
             target,
             self.spike_value_buckets,

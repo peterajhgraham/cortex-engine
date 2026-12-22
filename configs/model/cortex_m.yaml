@@ -13,4 +13,5 @@ max_time_bins: 1024
 spike_value_buckets: 8
 
 behavior_dim: 2
+per_dim_readout: false  # one readout vector per behaviour dim (see CortexConfig)
 use_masked_spike_head: false

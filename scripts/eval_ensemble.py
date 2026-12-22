@@ -28,17 +28,21 @@ import torch
 from torch import Tensor
 from torch.utils.data import DataLoader
 
-from cortex.data.nlb import TrialAlignedDataset, build_trial_aligned_datasets, collate_events, rebin
-from cortex.models import CortexModel
-from cortex.models.config import CORTEX_S, config_from_checkpoint
-from cortex.models.cortex import load_weights, unwrap_state_dict
-from cortex.training.baselines import dense_loader, train_gru, train_transformer
+from cortex.data.nlb import (
+    EVENT_KEYS,
+    MC_MAZE_NWB,
+    TrialAlignedDataset,
+    build_trial_aligned_datasets,
+    collate_events,
+)
+from cortex.models.config import CORTEX_S
+from cortex.models.cortex import load_checkpoint_model
+from cortex.training.baselines import dense_loader, dense_windows, train_gru, train_transformer
 from cortex.training.eval import r2_score
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
-NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 BIN_MS = 5
 OUT = Path("benchmarks/training/ensemble_causal")
 COMMITTED = Path("benchmarks/training/trial_aligned_causal.json")
@@ -50,15 +54,12 @@ def cortex_predictions(
 ) -> Tensor:
     """(N_val, 2) normalized-velocity predictions of one Cortex checkpoint,
     scored at the token resolution it was trained with (as eval_trial_aligned)."""
-    state = torch.load(str(checkpoint), map_location=device, weights_only=False)
-    model = CortexModel(config_from_checkpoint(state.get("config"))).to(device).eval()
-    load_weights(model, unwrap_state_dict(state))
+    model, _, protocol = load_checkpoint_model(checkpoint, device)
     view = copy.copy(val_ds)
-    view.token_bin_ms = int((state.get("protocol") or {}).get("token_bin_ms", BIN_MS))
+    view.token_bin_ms = int(protocol.get("token_bin_ms", BIN_MS))
     loader = DataLoader(view, batch_size=64, shuffle=False, collate_fn=collate_events)
-    keys = ("neuron_ids", "time_bins", "values", "batch_indices")
     return torch.cat(
-        [model(*(b[k].to(device) for k in keys))["behavior"].float().cpu() for b in loader]
+        [model(*(b[k].to(device) for k in EVENT_KEYS))["behavior"].float().cpu() for b in loader]
     )
 
 
@@ -73,12 +74,7 @@ def baseline_predictions(
 ) -> list[Tensor]:
     """Per-seed val predictions of the GRU or Transformer, trained exactly as
     eval_trial_aligned.run_neural_baseline trains them (same seeds, loaders, hparams)."""
-
-    def dense(ds: TrialAlignedDataset) -> tuple[Tensor, Tensor]:
-        x = np.stack([rebin(ds.window_counts(i), bin_ms // BIN_MS) for i in range(len(ds))])
-        return torch.from_numpy(x.astype(np.float32)), torch.from_numpy(ds._targets_normalized)
-
-    (X_tr, Y_tr), (X_va, Y_va) = dense(train_ds), dense(val_ds)
+    (X_tr, Y_tr), (X_va, Y_va) = (dense_windows(ds, bin_ms // BIN_MS) for ds in (train_ds, val_ds))
     preds = []
     for seed in range(seeds):
         torch.manual_seed(seed)
@@ -228,7 +224,7 @@ def main() -> None:
     committed = json.loads(COMMITTED.read_text())
 
     train_ds, val_ds = build_trial_aligned_datasets(
-        nwb_path=Path(args.data_root) / NWB_REL,
+        nwb_path=Path(args.data_root) / MC_MAZE_NWB,
         bin_size_ms=BIN_MS,
         window_ms=600,
         target_offset_ms=0,
@@ -236,7 +232,7 @@ def main() -> None:
         max_neurons=CORTEX_S.max_neurons,
         spike_value_buckets=CORTEX_S.spike_value_buckets,
     )
-    y = torch.from_numpy(val_ds._targets_normalized)
+    y = torch.from_numpy(val_ds.targets_normalized)
     by_ckpt = {c["checkpoint"]: c["r2"] for c in committed["cortex"]}
     models: dict[str, Any] = {}
     all_preds: dict[str, list[Tensor]] = {}

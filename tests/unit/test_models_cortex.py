@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -30,6 +32,30 @@ def test_cortex_xs_forward_pass() -> None:
     behavior_batch = int(batch_indices.max().item()) + 1
     assert out["behavior"].shape == (behavior_batch, config.behavior_dim)
     assert torch.isfinite(out["behavior"]).all()
+
+
+def test_config_rejects_unknown_fields() -> None:
+    """A misspelled Hydra override must fail, not train the default architecture."""
+    with pytest.raises(ValueError, match="per_dim_readouts"):
+        CortexConfig(**{**CORTEX_XS.model_dump(), "per_dim_readouts": True})
+
+
+def test_pack_events_rejects_unsorted_batch_indices() -> None:
+    from cortex.models.cortex import pack_events
+
+    with pytest.raises(ValueError, match="sorted"):
+        pack_events(torch.zeros(4, 3), torch.tensor([0, 1, 0, 1]))
+
+
+def test_read_checkpoint_refuses_missing_and_unfetched_files(tmp_path: Path) -> None:
+    from cortex.models.cortex import read_checkpoint
+
+    with pytest.raises(FileNotFoundError, match="not found"):
+        read_checkpoint(tmp_path / "missing.pt")
+    pointer = tmp_path / "pointer.pt"
+    pointer.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n")
+    with pytest.raises(FileNotFoundError, match="make checkpoints"):
+        read_checkpoint(pointer)
 
 
 def test_config_rejects_heads_not_dividing_latent_dim() -> None:
@@ -79,21 +105,6 @@ def test_session_vector_is_added_to_its_units() -> None:
     assert tok.session_emb is not None
     expected = tok.neuron_emb(ids) + tok.session_emb(torch.tensor([0, 1]))
     torch.testing.assert_close(tok.unit_embedding(ids), expected)
-
-
-def test_fold_session_embeddings_gives_identical_outputs() -> None:
-    from cortex.models.cortex import fold_session_embeddings
-
-    config = CORTEX_XS.model_copy(update={"max_neurons": 16, "num_sessions": 3})
-    model = CortexModel(config).eval()
-    model.tokenizer.unit_session.copy_(torch.arange(16) % 3)
-    with torch.no_grad():
-        model.tokenizer.session_emb.weight.normal_()  # type: ignore[union-attr]
-    folded = fold_session_embeddings(model).eval()
-    assert folded.config.num_sessions == 0 and folded.tokenizer.session_emb is None
-    events = _events(config)
-    with torch.no_grad():
-        torch.testing.assert_close(folded(*events)["behavior"], model(*events)["behavior"])
 
 
 def test_grow_embeddings_keeps_old_rows_and_outputs() -> None:

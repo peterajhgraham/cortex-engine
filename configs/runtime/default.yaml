@@ -1,13 +1,11 @@
 device: auto  # auto | cuda | mps | cpu — auto picks the best available backend
-seed: 42
-deterministic: false  # Triton autotune is non-deterministic
 
+# bf16 params with fp32 reductions through FSDP's policy: only under torchrun
+# with world size > 1. A single-process run is fp32 whatever this says.
 mixed_precision: true
 compile: false  # torch.compile, enable per-experiment
 
 checkpoint_dir: ./checkpoints
-log_dir: ./logs
-results_dir: ./results
 
 # W&B
 wandb_enabled: false  # opt in: runtime.wandb_enabled=true (needs `wandb login`)

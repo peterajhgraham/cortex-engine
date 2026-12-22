@@ -8,11 +8,17 @@ Three reference sizes:
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-class CortexConfig(BaseModel, frozen=True):
-    """Architecture of a Cortex model."""
+class CortexConfig(BaseModel):
+    """Architecture of a Cortex model.
+
+    Unknown fields are rejected, so a misspelled Hydra override fails instead
+    of silently training the default architecture.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     # Tokens (one per spike event)
     hidden_dim: int = Field(..., gt=0)
@@ -41,7 +47,8 @@ class CortexConfig(BaseModel, frozen=True):
     per_dim_readout: bool = False
     use_masked_spike_head: bool = False  # self-supervised pretraining head (training only)
 
-    # Triton kernels (CUDA only; PyTorch fallback elsewhere)
+    # Fused Triton tokenizer kernel: CUDA inference only (no autograd); the
+    # PyTorch path runs whenever gradients are needed and on every other device.
     use_kernels: bool = False
 
     @model_validator(mode="after")
@@ -88,6 +95,8 @@ CORTEX_M = CortexConfig(
     behavior_dim=2,
 )
 
+PRESETS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
+
 
 def config_from_checkpoint(
     stored: object, default: CortexConfig = CORTEX_S, heads: bool = False
@@ -95,8 +104,12 @@ def config_from_checkpoint(
     """Rebuild the CortexConfig pickled in a checkpoint under the current schema.
 
     Older checkpoints carry fields that no longer exist and lack newer ones;
-    re-validating their attributes drops the former and defaults the latter.
+    the former are dropped and the latter take their defaults.
     heads=False (inference) drops the training-only masked-spike head.
     """
-    config = default if stored is None else CortexConfig.model_validate(dict(vars(stored)))
+    if stored is None:
+        config = default
+    else:
+        fields = {k: v for k, v in vars(stored).items() if k in CortexConfig.model_fields}
+        config = CortexConfig.model_validate(fields)
     return config if heads else config.model_copy(update={"use_masked_spike_head": False})

@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
-from cortex.training.baselines import GRUDecoder, make_dense_loader, train_gru
+from cortex.training.baselines import GRUDecoder, dense_loader, dense_windows, train_gru
 
 
 def _session(seed: int) -> SessionData:
@@ -36,8 +36,8 @@ def _split(split: str, sessions: list[SessionData]) -> NLBDataset:
 
 def test_gru_baseline_trains_and_reports_finite_r2() -> None:
     sessions = [_session(seed=11)]
-    train_loader = make_dense_loader(_split("train", sessions), batch_size=16, shuffle=True)
-    val_loader = make_dense_loader(_split("val", sessions), batch_size=16, shuffle=False)
+    train_loader = dense_loader(*dense_windows(_split("train", sessions)), 16, shuffle=True)
+    val_loader = dense_loader(*dense_windows(_split("val", sessions)), 16, shuffle=False)
 
     model, r2 = train_gru(
         train_loader,
@@ -87,8 +87,8 @@ def test_fit_on_holdout_returns_the_best_holdout_epoch(monkeypatch: pytest.Monke
     from cortex.training import baselines
 
     sessions = [_session(seed=3)]
-    train_loader = make_dense_loader(_split("train", sessions), batch_size=16, shuffle=True)
-    held_loader = make_dense_loader(_split("val", sessions), batch_size=16, shuffle=False)
+    train_loader = dense_loader(*dense_windows(_split("train", sessions)), 16, shuffle=True)
+    held_loader = dense_loader(*dense_windows(_split("val", sessions)), 16, shuffle=False)
     scores, states = iter([0.2, 0.6, 0.4]), []
     real_r2 = baselines.r2_score
 

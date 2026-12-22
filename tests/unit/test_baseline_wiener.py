@@ -10,7 +10,8 @@ import numpy as np
 import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
-from cortex.training.baselines import WienerFilter, fit_wiener, make_dense_loader
+from cortex.training.baselines import WienerFilter, dense_windows
+from cortex.training.eval import r2_score
 
 
 def _linear_session(n_bins: int = 2400, n_units: int = 16, seed: int = 0) -> SessionData:
@@ -36,10 +37,12 @@ def _make_split(split: str, sessions: list[SessionData]) -> NLBDataset:
 
 def test_wiener_filter_recovers_linear_signal() -> None:
     sessions = [_linear_session(seed=10)]
-    train_loader = make_dense_loader(_make_split("train", sessions), batch_size=32, shuffle=False)
-    val_loader = make_dense_loader(_make_split("val", sessions), batch_size=32, shuffle=False)
-
-    _, r2 = fit_wiener(train_loader, val_loader, behavior_dim=2, alpha=1e-2)
+    X, Y = dense_windows(_make_split("train", sessions))
+    X_val, Y_val = dense_windows(_make_split("val", sessions))
+    model = WienerFilter(X[0].numel(), behavior_dim=2, alpha=1e-2)
+    model.fit_closed_form(X.flatten(1), Y)
+    with torch.no_grad():
+        r2 = r2_score(Y_val, model(X_val.flatten(1)))
     assert r2 > 0.5, f"Wiener failed to recover linear signal: R²={r2}"
 
 

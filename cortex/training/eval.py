@@ -9,11 +9,10 @@ import torch
 from torch import Tensor, nn
 from torch.utils.data import DataLoader
 
+from cortex.data.nlb import EVENT_KEYS
 from cortex.utils.logging import get_logger
 
 log = get_logger(__name__)
-
-_EVENT_KEYS = ("neuron_ids", "time_bins", "values", "batch_indices")
 
 
 @dataclass
@@ -51,7 +50,7 @@ def evaluate(
     model.eval()
     preds, targets = [], []
     for batch in loader:
-        out = model(*(batch[k].to(device) for k in _EVENT_KEYS))
+        out = model(*(batch[k].to(device) for k in EVENT_KEYS))
         preds.append(out["behavior"].float().cpu())
         targets.append(batch["behavior"].float())  # labels stay on CPU
 

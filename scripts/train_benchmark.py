@@ -3,9 +3,10 @@
 This is what `make train-xs / train-s / train-m` run. Training goes through
 the FSDP loop (`cortex.training.train.run_training_loop`): one process trains
 the bare model; under torchrun the model is sharded with FSDP2 (fp32) and the
-fit trials are split across ranks. Writes
-benchmarks/training/cortex_<model>_train.json (loss/eval curves, step timing,
-protocol, hardware) and cortex_<model>_final.pt. Causal protocol by default.
+fit trials are split across ranks. Writes <out-dir>/cortex_<model>[_<tag>]_train.json
+(loss/eval curves, step timing, protocol, hardware) and
+cortex_<model>[_<tag>]_final.pt (the holdout-selected weights, config and
+protocol). Causal protocol by default.
 Weights & Biases logging is off unless --wandb or CORTEX_WANDB=1
 (`make train-xs WANDB=1`); it never changes training.
 
@@ -33,6 +34,7 @@ from torch.utils.data.distributed import DistributedSampler
 
 from cortex.data.multisession import MC_MAZE, UnitRegistry
 from cortex.data.nlb import (
+    MC_MAZE_NWB,
     SpikeWindowDataset,
     build_trial_aligned_datasets,
     collate_events,
@@ -40,8 +42,8 @@ from cortex.data.nlb import (
     unlabeled_windows,
 )
 from cortex.models import CortexModel
-from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS, CortexConfig
-from cortex.models.cortex import grow_embeddings, load_weights, unwrap_state_dict
+from cortex.models.config import PRESETS, config_from_checkpoint
+from cortex.models.cortex import grow_embeddings, load_weights, read_checkpoint, unwrap_state_dict
 from cortex.training.eval import evaluate
 from cortex.training.train import (
     TrainState,
@@ -55,8 +57,6 @@ from cortex.training.train import (
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
-MODELS = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}
-NWB = "./data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 log = get_logger(__name__)
 
 
@@ -97,8 +97,9 @@ def pretrain(
             scheduler.step()
             step += 1
             if step % 100 == 0:
-                history.append({"step": step, **parts})
-                log.info("pretrain_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
+                values = {k: v.item() for k, v in parts.items()}
+                history.append({"step": step, **values})
+                log.info("pretrain_step", step=step, **{k: round(v, 4) for k, v in values.items()})
             if step >= args.pretrain_steps:
                 break
     return history
@@ -192,8 +193,9 @@ def unit_identification(
             optimizer.zero_grad(set_to_none=True)
             step += 1
             if step % 100 == 0:
-                history.append({"step": step, **parts})
-                log.info("unit_id_step", step=step, **{k: round(v, 4) for k, v in parts.items()})
+                values = {k: v.item() for k, v in parts.items()}
+                history.append({"step": step, **values})
+                log.info("unit_id_step", step=step, **{k: round(v, 4) for k, v in values.items()})
             if early and step % eval_every == 0:
                 score()
             if step >= args.unit_id_steps or stop:
@@ -232,8 +234,8 @@ class _OffsetWindows(SpikeWindowDataset):
 
 def load_pretrained(path: Path) -> tuple[CortexModel, UnitRegistry, dict[str, Any]]:
     """A multi-session checkpoint, grown to hold MC_Maze if it was not in the mix."""
-    payload = torch.load(path, map_location="cpu", weights_only=False)
-    config = CortexConfig.model_validate(dict(vars(payload["config"])))
+    payload = read_checkpoint(path)
+    config = config_from_checkpoint(payload["config"], heads=True)
     registry = UnitRegistry.from_json(payload["registry"])
     model = CortexModel(config)
     load_weights(model, unwrap_state_dict(payload))
@@ -295,14 +297,14 @@ def finish_wandb(run: Any, summary: dict[str, Any], ckpt: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model", choices=MODELS, default="s")
+    p.add_argument("--model", choices=PRESETS, default="s")
     p.add_argument("--max-steps", type=int, default=2000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--warmup-steps", type=int, default=200)
-    p.add_argument("--nwb-path", default=NWB)
+    p.add_argument("--nwb-path", default=f"./data/{MC_MAZE_NWB}")
     p.add_argument("--out-dir", type=Path, default=Path("benchmarks/training"))
     p.add_argument("--window-ms", type=int, default=600)
     p.add_argument("--target-offset-ms", type=int, default=0)
@@ -406,7 +408,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
     overrides = {"num_latents": args.num_latents, "num_layers": args.num_layers}
-    config = MODELS[args.model].model_copy(
+    config = PRESETS[args.model].model_copy(
         update={
             "dropout": args.dropout,
             "use_masked_spike_head": use_head,
@@ -473,8 +475,6 @@ def main() -> None:
         for i, (t, o) in enumerate(zip(train_ds.trial_ids, train_ds.offsets_ms, strict=True))
         if t in holdout and o == protocol["target_offset_ms"]
     ]
-    if train_offsets is not None and protocol["target_offset_ms"] not in train_offsets:
-        raise ValueError("--train-offsets must include the eval offset (for the holdout)")
     fit_ds = Subset(train_ds, fit_idx)
     sampler = (
         DistributedSampler(fit_ds, num_replicas=world_size, rank=rank, seed=args.seed)
