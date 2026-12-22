@@ -2,9 +2,11 @@
 
 This is what `make train-xs / train-s / train-m` run. Training goes through
 the FSDP loop (`cortex.training.train.run_training_loop`): one process trains
-the bare model; under torchrun the model is sharded with FSDP2 (fp32) and the
-fit trials are split across ranks. Writes <out-dir>/cortex_<model>[_<tag>]_train.json
-(loss/eval curves, step timing, protocol, hardware) and
+the bare model; under torchrun the model is sharded with FSDP2 and the fit
+trials are split across ranks. fp32 unless --bf16 (one CUDA process): forward
+and loss under bf16 autocast, eval in fp32. Writes
+<out-dir>/cortex_<model>[_<tag>]_train.json (loss/eval curves, step timing,
+protocol, hardware, precision) and
 cortex_<model>[_<tag>]_final.pt (the holdout-selected weights, config and
 protocol). Causal protocol by default.
 Weights & Biases logging is off unless --wandb or CORTEX_WANDB=1
@@ -53,6 +55,7 @@ from cortex.training.train import (
     maybe_wrap_fsdp,
     run_training_loop,
     setup_distributed,
+    training_precision,
 )
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
@@ -397,13 +400,30 @@ def main() -> None:
         help=f"also log the run to Weights & Biases (needs `wandb login`; default off, "
         f"or on when {WANDB_ENV}=1); logging only, training is unchanged",
     )
+    p.add_argument(
+        "--bf16",
+        action="store_true",
+        help="bf16 autocast training in one CUDA process; masked-spike pretraining "
+        "(--pretrain-steps) and eval stay fp32. An error on any other device or "
+        "under torchrun (multi-GPU bf16 is `make train-fsdp`)",
+    )
     p.add_argument("--wandb-project", default="cortex-engine")
     p.add_argument("--wandb-entity", default=None, help="W&B user or team; default: yours")
     args = p.parse_args()
     configure_logging(level="INFO")
     rank, local_rank, world_size = setup_distributed()
-    if world_size > 1 and (args.pretrain_steps or args.init_checkpoint or args.ema_decay):
-        raise ValueError("--pretrain-steps, --init-checkpoint and --ema-decay are single-process")
+    if world_size > 1 and (
+        args.pretrain_steps or args.init_checkpoint or args.ema_decay or args.bf16
+    ):
+        raise ValueError(
+            "--pretrain-steps, --init-checkpoint, --ema-decay and --bf16 are single-process"
+        )
+    device = select_device(args.device, local_rank=local_rank)
+    if args.bf16 and device.type != "cuda":
+        # select_device falls back to CPU when CUDA is missing: never let that
+        # pass for a bf16 run.
+        p.error(f"--bf16 needs a CUDA device, got {device}")
+    precision = training_precision(mixed_precision=args.bf16, device=device, world_size=world_size)
     wandb_run = init_wandb(args) if rank == 0 else None
     torch.manual_seed(args.seed)
     use_head = args.pretrain_steps > 0 or args.spike_loss_weight > 0
@@ -437,7 +457,6 @@ def main() -> None:
         "token_bin_ms": args.token_bin_ms,
     }
     protocol["causal"] = protocol["post_target_ms"] == 0
-    device = select_device(args.device, local_rank=local_rank)
 
     train_ds, val_ds = build_trial_aligned_datasets(
         Path(args.nwb_path),
@@ -513,7 +532,8 @@ def main() -> None:
     else:
         model = CortexModel(config).to(device)
     pretrain_log = pretrain(model, train_ds, args, device, gen) if args.pretrain_steps else []
-    # A no-op in one process; under torchrun, FSDP2 shards (fp32, like every committed run).
+    # A no-op in one process; under torchrun, FSDP2 shards in fp32, like every
+    # committed run (--bf16 is refused there above).
     model = maybe_wrap_fsdp(model, enable_mixed_precision=False)
     optim_cfg = OmegaConf.create(
         {"lr": args.lr, "weight_decay": args.weight_decay, "betas": [0.9, 0.95]}
@@ -547,6 +567,7 @@ def main() -> None:
         "train_start",
         device=str(device),
         world_size=world_size,
+        precision=precision,
         params_m=round(n_params / 1e6, 2),
         **protocol,
     )
@@ -584,6 +605,7 @@ def main() -> None:
         generator=gen,
         ema=ema,
         keep_best_state=True,
+        bf16_autocast=precision == "bf16-autocast",
     )
     if dist.is_initialized():
         dist.destroy_process_group()
@@ -597,6 +619,7 @@ def main() -> None:
         "device": str(device),
         "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
         "world_size": world_size,
+        "precision": precision,
         "protocol": protocol,
         "max_steps": args.max_steps,
         "seed": args.seed,

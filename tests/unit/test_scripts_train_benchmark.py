@@ -199,3 +199,21 @@ def test_wandb_run_gets_config_summary_and_checkpoint(
     assert run.artifacts[0].name == "cortex_xs_seed0_final"
     assert run.artifacts[0].files == [str(ckpt)]
     assert run.finished
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_bf16_is_rejected_off_cuda(
+    device: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--bf16 must fail, not train in fp32, when the run would not be on CUDA,
+    including `--device cuda` falling back to CPU on a machine without CUDA."""
+    if torch.cuda.is_available():
+        pytest.skip("CUDA is available: --bf16 is valid here")
+    monkeypatch.delenv("RANK", raising=False)
+    monkeypatch.delenv("CORTEX_WANDB", raising=False)
+    monkeypatch.setattr(sys, "argv", ["train_benchmark.py", "--device", device, "--bf16"])
+    tb = _script()
+    with pytest.raises(SystemExit) as exc:
+        tb.main()
+    assert exc.value.code == 2
+    assert "--bf16 needs a CUDA device" in capsys.readouterr().err

@@ -121,8 +121,8 @@ The maximum possible improvement from this kernel is bounded by the 10.5% sectio
 
 ### Finding 4 — Tokenizer is 1.1%: below the 5% Triton threshold
 
-`tokenizer = 1.39 ms (1.1%)`. Per CLAUDE.md: *"Never write a Triton kernel for an op that takes
-less than 5% of inference time."*
+`tokenizer = 1.39 ms (1.1%)`. Per [CONTRIBUTING.md](../../CONTRIBUTING.md#core-engineering-principles):
+*"Never write a Triton kernel for an op that takes less than 5% of inference time."*
 
 The fused tokenizer kernel is scheduled in Phase 2.1 for **infrastructure and CUDA-at-scale
 reasons** — not because the profiling justifies it on MPS. The expectation that the lookups
