@@ -1,5 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
+        eval-per-bin \
         bench-kernels bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -29,6 +30,8 @@ help:
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
 	@echo "    train-sliding  Cortex-XS on sliding windows through the FSDP loop, CPU (SEED=0)"
 	@echo "    eval-sliding   Sliding-window eval: every sliding checkpoint + Wiener/GRU/Transformer"
+	@echo "    eval-per-bin   Per-bin eval (every 5 ms around onset) of the sliding models + onset"
+	@echo "                   comparison with the trial-aligned ones, 10 threads"
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
@@ -146,6 +149,16 @@ train-sliding:
 eval-sliding:
 	python scripts/eval_sliding_window.py \
 	    $(foreach f,$(wildcard $(SLIDING_DIR)/cortex_*_final.pt),--checkpoint $(f))
+
+# Per-bin protocol (benchmarks/training/per_bin.md): the sliding models at every 5 ms
+# bin of [onset - 250, onset + 450) ms, and at onset next to the trial-aligned e20
+# checkpoints. 10 threads, the setting of sliding_window.json: the script stops
+# unless its sliding rows reproduce that report exactly.
+E20_CKPTS := $(foreach s,0 1 2,benchmarks/training/cortex_xs_l32l2_tok50_seed$(s)_final.pt)
+eval-per-bin:
+	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
+	    $(foreach f,$(wildcard $(SLIDING_DIR)/cortex_*_final.pt),--checkpoint $(f)) \
+	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f))
 
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).

@@ -416,6 +416,109 @@ it. Cortex now beats the Transformer, and that is resolvable too. The GRU and
 Transformer val scores match the #34 run to the last digit (same seeds, same
 machine).
 
+## Per-bin targets (2026-12-22, CPU)
+
+ROADMAP item 2, step 2. Every 5 ms bin t of [onset − 250, onset + 450) ms on the
+574 val trials (140 bins per trial, 80,360 targets, the NLB MC_Maze region) is
+decoded from the 600 ms of spikes ending with t's bin; the target is the
+velocity in that bin, z-scored with all train-trial bins. Movement onset only
+chooses the scored bins: each input is the sliding window ending at t
+(`cortex.data.nlb.onset_windows`; `NLBDataset(target_offsets_ms=...)`).
+Report: [`../per_bin.md`](../per_bin.md) (`make eval-per-bin`).
+
+Decisions fixed before val was read:
+- **No new training for the windowed models.** At a fixed 600 ms history a
+  per-bin output sees exactly the spikes of the sliding window ending at that
+  bin, and sliding training already supervises every 50 ms bin. So the three
+  sliding Cortex checkpoints, Wiener, and the GRU / Transformer retrained
+  exactly as the sliding eval trains them (same seeds, same holdout) are scored.
+- **Selection unchanged**: Cortex step and GRU / Transformer epoch on
+  whole-trial holdout R². Per-bin holdout R² is logged only (GRU 0.903–0.909,
+  Cortex 0.887–0.889, Transformer 0.880–0.889 over the three seeds).
+- **Behaviour lag 0, causal inputs**, as in both existing protocols. Not
+  comparable to the NLB leaderboard (acausal rates, ridge, +100 ms lag).
+- Pooled R² is primary (NLB convention), the per-offset curve secondary;
+  paired bootstrap over whole val trials, 2,000 resamples, the same for every
+  model and column.
+- **10 threads** (Apple M4 Pro, torch 2.16), the setting of
+  `sliding_window.json`: the script recomputes the sliding rows and stops unless
+  they equal that report exactly. They did, to the last digit.
+
+The data change is additive. The default `NLBDataset` path was checked by
+re-running both reference commands at 4 threads: e20 seed 0 (1,000 steps) and the
+600-step sliding run give the same checkpoint tensors, loss log, eval log and
+selected step as before the change, bit for bit.
+
+| Model | Sliding R² | Per-bin pooled R² (seeds) | Cortex − model, 95% CI |
+|---|---|---|---|
+| Cortex (sliding recipe) | 0.886 | **0.892** (0.891, 0.894, 0.890) | — |
+| GRU | 0.899 | **0.903** (0.902, 0.905, 0.903) | −0.012 [−0.016, −0.008] |
+| Transformer | 0.878 | 0.884 (0.875, 0.890, 0.887) | +0.008 [+0.004, +0.011] |
+| Wiener, 12×50 ms history | 0.572 | 0.697 | +0.195 [+0.185, +0.205] |
+
+The per-bin protocol keeps the sliding ranking, and both comparisons resolve:
+Cortex still trails the GRU (by 0.012) and beats the Transformer. Every model
+scores a little higher than on sliding windows. The likely reason: the per-bin
+region holds about 97% of the sliding val variance but leaves out most hold
+and inter-trial bins and their residuals.
+
+Two secondary readings:
+- **Per-offset R²** (across trials at each offset) is far below 0 for every
+  model before onset, where the hand is nearly still and the across-trial
+  variance is tiny. From +50 ms on it is 0.81–0.93 for Cortex and the GRU leads
+  in every 50 ms band. The mean over offsets is dominated by the pre-onset bins,
+  and its Cortex − GRU interval (+0.48 [−1.20, +2.36]) contains 0.
+- **At onset** (the trial-aligned target) the sliding-trained models score
+  negative R² (Cortex −1.69, GRU −1.24, Transformer −1.32), while the
+  trial-aligned models trained on onset alone score 0.70–0.73. These are the
+  e20 checkpoints, which reproduce their committed per-seed R² exactly, and the
+  trial-aligned GRU / Transformer, which reproduce theirs to within 5e-7.
+  Every sliding − trial-aligned interval excludes 0 (Cortex −2.39 [−3.27,
+  −1.76]). Training on every bin does not help at onset: one offset's R² is
+  relative to that offset's small across-trial variance, which only
+  onset-trained, onset-z-scored models fit.
+
+A smoke run of the evaluation script (1 epoch, seed 0) also read val for the
+seed-0 sliding checkpoint before the full run. No model, step or metric choice
+changed after it.
+
+### History probe: does a causal GRU gain from more than 600 ms? (seed-0 holdout)
+
+Design option D2 (streaming decoding) only pays if history longer than 600 ms
+carries information; target onset comes about 1 s before movement onset. Probe
+(`scripts/probe_history.py`, raw numbers in
+[`history_probe.json`](history_probe.json)): two unidirectional GRUs
+(2 × 128, 50 ms inputs, AdamW lr 1e-3), 3 seeds each, scored on the per-bin
+bins of the 172 seed-0 **holdout** trials (24,080 targets). Val was never read.
+Budgets were fixed in advance and the last epoch / step is reported, with no
+selection. Apple M4 Pro, 4 threads, torch 2.16.
+
+- *Windowed*: trained on the sliding train windows (600 ms), 10 epochs, batch 32.
+- *Streaming*: 8,000 steps of 32 segments × 3.2 s with a loss at every 50 ms
+  step. Segments start at random bins whose whole span avoids holdout and val
+  trials (629,690 possible starts), and targets come from train trials only.
+  It is scored by streaming from each trial's `start_time`, a task event:
+  0.9–3.05 s of history, median 1.95 s.
+
+| Scoring | Holdout per-bin R² (seeds 0, 1, 2) | Mean | − windowed, 95% CI |
+|---|---|---|---|
+| Windowed GRU | 0.899, 0.894, 0.891 | 0.895 | — |
+| Streaming GRU, from trial start | 0.904, 0.905, 0.904 | **0.904** | +0.009 [+0.002, +0.017] |
+| Streaming GRU, stream started 0–1 s earlier at random | 0.904, 0.905, 0.904 | 0.904 | +0.009 [+0.002, +0.017] |
+| Streaming GRU weights, scored on 600 ms windows only | 0.902, 0.906, 0.903 | 0.904 | +0.009 [+0.002, +0.017] |
+
+The streaming GRU beats the windowed one beyond seed noise: every streaming
+seed is above every windowed seed, and the paired interval excludes 0 (the
+rule fixed before the run). So this is reported here and step d is not started.
+But the gain does not come from history. The same streaming weights scored on
+600 ms windows alone keep almost all of it: full history minus 600 ms is
++0.0006 [−0.0003, +0.0017], per seed +0.0017 / −0.0005 / +0.0007, so that
+difference is unresolved. A random earlier start changes nothing, so there is no
+clock leak. What helped is the streaming training regime: a target at every step
+of a segment, about 16 M targets in 8,000 steps against 0.86 M per windowed run.
+It was not matched for targets or compute, and it says nothing yet about Cortex.
+The windowed curve was also still noisy at epoch 10 (0.890–0.900 over epochs 7–10).
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

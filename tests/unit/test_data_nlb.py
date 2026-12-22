@@ -19,6 +19,7 @@ from cortex.data.nlb import (
     build_window_index,
     collate_events,
     events_from_bin_matrix,
+    onset_windows,
     sliding_windows,
 )
 
@@ -144,6 +145,81 @@ def test_sliding_windows_split_by_trial_and_keep_training_blind() -> None:
                         assert end <= a or start >= b
     # Val and holdout windows may look back into the previous trial.
     assert any(start < spans[k, 0] for start, _, k in w["val"])
+
+
+def _onset_session(splits: list[str], onset_in_trial: int = 120) -> SessionData:
+    """_trial_session with a movement onset `onset_in_trial` bins into every trial."""
+    session = _trial_session(splits)
+    assert session.trial_spans is not None
+    session.trial_onsets = session.trial_spans[:, 0] + onset_in_trial
+    return session
+
+
+def test_onset_windows_stay_inside_their_trial() -> None:
+    splits = ["train", "val", "train", "train"]
+    session = _onset_session(splits, onset_in_trial=60)
+    spans = session.trial_spans
+    assert spans is not None
+    w = onset_windows(session, window_bins=40, offsets_bins=range(-30, 150, 10))
+    for windows in w.values():
+        for start, end, k, off in windows:
+            assert end - 1 == spans[k, 0] + 60 + off  # target = onset + offset
+            assert spans[k, 0] <= start and end <= spans[k, 1]  # no bin of another trial
+    # -30 would start 10 bins before the trial, +140 ends past its stop: both dropped.
+    offs = {off for *_, off in w["val"]}
+    assert offs == set(range(-20, 140, 10))
+    assert {splits[k] for *_, k, _ in w["val"]} == {"val"}
+
+
+def test_onset_windows_share_the_sliding_holdout_draw() -> None:
+    session = _onset_session(["train", "val"] * 6)
+    kw = {"holdout_frac": 0.5, "holdout_seed": 3}
+    sliding = sliding_windows(session, window_bins=40, stride_bins=5, **kw)
+    onset = onset_windows(session, window_bins=40, offsets_bins=[0, 20], **kw)
+    for split in ("train", "holdout", "val"):
+        assert {k for *_, k, _ in onset[split]} == {k for *_, k in sliding[split]}
+
+
+def test_per_bin_targets_use_train_trial_statistics_only() -> None:
+    session = _onset_session(["train", "val"] * 4)
+    sliding = NLBDataset([session], "val", 5, 200, 25, 8, holdout_frac=0.25)
+    per_bin = NLBDataset(
+        [session], "val", 5, 200, 25, 8, holdout_frac=0.25, target_offsets_ms=[-100, 0, 100]
+    )
+    np.testing.assert_array_equal(per_bin.behavior_mean, sliding.behavior_mean)
+    np.testing.assert_array_equal(per_bin.behavior_std, sliding.behavior_std)
+    session.behavior[204:408] += 100.0  # the first val trial: must not move the z-scoring
+    moved = NLBDataset([session], "val", 5, 200, 25, 8, target_offsets_ms=[-100, 0, 100])
+    np.testing.assert_array_equal(moved.behavior_mean, per_bin.behavior_mean)
+    assert per_bin.offsets_ms == [-100, 0, 100] * 4
+
+
+def test_per_bin_inputs_do_not_depend_on_onset() -> None:
+    """Moving the onset changes which bins are scored, never what a window ending
+    at a given bin contains: it is the same slice of the recording either way."""
+    session = _onset_session(["train", "val"] * 3, onset_in_trial=120)
+    offsets = list(range(-100, 200, 5))
+    a = NLBDataset([session], "val", 5, 200, 25, 8, target_offsets_ms=offsets)
+    session.trial_onsets = session.trial_onsets + 7  # type: ignore[operator]
+    b = NLBDataset([session], "val", 5, 200, 25, 8, target_offsets_ms=offsets)
+    ends_a = {w[2]: i for i, w in enumerate(a.windows)}
+    ends_b = {w[2]: i for i, w in enumerate(b.windows)}
+    assert set(ends_a) != set(ends_b)  # different bins are scored
+    shared = set(ends_a) & set(ends_b)
+    assert len(shared) > 10
+    for end in shared:
+        i, j = ends_a[end], ends_b[end]
+        np.testing.assert_array_equal(a.window_counts(i), session.bin_counts[end - 40 : end])
+        np.testing.assert_array_equal(a.window_counts(i), b.window_counts(j))
+        for key in ("neuron_ids", "time_bins", "values", "behavior"):
+            assert torch.equal(a[i][key], b[j][key])
+
+
+def test_onset_windows_need_onsets() -> None:
+    with pytest.raises(ValueError, match="onsets"):
+        onset_windows(_trial_session(["train"]), window_bins=40, offsets_bins=[0])
+    with pytest.raises(ValueError, match="target_offsets_ms"):
+        NLBDataset([_onset_session(["train"])], "train", 5, 200, 25, 8, target_offsets_ms=[3])
 
 
 def test_sliding_windows_without_trials_use_contiguous_blocks() -> None:
