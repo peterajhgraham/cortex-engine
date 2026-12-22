@@ -1,17 +1,20 @@
 // k6 load test for Cortex-Engine.
 //
-// Three scenarios:
+// Two scenarios:
 //   1. constant load at moderate rate (baseline behavior)
-//   2. ramping load (find saturation point)
-//   3. spike test (resilience under burst)
+//   2. ramping load up to 1000 req/s (find the saturation point)
 //
-// SLO check: 99% of requests under 30ms.
+// Threshold: p99 under 30 ms, the serving target. The alerting SLO is the looser
+// 50 ms (docs/slo.md). Nothing is written to disk; k6 prints the summary.
+//
+// From the host:  k6 run -e CORTEX_BASE=http://localhost:8080 ops/k6/load_test.js
+// The compose `loadgen` service sets CORTEX_BASE=http://cortex-engine:8080.
 
 import http from "k6/http";
 import { check } from "k6";
 import { Trend } from "k6/metrics";
 
-const BASE = __ENV.CORTEX_BASE || "http://cortex-engine:8080";
+const BASE = __ENV.CORTEX_BASE || "http://localhost:8080";
 
 const latencyTrend = new Trend("cortex_e2e_latency_ms", true);
 
@@ -54,7 +57,7 @@ function makeEvents(count) {
     events.push({
       neuron_id: Math.floor(Math.random() * 256),
       time_bin: Math.floor(Math.random() * 120),
-      value: Math.floor(Math.random() * 8),
+      value: Math.floor(Math.random() * 8), // 0s and repeats are summed away server-side
     });
   }
   return events;

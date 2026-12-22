@@ -1,8 +1,12 @@
-"""Accelerator selection: CUDA, then MPS, then CPU."""
+"""Accelerator selection: CUDA, then MPS, then CPU.
+
+Ops without an MPS kernel raise unless PYTORCH_ENABLE_MPS_FALLBACK=1 is in the
+environment before torch is first imported (PyTorch reads it once, at import),
+so it has to be set by the shell, not here.
+"""
 
 from __future__ import annotations
 
-import os
 import platform
 import subprocess
 
@@ -23,8 +27,6 @@ def select_device(preference: str = "auto", local_rank: int = 0) -> torch.device
     if pref in ("auto", "cuda") and torch.cuda.is_available():
         device = torch.device(f"cuda:{local_rank}")
     elif pref in ("auto", "mps") and _mps_ready():
-        # Ops without an MPS kernel fall back to CPU instead of raising.
-        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         device = torch.device("mps")
     else:
         if pref not in ("auto", "cpu"):

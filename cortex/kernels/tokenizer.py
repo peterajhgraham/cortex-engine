@@ -38,8 +38,10 @@ Triton bugs to avoid
   - ONLY BLOCK_E and BLOCK_D need `tl.constexpr` (used in tl.arange).
     E, D, and all strides are RUNTIME scalars — marking them constexpr would
     recompile the kernel for every new (E, D) pair, destroying performance.
-  - The autotune `key=["E", "D"]` caches the best config per (E, D) pair,
-    which is independent of whether E/D are constexpr.
+  - The autotune key is (E_BUCKET, D) with E_BUCKET = next_power_of_2(E), not
+    E itself. E is the batch's event count, which almost never repeats between
+    serving batches or training steps, and every new key value re-benchmarks
+    all configs. Bucketing bounds that to one tuning run per power of two.
 
 References
 ----------
@@ -73,10 +75,9 @@ def fused_tokenizer_reference(
     time_bins: torch.Tensor,  # (E,) int64
     values: torch.Tensor,  # (E,) int64
 ) -> torch.Tensor:  # (E, D)
-    """Pure-PyTorch reference.
+    """Pure-PyTorch reference; the correctness target of the Triton kernel.
 
-    The Triton kernel must match this within rtol=1e-3 / atol=1e-2 for
-    bfloat16 and within rtol=1e-5 / atol=1e-5 for float32.
+    The tolerances it must meet are in tests/unit/test_kernel_tokenizer.py.
     """
     return neuron_emb[neuron_ids] + time_emb[time_bins] + value_emb[values]
 
@@ -100,7 +101,7 @@ if _TRITON_AVAILABLE:
             triton.Config({"BLOCK_E": 16, "BLOCK_D": 256}, num_warps=4),
             triton.Config({"BLOCK_E": 32, "BLOCK_D": 256}, num_warps=8),
         ],
-        key=["E", "D"],  # re-autotune when input shape changes; does NOT require constexpr
+        key=["E_BUCKET", "D"],  # see module docstring: E itself would retune every batch
     )
     @triton.jit  # type: ignore[untyped-decorator]
     def _fused_tokenizer_kernel(  # type: ignore[no-untyped-def]
@@ -117,6 +118,7 @@ if _TRITON_AVAILABLE:
         # Runtime shape — NOT constexpr; only BLOCK_* need constexpr (used in tl.arange)
         E,  # int: number of spike events
         D,  # int: embedding / hidden dimension
+        E_BUCKET,  # int: next_power_of_2(E); autotune key only, unused in the body
         # Row strides in elements (not bytes); these are runtime values, not constexpr
         neuron_stride,  # int: stride(neuron_emb, 0) == D for contiguous tensors
         time_stride,  # int: stride(time_emb, 0)
@@ -182,7 +184,10 @@ def fused_tokenizer(
     time_bins: torch.Tensor,
     values: torch.Tensor,
 ) -> torch.Tensor:
-    """Triton-fused spike tokenizer.  Requires CUDA; falls back to reference on other devices.
+    """Triton-fused spike tokenizer on CUDA; the PyTorch reference everywhere else.
+
+    On the kernel path the output has no autograd graph (the kernel writes a
+    fresh tensor), so it is for inference only.
 
     Args:
         neuron_emb: (N_vocab, D) float tensor, contiguous
@@ -196,7 +201,8 @@ def fused_tokenizer(
         tokens: (E, D) float tensor with the same dtype as the embedding tables
 
     Raises:
-        RuntimeError: if CUDA is not available and triton is not installed
+        ValueError: on CUDA with triton, if a table is not contiguous, the index
+            shapes differ, or the tables' hidden dims differ.
     """
     device = neuron_emb.device
     if device.type != "cuda" or not _TRITON_AVAILABLE:
@@ -241,6 +247,7 @@ def fused_tokenizer(
         out,
         E,
         D,
+        triton.next_power_of_2(E),
         neuron_emb.stride(0),
         time_emb.stride(0),
         value_emb.stride(0),

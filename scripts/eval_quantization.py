@@ -1,4 +1,4 @@
-"""INT8 accuracy on real data: R² of a trained Cortex-S, fp32 vs bf16 vs INT8.
+"""INT8 accuracy on real data: R² of a trained Cortex checkpoint, fp32 vs bf16 vs INT8.
 
 This is the measurement Phase 2 asks for ("INT8 loses < 1% R² vs fp16"), on a
 trained checkpoint and real MC_Maze trials, instead of random weights and
@@ -13,7 +13,10 @@ synthetic inputs.
     did not record it).
 
 Usage:
-    python scripts/eval_quantization.py --checkpoint PATH [--legacy-acausal]
+    python scripts/eval_quantization.py --checkpoint PATH --out REPORT.md [--legacy-acausal]
+
+--out is required: every committed report has its own file, and a default
+would silently overwrite one of them. The JSON goes next to it.
 """
 
 from __future__ import annotations
@@ -21,7 +24,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -29,10 +31,10 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from cortex.data.nlb import build_trial_aligned_datasets, collate_events
+from cortex.data.nlb import MC_MAZE_NWB, build_trial_aligned_datasets, collate_events
 from cortex.models import CortexModel
 from cortex.models.config import config_from_checkpoint
-from cortex.models.cortex import load_weights, unwrap_state_dict
+from cortex.models.cortex import load_weights, read_checkpoint, unwrap_state_dict
 from cortex.quantization.calibrate import (
     attach_calibration_hooks,
     convert_model,
@@ -42,14 +44,14 @@ from cortex.quantization.calibrate import (
     remove_calibration_hooks,
 )
 from cortex.training.eval import r2_score
+from cortex.utils.device import hardware_name
 from cortex.utils.logging import configure_logging
 
 SIZES = {256: "Cortex-XS", 512: "Cortex-S", 768: "Cortex-M"}  # by latent_dim
-NWB_REL = "000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 
 
 @torch.no_grad()
-def _r2(model: torch.nn.Module, loader: DataLoader, autocast_bf16: bool = False) -> float:
+def _r2(model: torch.nn.Module, loader: DataLoader[Any], autocast_bf16: bool = False) -> float:
     model.eval()
     preds, trues = [], []
     for b in loader:
@@ -66,12 +68,12 @@ def main() -> None:
     p.add_argument("--data-root", default="./data")
     p.add_argument("--legacy-acausal", action="store_true")
     p.add_argument("--calib-trials", type=int, default=256)
-    p.add_argument("--out", type=Path, default=Path("benchmarks/quantization/results.md"))
+    p.add_argument("--out", type=Path, required=True, help="markdown report; JSON goes next to it")
     args = p.parse_args()
     configure_logging(level="WARNING")
     torch.manual_seed(0)
 
-    state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    state = read_checkpoint(args.checkpoint)
     protocol = state.get("protocol") or (
         {"window_ms": 600, "target_offset_ms": 0, "post_target_ms": 500}
         if args.legacy_acausal
@@ -81,7 +83,7 @@ def main() -> None:
         raise ValueError("checkpoint has no protocol metadata; pass --legacy-acausal if it is old")
 
     train_ds, val_ds = build_trial_aligned_datasets(
-        Path(args.data_root) / NWB_REL,
+        Path(args.data_root) / MC_MAZE_NWB,
         window_ms=protocol["window_ms"],
         target_offset_ms=protocol["target_offset_ms"],
         post_target_ms=protocol["post_target_ms"],
@@ -124,8 +126,8 @@ def main() -> None:
     md = [
         f"# INT8 Quantization: {SIZES.get(config.latent_dim, 'Cortex')} on real MC_Maze trials",
         "",
-        f"Measured {time.strftime('%Y-%m-%d')} on {platform.machine()} CPU. Checkpoint "
-        f"`{args.checkpoint.name}`, protocol {protocol}.",
+        f"Measured {time.strftime('%Y-%m-%d')} on {hardware_name(torch.device('cpu'))}. "
+        f"Checkpoint `{args.checkpoint}`, protocol {protocol}.",
         f"Calibration: {len(calib_idx)} train trials. Evaluation: {len(val_ds)} val trials.",
         f"Quantized {n_q}/{n_lin} `nn.Linear` layers (embeddings and norms stay fp32).",
         "",
@@ -148,7 +150,8 @@ def main() -> None:
         "Reproduce:",
         "",
         "```bash",
-        f"python scripts/eval_quantization.py --checkpoint {args.checkpoint.name}"
+        f"python scripts/eval_quantization.py --checkpoint {args.checkpoint} --out {args.out}"
+        + (f" --calib-trials {args.calib_trials}" if args.calib_trials != 256 else "")
         + (" --legacy-acausal" if args.legacy_acausal else ""),
         "```",
         "",

@@ -5,7 +5,7 @@
 #                  -f ops/docker/docker-compose.cpu.yml up
 #
 # This override:
-#   - Removes the NVIDIA GPU device reservation
+#   - Removes the NVIDIA GPU device reservation (`!reset`; Compose >= 2.24)
 #   - Builds from Dockerfile.cpu (Python base, no CUDA)
 #   - Forces CORTEX_DEVICE=cpu
 #   - Removes the OTel collector (optional dependency)
@@ -16,8 +16,9 @@ services:
       context: ../..
       dockerfile: ops/docker/Dockerfile.cpu
     image: cortex-engine:cpu
-    deploy:
-      resources: {}
+    # Compose merges mappings, so an empty `deploy` would keep the base file's
+    # GPU reservation; !reset drops it.
+    deploy: !reset {}
     environment:
       - CORTEX_DEVICE=cpu
       - CORTEX_LOG_LEVEL=INFO
@@ -26,8 +27,6 @@ services:
       - CORTEX_BATCH_TIMEOUT_MS=0
       # No OTel collector in CPU-only stack
       - CORTEX_OTEL_ENDPOINT=
-    depends_on:
-      - prometheus
 
   otel-collector:
     profiles: ["otel"]

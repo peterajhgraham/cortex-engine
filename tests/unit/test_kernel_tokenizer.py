@@ -212,6 +212,7 @@ class TestSpikeTokenizerDispatch:
             out = tok(nid, tb, val)
         assert out.shape == (64, 64)
 
+    @pytest.mark.gpu
     def test_pytorch_and_kernel_paths_agree(self):
         """Both paths must produce identical results for the same weights + inputs."""
         if not torch.cuda.is_available():

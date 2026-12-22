@@ -1,3 +1,4 @@
+{{- $volume := or .Values.checkpoint.existingClaim .Values.checkpoint.hostPath }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,14 +18,16 @@ spec:
       labels:
         app.kubernetes.io/name: {{ .Chart.Name }}
         app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- if not .Values.serviceMonitor.enabled }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "{{ .Values.service.port }}"
         prometheus.io/path: "/metrics"
+      {{- end }}
     spec:
       containers:
         - name: cortex
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -33,6 +36,10 @@ spec:
           env:
             - name: CORTEX_MAX_BATCH
               value: "{{ .Values.config.maxBatchSize }}"
+            - name: CORTEX_MAX_QUEUE
+              value: "{{ .Values.config.maxQueueSize }}"
+            - name: CORTEX_USE_KERNELS
+              value: "{{ .Values.config.useKernels }}"
             - name: CORTEX_BATCH_TIMEOUT_MS
               value: "{{ .Values.config.batchTimeoutMs }}"
             - name: CORTEX_DEADLINE_MS
@@ -45,10 +52,19 @@ spec:
             - name: CORTEX_OTEL_ENDPOINT
               value: "{{ .Values.config.otelEndpoint }}"
             {{- end }}
-            {{- if .Values.config.checkpointPath }}
-            - name: CORTEX_CHECKPOINT
-              value: "{{ .Values.config.checkpointPath }}"
+            {{- if (.Values.config).checkpointPath }}
+            {{- fail "config.checkpointPath was removed: set checkpoint.file plus checkpoint.existingClaim or checkpoint.hostPath" }}
             {{- end }}
+            {{- if .Values.checkpoint.file }}
+            - name: CORTEX_CHECKPOINT
+              value: "{{ trimSuffix "/" .Values.checkpoint.mountPath }}/{{ .Values.checkpoint.file }}"
+            {{- end }}
+          {{- if $volume }}
+          volumeMounts:
+            - name: checkpoints
+              mountPath: {{ .Values.checkpoint.mountPath }}
+              readOnly: true
+          {{- end }}
           livenessProbe:
             httpGet:
               path: {{ .Values.probes.liveness.path }}
@@ -63,6 +79,19 @@ spec:
             periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      {{- if $volume }}
+      volumes:
+        - name: checkpoints
+          {{- if .Values.checkpoint.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.checkpoint.existingClaim }}
+            readOnly: true
+          {{- else }}
+          hostPath:
+            path: {{ .Values.checkpoint.hostPath }}
+            type: Directory
+          {{- end }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

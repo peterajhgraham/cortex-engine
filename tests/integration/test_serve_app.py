@@ -60,6 +60,13 @@ def test_decode_schema_violation_is_422(client: TestClient) -> None:
     assert r.status_code == 422
 
 
+def test_decode_value_above_cap_is_422_not_500(client: TestClient) -> None:
+    # Values past int64 used to reach the worker's tensor build and fail the whole batch.
+    huge = [{"neuron_id": 0, "time_bin": 0, "value": 2**63}]
+    r = client.post("/decode", json={"request_id": "r", "session_id": "s", "events": huge})
+    assert r.status_code == 422
+
+
 def test_stream_roundtrip_multiple_frames(client: TestClient) -> None:
     with client.websocket_connect("/stream") as ws:
         for seq in range(3):
@@ -84,16 +91,30 @@ def test_stream_bad_frame_reports_error_and_session_survives(client: TestClient)
         assert ws.receive_json()["sequence_number"] == 2
 
 
-def test_metrics_endpoint_counts_each_batch_once(client: TestClient) -> None:
-    def batch_count() -> float:
-        for line in client.get("/metrics/").text.splitlines():
-            if line.startswith("cortex_batch_size_count"):
-                return float(line.split()[-1])
-        raise AssertionError("cortex_batch_size_count not exported")
+def _metric(client: TestClient, prefix: str) -> float:
+    for line in client.get("/metrics/").text.splitlines():
+        if line.startswith(prefix):
+            return float(line.split()[-1])
+    return 0.0  # a labelled series is absent until first observed
 
-    before = batch_count()
+
+def test_metrics_endpoint_counts_each_batch_once(client: TestClient) -> None:
+    before = _metric(client, "cortex_batch_size_count")
     client.post("/decode", json={"request_id": "m", "session_id": "s", "events": _events()})
-    assert batch_count() - before == 1
+    assert _metric(client, "cortex_batch_size_count") - before == 1
+
+
+def test_stream_frames_feed_the_latency_histogram(client: TestClient) -> None:
+    """The SLO alerts read cortex_request_latency_seconds; streaming must be in it."""
+    series = 'cortex_request_latency_seconds_count{endpoint="stream"}'
+    before = _metric(client, series)
+    with client.websocket_connect("/stream") as ws:
+        for seq in range(2):
+            ws.send_json({"sequence_number": seq, "events": _events()})
+            ws.receive_json()
+        ws.send_json({"sequence_number": 2, "events": "bad"})
+        assert ws.receive_json()["status"] == 422
+    assert _metric(client, series) - before == 2
 
 
 def test_missing_checkpoint_fails_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

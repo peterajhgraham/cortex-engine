@@ -17,9 +17,8 @@ from cortex.data.nlb import events_from_bin_matrix, rebin
 from cortex.models.config import CORTEX_XS
 from cortex.serve.worker import (
     InferenceWorker,
-    load_model,
     load_model_with_protocol,
-    rebin_events,
+    normalize_events,
     rebin_factor,
 )
 
@@ -28,7 +27,7 @@ from cortex.serve.worker import (
 def worker() -> InferenceWorker:
     torch.manual_seed(0)
     dev = torch.device("cpu")
-    return InferenceWorker(load_model(CORTEX_XS, device=dev), CORTEX_XS, dev)
+    return InferenceWorker(load_model_with_protocol(CORTEX_XS, device=dev).model, CORTEX_XS, dev)
 
 
 def _events(n: int, offset: int = 0) -> list[dict[str, int]]:
@@ -67,11 +66,9 @@ def test_empty_request_returns_zeros_and_does_not_disturb_others(
         {"neuron_id": 0, "time_bin": 0, "value": -1},
     ],
 )
-def test_out_of_range_events_rejected_before_forward(
-    worker: InferenceWorker, bad: dict[str, int]
-) -> None:
+def test_out_of_range_events_rejected(worker: InferenceWorker, bad: dict[str, int]) -> None:
     with pytest.raises(ValueError, match=r"outside|must be"):
-        worker.infer([{"request_id": "x", "events": [bad]}])
+        worker.validate_events([bad])
 
 
 def test_large_value_clipped_to_top_bucket(worker: InferenceWorker) -> None:
@@ -87,7 +84,9 @@ def test_large_value_clipped_to_top_bucket(worker: InferenceWorker) -> None:
 
 def test_missing_checkpoint_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="refusing to serve random weights"):
-        load_model(CORTEX_XS, checkpoint_path=str(tmp_path / "typo.pt"), device=torch.device("cpu"))
+        load_model_with_protocol(
+            CORTEX_XS, checkpoint_path=str(tmp_path / "typo.pt"), device=torch.device("cpu")
+        )
 
 
 @pytest.mark.parametrize("layout", ["model_state_dict", "model", "bare", "dir"])
@@ -106,7 +105,9 @@ def test_checkpoint_layouts_load_strictly(tmp_path: Path, layout: str) -> None:
         torch.save({"model": sd, "optim": {}, "state": {}}, path / "checkpoint.pt")
     else:
         torch.save({layout: sd}, path)
-    model = load_model(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
+    model = load_model_with_protocol(
+        CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu")
+    ).model
     for k, v in model.state_dict().items():
         assert torch.equal(v, sd[k]), k
 
@@ -118,7 +119,7 @@ def test_mismatched_checkpoint_fails_strict(tmp_path: Path) -> None:
     path = tmp_path / "s.pt"
     torch.save({"model_state_dict": CortexModel(CORTEX_S).state_dict()}, path)
     with pytest.raises(RuntimeError):
-        load_model(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
+        load_model_with_protocol(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
 
 
 def test_compiled_checkpoint_prefix_is_stripped(tmp_path: Path) -> None:
@@ -127,24 +128,34 @@ def test_compiled_checkpoint_prefix_is_stripped(tmp_path: Path) -> None:
     sd = CortexModel(CORTEX_XS).state_dict()
     path = tmp_path / "compiled.pt"
     torch.save({"model_state_dict": {f"_orig_mod.{k}": v for k, v in sd.items()}}, path)
-    model = load_model(CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu"))
+    model = load_model_with_protocol(
+        CORTEX_XS, checkpoint_path=str(path), device=torch.device("cpu")
+    ).model
     assert all(torch.equal(v, sd[k]) for k, v in model.state_dict().items())
 
 
 def test_sharded_checkpoint_dir_gets_a_clear_error(tmp_path: Path) -> None:
     (tmp_path / "shards").mkdir()
     with pytest.raises(ValueError, match="sharded"):
-        load_model(CORTEX_XS, checkpoint_path=str(tmp_path), device=torch.device("cpu"))
+        load_model_with_protocol(
+            CORTEX_XS, checkpoint_path=str(tmp_path), device=torch.device("cpu")
+        )
 
 
 def test_lfs_pointer_gets_a_clear_error(tmp_path: Path) -> None:
     ptr = tmp_path / "ckpt.pt"
     ptr.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n")
     with pytest.raises(FileNotFoundError, match="make checkpoints"):
-        load_model(CORTEX_XS, str(ptr), torch.device("cpu"))
+        load_model_with_protocol(CORTEX_XS, str(ptr), torch.device("cpu"))
 
 
 # ── Re-binning to the checkpoint's token width ────────────────────────────────
+
+
+def _tokens(window: torch.Tensor) -> list[tuple[int, int, int]]:
+    """(time_bin, neuron_id, value) per token, in the worker's column order."""
+    n, t, v = window.tolist()
+    return list(zip(t, n, v, strict=True))
 
 
 @settings(max_examples=50, deadline=None)
@@ -152,8 +163,8 @@ def test_lfs_pointer_gets_a_clear_error(tmp_path: Path) -> None:
     counts=hnp.arrays(np.int64, (120, 6), elements=st.integers(0, 4)),
     factor=st.sampled_from([1, 2, 10, 12]),
 )
-def test_rebin_events_matches_training_pipeline(counts: np.ndarray, factor: int) -> None:
-    """Server-side re-binning of native events == nlb.rebin + events_from_bin_matrix."""
+def test_normalize_events_matches_training_pipeline(counts: np.ndarray, factor: int) -> None:
+    """Server-side tokens of native events == nlb.rebin + events_from_bin_matrix, in order."""
     n_buckets = CORTEX_XS.spike_value_buckets
     t, n = np.nonzero(counts)
     native = [
@@ -161,15 +172,38 @@ def test_rebin_events_matches_training_pipeline(counts: np.ndarray, factor: int)
         for ti, ni in zip(t, n, strict=True)
     ]
     want_n, want_t, want_v = events_from_bin_matrix(rebin(counts, factor), n_buckets)
-    got = rebin_events(native, factor)
-    expected = sorted(zip(want_t.tolist(), want_n.tolist(), want_v.tolist(), strict=True))
-    clipped = [(e["time_bin"], e["neuron_id"], min(e["value"], n_buckets - 1)) for e in got]
-    assert sorted(clipped) == expected
+    got = [
+        (ti, ni, min(v, n_buckets - 1)) for ti, ni, v in _tokens(normalize_events(native, factor))
+    ]
+    assert got == list(zip(want_t.tolist(), want_n.tolist(), want_v.tolist(), strict=True))
 
 
-def test_rebin_events_sums_duplicates_before_clipping() -> None:
+def test_normalize_events_sums_duplicates_before_clipping() -> None:
     events = [{"neuron_id": 3, "time_bin": t, "value": 5} for t in range(10)]
-    assert rebin_events(events, 10) == [{"neuron_id": 3, "time_bin": 0, "value": 50}]
+    assert _tokens(normalize_events(events, 10)) == [(0, 3, 50)]
+
+
+def test_normalize_events_at_native_width_sums_duplicates_and_drops_zeros() -> None:
+    """Token width == API bin still yields training-distribution tokens."""
+    events = [
+        {"neuron_id": 4, "time_bin": 2, "value": 1},
+        {"neuron_id": 1, "time_bin": 2, "value": 0},
+        {"neuron_id": 4, "time_bin": 2, "value": 2},
+        {"neuron_id": 0, "time_bin": 0, "value": 1},
+    ]
+    assert _tokens(normalize_events(events, 1)) == [(0, 0, 1), (2, 4, 3)]
+
+
+@pytest.mark.parametrize("time_rebin", [1, 10])
+def test_warmup_runs_a_forward_pass(worker: InferenceWorker, time_rebin: int) -> None:
+    w = InferenceWorker(worker.model, CORTEX_XS, worker.device, time_rebin=time_rebin)
+    calls: list[int] = []
+    handle = w.model.register_forward_hook(lambda *_: calls.append(1))
+    try:
+        w.warmup(n_iters=2)
+    finally:
+        handle.remove()
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize(
@@ -216,7 +250,11 @@ def test_worker_rebins_native_events(worker: InferenceWorker) -> None:
     coarse = InferenceWorker(worker.model, CORTEX_XS, worker.device, time_rebin=10)
     native = _events(240)  # time_bin in [0, 120): a 600 ms window of 5 ms bins
     got = coarse.infer([{"request_id": "n", "events": native}])[0]["behavior"]
-    pre = worker.infer([{"request_id": "p", "events": rebin_events(native, 10)}])[0]["behavior"]
+    n, t, v = normalize_events(native, 10).tolist()
+    pre_binned = [
+        {"neuron_id": a, "time_bin": b, "value": c} for a, b, c in zip(n, t, v, strict=True)
+    ]
+    pre = worker.infer([{"request_id": "p", "events": pre_binned}])[0]["behavior"]
     assert got == pytest.approx(pre, abs=1e-6)
 
 

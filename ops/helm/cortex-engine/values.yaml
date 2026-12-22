@@ -2,13 +2,12 @@ replicaCount: 1
 
 image:
   repository: cortex-engine
-  tag: latest
+  tag: ""  # empty = the chart's appVersion; never a moving "latest" with IfNotPresent
   pullPolicy: IfNotPresent
 
 service:
   type: ClusterIP
-  port: 8080
-  metricsPort: 9090
+  port: 8080  # API and /metrics
 
 resources:
   limits:
@@ -18,29 +17,25 @@ resources:
     cpu: 2
     memory: 8Gi
 
-# Autoscaling tied to queue depth, not CPU
-autoscaling:
-  enabled: false
-  minReplicas: 1
-  maxReplicas: 4
-  metrics:
-    - type: Pods
-      pods:
-        metric:
-          name: cortex_queue_depth
-        target:
-          type: AverageValue
-          averageValue: "50"
-
 config:
   maxBatchSize: 32
-  maxQueueSize: 256
+  maxQueueSize: 256  # CORTEX_MAX_QUEUE: requests queued beyond this get 429
   batchTimeoutMs: 0
   deadlineMs: 30
   device: "cuda"
   logLevel: "INFO"
+  useKernels: false  # CORTEX_USE_KERNELS: fused Triton tokenizer
   # otelEndpoint: "http://otel-collector:4317"
-  # checkpointPath: "/checkpoints/cortex_s.pt"
+
+# Trained weights. The image ships none: with `file` empty the server runs on
+# random weights (latency tests only). With `file` set, CORTEX_CHECKPOINT is
+# <mountPath>/<file>, and the weights come from a PVC (existingClaim) or a node
+# directory (hostPath, single-node clusters), mounted read-only at mountPath.
+checkpoint:
+  file: ""  # e.g. cortex_s_tok50_seed0_final.pt
+  mountPath: /checkpoints
+  existingClaim: ""
+  hostPath: ""
 
 probes:
   liveness:
@@ -52,8 +47,11 @@ probes:
     initialDelaySeconds: 30
     periodSeconds: 10
 
+# Needs the prometheus-operator CRDs. Off by default: without the operator the
+# pod's prometheus.io/* annotations are the discovery mechanism, and enabling
+# both would scrape it twice.
 serviceMonitor:
-  enabled: true
+  enabled: false
   interval: 5s
 
 nodeSelector:

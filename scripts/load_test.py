@@ -19,8 +19,9 @@ Methodology
 -----------
 * `--warmup-requests` requests are sent through the measured path first and
   discarded, so one-time costs (allocator growth, cuDNN/Triton autotune, lazy
-  CUDA init) do not land in the percentiles.  The previous version of this
-  script reported a 261 ms p99 that was entirely a first-batch JIT spike.
+  CUDA init) do not land in the percentiles.
+* `--events` is raw events per request, drawn at random, so some repeat a
+  (neuron, bin); the worker sums those, so the model sees somewhat fewer tokens.
 * Every request has a hard timeout; a stall shows up as a failure count, not a
   hung benchmark.
 * The scheduler run records the real batch-size distribution from the worker,
@@ -33,6 +34,7 @@ Usage
   python scripts/load_test.py --compare --concurrency 8 --requests 500
   python scripts/load_test.py --model s --concurrency 32 --requests 2000
   python scripts/load_test.py --url http://localhost:8080 --concurrency 32
+  python scripts/load_test.py --model s --checkpoint CKPT --use-kernels   # CUDA: fused tokenizer
 """
 
 from __future__ import annotations
@@ -93,31 +95,19 @@ def compute_stats(latencies: list[float]) -> dict[str, float]:
     return out
 
 
-def _hardware_label(device: Any) -> str:
-    import torch
-
-    if device.type == "cuda":
-        return f"cuda ({torch.cuda.get_device_name(device)})"
-    if device.type == "mps":
-        return f"mps ({platform.machine()})"
-    return f"cpu ({platform.processor() or platform.machine()}, {torch.get_num_threads()} threads)"
-
-
-def _build_worker(model_name: str, checkpoint: str | None, max_batch: int) -> tuple[Any, Any]:
-    from cortex.models.config import CORTEX_M, CORTEX_S, CORTEX_XS
+def _build_worker(model_name: str, checkpoint: str | None, use_kernels: bool) -> tuple[Any, Any]:
+    from cortex.models.config import PRESETS
     from cortex.serve.app import ServerSettings
     from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
     from cortex.utils.device import select_device
 
-    config = {"xs": CORTEX_XS, "s": CORTEX_S, "m": CORTEX_M}[model_name]
+    config = PRESETS[model_name].model_copy(update={"use_kernels": use_kernels})
     device = select_device()
     model, config, protocol = load_model_with_protocol(
         config, checkpoint_path=checkpoint, device=device
     )
     time_rebin = rebin_factor(protocol, ServerSettings.model_fields["input_bin_ms"].default)
-    worker = InferenceWorker(
-        model=model, config=config, device=device, max_batch_size=max_batch, time_rebin=time_rebin
-    )
+    worker = InferenceWorker(model=model, config=config, device=device, time_rebin=time_rebin)
     worker.warmup(3)
     return worker, device
 
@@ -357,6 +347,9 @@ def main() -> None:
     parser.add_argument("--compare", action="store_true", help="run naive then scheduler")
     parser.add_argument("--model", choices=["xs", "s", "m"], default="s")
     parser.add_argument("--checkpoint", default=None)
+    parser.add_argument(
+        "--use-kernels", action="store_true", help="fused Triton tokenizer (CUDA only)"
+    )
     parser.add_argument("--requests", type=int, default=500)
     parser.add_argument("--warmup-requests", type=int, default=64)
     parser.add_argument("--concurrency", type=int, default=8)
@@ -373,10 +366,15 @@ def main() -> None:
     runs: list[dict[str, Any]] = []
     if args.url:
         runs.append(asyncio.run(run_http(args.url, args.requests, args.concurrency, args.events)))
-        hardware = "remote"
+        hardware, software = "remote", {}
     else:
-        worker, device = _build_worker(args.model, args.checkpoint, args.max_batch)
-        hardware = _hardware_label(device)
+        import torch
+
+        from cortex.utils.device import hardware_name
+
+        worker, device = _build_worker(args.model, args.checkpoint, args.use_kernels)
+        hardware = hardware_name(device)
+        software = {"torch": torch.__version__, "cuda": torch.version.cuda}
         print(f"Hardware: {hardware}")
         if args.compare or args.mode == "naive":
             runs.append(run_naive(worker, args.requests, args.events, args.warmup_requests))
@@ -411,6 +409,9 @@ def main() -> None:
             "hardware": hardware,
             "model": args.model,
             "weights": "checkpoint" if args.checkpoint else "random",
+            "use_kernels": args.use_kernels,
+            "python": platform.python_version(),
+            **software,
             "n_events": args.events,
             "n_requests": args.requests,
             "warmup": args.warmup_requests,

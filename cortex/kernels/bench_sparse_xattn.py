@@ -54,61 +54,20 @@ from __future__ import annotations
 
 import json
 import math
-import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 
-_REQUIRES_CUDA = """\
-bench_sparse_xattn: CUDA required.
-This benchmark measures the Triton block-sparse cross-attention kernel which
-only runs on CUDA devices.  Triton does not support Apple Metal (MPS) or CPU.
-
-To profile the PyTorch reference path on MPS:
-    PYTHONPATH=. .venv/bin/python scripts/profile_inference.py --device auto
-"""
-
-try:
-    import triton  # noqa: F401
-
-    _TRITON_AVAILABLE = True
-except ImportError:
-    _TRITON_AVAILABLE = False
-
-import torch.nn.functional as F  # noqa: E402
-
-from cortex.kernels.sparse_xattn import (  # noqa: E402
+from cortex.kernels._bench import median_ms, require_cuda_and_triton, run_metadata
+from cortex.kernels.sparse_xattn import (
     sparse_cross_attention,
     sparse_cross_attention_reference,
 )
-from cortex.utils.logging import configure_logging, get_logger  # noqa: E402
+from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
-
-# ── Timing helpers ────────────────────────────────────────────────────────────
-
-
-def _bench(
-    fn: Callable[..., Any], args: tuple[Any, ...], *, warmup: int = 25, iters: int = 100
-) -> float:
-    """Return median milliseconds per call (CUDA-synchronised)."""
-    for _ in range(warmup):
-        fn(*args)
-    torch.cuda.synchronize()
-
-    times: list[float] = []
-    for _ in range(iters):
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        fn(*args)
-        torch.cuda.synchronize()
-        times.append((time.perf_counter() - t0) * 1000)
-
-    times.sort()
-    return times[len(times) // 2]
 
 
 def _bandwidth_gbs(
@@ -199,7 +158,7 @@ def run(
             mask = _make_block_mask(n_q, n_k, density)
 
             # Sparse reference (PyTorch + mask expansion)
-            t_ref = _bench(
+            t_ref = median_ms(
                 sparse_cross_attention_reference,
                 (q, k, v, mask, BLOCK_L, BLOCK_E, scale),
                 warmup=warmup,
@@ -207,7 +166,7 @@ def run(
             )
 
             # Dense SDPA (no mask, flash-attention backend)
-            t_sdpa = _bench(
+            t_sdpa = median_ms(
                 F.scaled_dot_product_attention,
                 (q, k, v),
                 warmup=warmup,
@@ -220,7 +179,7 @@ def run(
                 .repeat_interleave(BLOCK_E, 1)[:, :E]
                 .to(device)
             )  # (L, E), broadcasts over (B, H)
-            t_sdpa_masked = _bench(
+            t_sdpa_masked = median_ms(
                 F.scaled_dot_product_attention,
                 (q, k, v, elem_mask),
                 warmup=warmup,
@@ -228,7 +187,7 @@ def run(
             )
 
             # Triton sparse kernel
-            t_triton = _bench(
+            t_triton = median_ms(
                 sparse_cross_attention,
                 (q, k, v, mask, BLOCK_L, BLOCK_E, scale),
                 warmup=warmup,
@@ -263,7 +222,7 @@ def run(
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = {
         "benchmark": "sparse_cross_attention",
-        "device": torch.cuda.get_device_name(),
+        **run_metadata(),
         "dtype": str(dtype),
         "block_l": BLOCK_L,
         "block_e": BLOCK_E,
@@ -285,15 +244,7 @@ def main() -> None:
     args = parser.parse_args()
     configure_logging()
 
-    if not torch.cuda.is_available():
-        log.error("cuda_required", detail=_REQUIRES_CUDA)
-        sys.exit(1)
-
-    if not _TRITON_AVAILABLE:
-        log.error(
-            "triton_unavailable", detail="Triton not installed; cannot benchmark kernel path."
-        )
-        sys.exit(1)
+    require_cuda_and_triton("bench_sparse_xattn")
 
     dtype = torch.bfloat16 if args.dtype == "bfloat16" else torch.float32
     run(output=args.output, dtype=dtype, warmup=args.warmup, iters=args.iters)

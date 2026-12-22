@@ -15,9 +15,11 @@ REQUEST_COUNTER = Counter(
     ["endpoint"],
 )
 
+# endpoint="decode": every POST /decode; endpoint="stream": each answered
+# WebSocket frame. The SLO alerts and the latency dashboard read this.
 REQUEST_LATENCY = Histogram(
     "cortex_request_latency_seconds",
-    "End-to-end request latency (queue + inference + serialization)",
+    "Server-side request latency: validation, queue wait and inference",
     ["endpoint"],
     buckets=(0.001, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
 )
@@ -43,8 +45,11 @@ BATCH_SIZE = Histogram(
 )
 
 # Resources
-GPU_MEMORY_USED = Gauge("cortex_gpu_memory_used_bytes", "GPU memory currently allocated")
-GPU_UTILIZATION = Gauge("cortex_gpu_utilization_percent", "Estimated GPU utilization")
+GPU_MEMORY_USED = Gauge("cortex_gpu_memory_used_bytes", "GPU memory allocated by tensors")
+GPU_MEMORY_TOTAL = Gauge("cortex_gpu_memory_total_bytes", "Total memory of the serving GPU")
+GPU_UTILIZATION = Gauge(
+    "cortex_gpu_utilization_percent", "GPU utilization from NVML, sampled once a second"
+)
 
 # Errors
 ERROR_COUNTER = Counter(

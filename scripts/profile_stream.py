@@ -8,7 +8,7 @@ Replays MC_Maze as a live stream: 600 ms causal windows ending every 50 ms
 Three measurements:
   1. Section timings of the batch-1 forward on the real checkpoint.
   2. K/V reuse across consecutive windows, under the two possible cache keys:
-     absolute spike time (what StreamingEmbeddingCache keys on) and the full
+     absolute spike time (the key of the removed StreamingEmbeddingCache) and the full
      (neuron_id, time_bin, value) token. Tokens use window-relative time bins,
      so only the second key is exact.
   3. An exact K/V memo (a gather from a precomputed per-token K/V table) in
@@ -36,13 +36,16 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from cortex.data.nlb import events_from_bin_matrix, load_trial_aligned_source, rebin
-from cortex.models.config import config_from_checkpoint
-from cortex.models.cortex import CortexModel, load_weights, pack_events, unwrap_state_dict
+from cortex.data.nlb import (
+    MC_MAZE_NWB,
+    events_from_bin_matrix,
+    load_trial_aligned_source,
+    rebin,
+)
+from cortex.models.cortex import CortexModel, load_checkpoint_model, pack_events
 from cortex.models.perceiver import attend
 from cortex.utils.logging import configure_logging
 
-NWB = "data/000128/sub-Jenkins/sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb"
 OUT = Path("benchmarks/profiling")
 
 
@@ -190,7 +193,7 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--checkpoint", default="benchmarks/training/cortex_xs_tok50_seed0_final.pt")
-    p.add_argument("--nwb", default=NWB)
+    p.add_argument("--nwb", default=f"data/{MC_MAZE_NWB}")
     p.add_argument("--windows", type=int, default=400)
     p.add_argument("--iters", type=int, default=400)
     p.add_argument(
@@ -204,11 +207,7 @@ def main() -> None:
     configure_logging(level="WARNING", json=False)
     torch.set_num_threads(args.threads)
 
-    payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    proto = payload["protocol"]
-    cfg = config_from_checkpoint(payload["config"])
-    model = CortexModel(cfg).eval()
-    load_weights(model, unwrap_state_dict(payload))
+    model, cfg, proto = load_checkpoint_model(args.checkpoint)
 
     src = load_trial_aligned_source(Path(args.nwb), bin_size_ms=5)
     factor = proto["token_bin_ms"] // 5
