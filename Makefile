@@ -24,7 +24,8 @@ help:
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
 	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (216 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
-	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output)"
+	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output;"
+	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
 	@echo "    train-sliding  Cortex-XS on sliding windows through the FSDP loop, CPU (SEED=0)"
@@ -101,6 +102,9 @@ SEED ?= 0
 # The committed results are CPU runs, and `--device auto` would pick MPS on a Mac.
 # GPU runs opt in: make train-m DEVICE=cuda.
 DEVICE ?= cpu
+# bf16 autocast on CUDA by default (fp32 weights and optimizer; the train JSON
+# records "precision"); BF16= opts out. CPU and MPS always train in fp32.
+BF16 ?= $(if $(filter cuda%,$(DEVICE)),1)
 # TAG overrides the output-name tag; OUT_DIR keeps a rerun from overwriting the
 # committed files (both used by .github/workflows/repro.yml).
 OUT_DIR ?= benchmarks/training
@@ -110,12 +114,12 @@ train-xs:
 	python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
 	    --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 --device $(DEVICE) \
 	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag $(or $(TAG),l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED)) \
-	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb)
+	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb) $(if $(BF16),--bf16)
 
 train-s train-m: train-%:
 	python scripts/train_benchmark.py --model $* --max-steps 2000 --device $(DEVICE) \
 	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag $(or $(TAG),tok$(TOKEN_BIN_MS)_seed$(SEED)) \
-	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb)
+	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb) $(if $(BF16),--bf16)
 
 # Multi-GPU FSDP2 via torchrun (Hydra config; sliding-window data):
 #   make train-fsdp MODEL=s NPROC=2 [ARGS="runtime.wandb_enabled=true"]

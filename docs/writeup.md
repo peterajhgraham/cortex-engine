@@ -252,9 +252,11 @@ none of it needed a GPU.
 ## 5. Training infrastructure
 
 The training loop uses FSDP2 (`fully_shard`) for each self-attention block and then
-the root, so the root's forward pass all-gathers block by block. Mixed precision is
-bf16 parameters with fp32 reductions through FSDP's policy, so a single-GPU run
-stays in fp32. Sharded checkpoints use `torch.distributed.checkpoint`, which writes
+the root, so the root's forward pass all-gathers block by block. Mixed precision
+across ranks is bf16 parameters with fp32 reductions through FSDP's policy; a
+single-GPU run uses bf16 autocast over forward and loss instead, with fp32 weights
+and optimizer, and CPU runs stay in fp32. Each train JSON records which precision
+ran. Sharded checkpoints use `torch.distributed.checkpoint`, which writes
 per-rank shards and can reshard on load.
 
 Running FSDP on one device exercises none of the distributed code paths, and the

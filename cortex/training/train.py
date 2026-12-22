@@ -1,10 +1,16 @@
 """FSDP2 training loop for all Cortex sizes.
 
 One code path: a single process trains the bare model; under torchrun each
-self-attention block and the root are wrapped with `fully_shard`. Mixed
-precision (bf16 params, fp32 reductions) applies only through FSDP's policy,
-i.e. under torchrun with world size > 1; a single-process run is fp32 on
-every device, whatever `runtime.mixed_precision` says.
+self-attention block and the root are wrapped with `fully_shard`. Precision
+(`training_precision`, recorded in every train JSON):
+
+- "fsdp-bf16": under torchrun with world size > 1, FSDP's MixedPrecisionPolicy
+  (bf16 params, fp32 reductions).
+- "bf16-autocast": a single CUDA process; forward and loss run under bf16
+  autocast, while backward, the optimizer and the master weights stay fp32
+  (bf16 has fp32's exponent range, so there is no GradScaler). Eval is fp32.
+- "fp32": everything else, including every CPU and MPS run, whatever
+  `runtime.mixed_precision` says.
 
 `run_training_loop` is the only supervised training loop: the Hydra entry point
 below (sliding windows) and `scripts/train_benchmark.py` (trial-aligned windows,
@@ -19,6 +25,7 @@ import math
 import os
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -93,6 +100,19 @@ def build_model(model_cfg: DictConfig) -> CortexModel:
     """Build a CortexModel from a Hydra/Omega model config."""
     config = CortexConfig(**cast(dict[str, Any], OmegaConf.to_container(model_cfg, resolve=True)))
     return CortexModel(config)
+
+
+def training_precision(*, mixed_precision: bool, device: torch.device, world_size: int) -> str:
+    """Which precision a run trains in: "fsdp-bf16", "bf16-autocast" or "fp32".
+
+    Autocast is never stacked on FSDP's MixedPrecisionPolicy: with world size
+    > 1 the policy is the one bf16 mechanism.
+    """
+    if not mixed_precision:
+        return "fp32"
+    if world_size > 1:
+        return "fsdp-bf16"
+    return "bf16-autocast" if device.type == "cuda" else "fp32"
 
 
 def maybe_wrap_fsdp(model: nn.Module, *, enable_mixed_precision: bool) -> nn.Module:
@@ -290,18 +310,22 @@ def main(cfg: DictConfig) -> None:
     torch.manual_seed(cfg.seed)
 
     device = select_device(preference=cfg.runtime.device, local_rank=local_rank)
+    precision = training_precision(
+        mixed_precision=cfg.runtime.mixed_precision, device=device, world_size=world_size
+    )
 
     if is_main_process():
         log.info(
             "training_start",
             world_size=world_size,
             device=str(device),
+            precision=precision,
             config=OmegaConf.to_container(cfg, resolve=True),
         )
 
     # Model + FSDP
     model: nn.Module = build_model(cfg.model).to(device)
-    model = maybe_wrap_fsdp(model, enable_mixed_precision=cfg.runtime.mixed_precision)
+    model = maybe_wrap_fsdp(model, enable_mixed_precision=precision == "fsdp-bf16")
     if rank:
         # Dropout and masking draws differ per rank; rank 0 keeps the stream
         # of a single-process run.
@@ -341,9 +365,10 @@ def main(cfg: DictConfig) -> None:
             wandb_run=wandb_run,
             holdout_loader=holdout_loader,
             keep_best_state=True,
+            bf16_autocast=precision == "bf16-autocast",
         )
         if is_main_process():
-            _save_selected(checkpoint_dir, cfg, result, device, world_size)
+            _save_selected(checkpoint_dir, cfg, result, device, world_size, precision)
     finally:
         if wandb_run is not None:
             wandb_run.finish()
@@ -367,6 +392,7 @@ def run_training_loop(
     generator: torch.Generator | None = None,
     ema: AveragedModel | None = None,
     keep_best_state: bool = False,
+    bf16_autocast: bool = False,
 ) -> TrainResult:
     """Train for cfg.training.max_steps optimizer steps of grad_accum_steps micro-batches.
 
@@ -376,11 +402,19 @@ def run_training_loop(
     cfg.training: `log_every` (50), `event_dropout` (0), `masked_spike_fraction`
     (0.15). `checkpoint_dir=None` skips the sharded checkpoints. With `ema`,
     the averaged weights are the ones scored, kept and saved as "best".
+    `bf16_autocast` runs forward and loss under CUDA bf16 autocast (single
+    process only); backward, the optimizer step and eval stay fp32.
 
     Raises:
+        ValueError: bf16_autocast on a non-CUDA device or under FSDP with world
+            size > 1 (use MixedPrecisionPolicy there).
         RuntimeError: keep_best_state is set but no eval was selected (the
             holdout R² was NaN at every eval), so there are no weights to keep.
     """
+    if bf16_autocast and device.type != "cuda":
+        raise ValueError(f"bf16 autocast needs a CUDA device, got {device}")
+    if bf16_autocast and dist.is_initialized() and dist.get_world_size() > 1:
+        raise ValueError("bf16 autocast is single-process; FSDP uses MixedPrecisionPolicy")
     t = cfg.training
     log_every = t.get("log_every", 50)
     event_dropout = t.get("event_dropout", 0.0)
@@ -398,14 +432,15 @@ def run_training_loop(
             batch = {
                 k: v.to(device) for k, v in drop_events(batch, event_dropout, generator).items()
             }
-            loss, components = compute_loss(
-                model,
-                batch,
-                behavior_weight=t.behavior_loss_weight,
-                masked_spike_weight=t.masked_spike_loss_weight,
-                mask_frac=t.get("masked_spike_fraction", 0.15),
-                generator=generator,
-            )
+            with torch.autocast("cuda", dtype=torch.bfloat16) if bf16_autocast else nullcontext():
+                loss, components = compute_loss(
+                    model,
+                    batch,
+                    behavior_weight=t.behavior_loss_weight,
+                    masked_spike_weight=t.masked_spike_loss_weight,
+                    mask_frac=t.get("masked_spike_fraction", 0.15),
+                    generator=generator,
+                )
             (loss / t.grad_accum_steps).backward()
             micro_batches += 1
             if micro_batches % t.grad_accum_steps:
@@ -537,7 +572,12 @@ def _rank0_decides(flag: bool) -> bool:
 
 
 def _save_selected(
-    root: Path, cfg: DictConfig, result: TrainResult, device: torch.device, world_size: int
+    root: Path,
+    cfg: DictConfig,
+    result: TrainResult,
+    device: torch.device,
+    world_size: int,
+    precision: str,
 ) -> None:
     """Write the holdout-selected weights as one file (what the eval scripts load)
     and a train summary (loss / eval logs, selected step) next to the checkpoints."""
@@ -561,6 +601,7 @@ def _save_selected(
         "experiment_name": cfg.experiment_name,
         "hardware": hardware_name(device),
         "world_size": world_size,
+        "precision": precision,
         "torch": torch.__version__,
         "protocol": protocol,
         "config": OmegaConf.to_container(cfg, resolve=True),

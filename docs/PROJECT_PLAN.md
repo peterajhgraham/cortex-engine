@@ -1,12 +1,46 @@
 # Project Plan: Cortex-Engine
 
-This document is the extended companion to `CLAUDE.md`. It enumerates every
-deliverable, success criterion, and "definition of done" check.
+What cortex-engine is, the targets it was planned against, and each phase's
+deliverables and definition of done. How to work on it is in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 The checklists below are the original definitions of done, not live status.
-Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
+Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance) and every
+measured number in [`BENCHMARKS.md`](../BENCHMARKS.md).
 
-## Phase 1: Model + Training Pipeline
+## Project identity
+
+**cortex-engine:** production inference infrastructure for transformer-based
+neural decoders. Custom Triton kernels, FSDP training, continuous batching,
+sub-30 ms p99 latency.
+
+**Hero targets** (targets, not results):
+
+- p99 latency under 30 ms for Cortex-S streaming inference on a single A10
+- 5x throughput over a naive PyTorch baseline at saturating load
+- 4x memory reduction via INT8 quantization with less than 1% accuracy regression
+- Greater than 80% GPU utilization at peak throughput
+
+## Phase order
+
+Phases run in order: phase N+1 starts once phase N's deliverables are complete
+and its benchmarks are recorded.
+
+## Phase 1: Model + Training Pipeline (weeks 1-3)
+
+### Deliverables
+
+- Three model sizes: Cortex-XS (~5M), Cortex-S (~25M), Cortex-M (~80M)
+- Spike tokenizer that turns (neuron_id, time, value) triplets into embedded tokens
+- Perceiver-style cross-attention encoder
+- Decoder heads for behavior regression and masked spike prediction
+- FSDP training loop with bf16 mixed precision (FSDP's policy across ranks,
+  autocast on a single CUDA GPU; CPU runs are fp32) and sharded checkpointing
+- W&B integration: per-step logging, eval metrics, artifact storage
+- Hydra config system
+- NLB MC_Maze dataset loader via DANDI/pynwb
+- Three baselines: Wiener filter (ridge), GRU sequence model, vanilla Transformer
+- Benchmarks documented in `benchmarks/training/results.md`
 
 ### Tasks
 
@@ -27,13 +61,25 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 ### Definition of Done
 
 - [ ] All three Cortex sizes (XS, S, M) train to convergence on MC_Maze
-- [ ] The best Cortex size beats all three baselines on R² for hand velocity, on the causal protocol and with the same input binning (the original plan said Cortex-S by at least 0.05; `CLAUDE.md` carries the current wording)
+- [ ] The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning (the original plan said Cortex-S by at least 0.05)
 - [ ] W&B run links pasted into `benchmarks/training/results.md`
-- [ ] `make train-xs` / `make train-s` produce checkpoints reproducibly (bit for bit on the same CPU and thread count)
+- [ ] Sharded checkpoints saved and loadable
+- [ ] `make train-xs` / `make train-s` produce trained checkpoints reproducibly (bit for bit on the same CPU and thread count; other CPUs give different floating-point trajectories)
 - [ ] All unit tests pass; integration smoke test passes
 - [ ] mypy --strict passes on the cortex package
 
-## Phase 2: Going Down to the Metal
+## Phase 2: Going Down to the Metal (weeks 4-6)
+
+### Deliverables
+
+- Profiling reports (PyTorch profiler, plus nsys if available) for inference and training
+- Three Triton kernels:
+  1. Fused spike tokenizer (embedding lookup + position encoding + value scaling)
+  2. Sparse cross-attention (exploits the temporal sparsity of spike events)
+  3. Fused RMSNorm + linear projection
+- Each kernel: PyTorch reference, Triton implementation, correctness test, benchmark sweep
+- INT8 quantization with calibration on a held-out trial subset
+- Quantization accuracy/memory tradeoff documented
 
 ### Tasks
 
@@ -53,10 +99,19 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 - [ ] Each kernel demonstrates measurable speedup at production input shapes
 - [ ] All kernels pass correctness tests at `rtol=1e-3, atol=1e-3`
 - [ ] INT8 model loses less than 1% R² vs bf16
-- [ ] Profiling reports show bottleneck shift after optimization
+- [ ] Profiling reports show the bottlenecks moved to the expected places after optimization
 - [ ] Roofline analysis included for at least one kernel
 
-## Phase 3: Inference Engine
+## Phase 3: Inference Engine (weeks 6-9)
+
+### Deliverables
+
+- Async request scheduler with continuous batching
+- Inference worker using CUDA streams for overlap
+- FastAPI server with a WebSocket streaming endpoint and a REST batch endpoint
+- Pydantic schemas for all I/O
+- k6 load-testing scripts
+- Latency distribution analysis at several concurrent loads
 
 ### Tasks
 
@@ -76,10 +131,22 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 - [ ] p99 latency under 30ms for Cortex-S streaming inference
 - [ ] 5x throughput vs naive PyTorch baseline at saturating load
 - [ ] Greater than 80% GPU utilization at peak throughput
-- [ ] Load test passes k6 SLO threshold
+- [ ] Load test passes k6 SLO threshold; load test reports in `benchmarks/serving/`
 - [ ] Request lifecycle diagram in README
 
-## Phase 4: Operations and Observability
+## Phase 4: Operations and Observability (weeks 8-10)
+
+### Deliverables
+
+- Prometheus metrics endpoint with custom counters, histograms and gauges
+- Three Grafana dashboards (traffic, latency, resources) with JSON exports
+- OpenTelemetry tracing through the full request path
+- Structured logging via structlog
+- Alerting rules for SLO violations
+- Multi-stage Dockerfile (target under 500 MB)
+- docker-compose stack: engine + Prometheus + Grafana + load generator
+- Helm chart skeleton (manifests must validate; full deployment optional)
+- Runbook docs
 
 ### Tasks
 
@@ -98,12 +165,20 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 
 ### Definition of Done
 
-- [ ] `docker compose up` brings up the full stack with live metrics
-- [ ] All three Grafana dashboards (traffic, latency, resources) populated
+- [ ] `docker compose up` brings up the full stack with live metrics in Grafana
+- [ ] All three Grafana dashboards (traffic, latency, resources) populated; screenshots in the README
+- [ ] SLO definitions documented in `docs/slo.md`
 - [ ] At least one end-to-end OTel trace captured in screenshot
 - [ ] Helm manifests pass `helm lint`
 
-## Phase 5: Writeup
+## Phase 5: Writeup (week 11)
+
+### Deliverables
+
+- Top-level README polished to 90-second readability (hero figure, headline, results table, links)
+- Long-form writeup in `docs/writeup.md` (~4000 words, engineering-postmortem tone)
+- Architecture diagrams (mermaid)
+- Demo gif or video of the inference engine in action
 
 ### Tasks
 
@@ -120,3 +195,15 @@ Status lives in [`ROADMAP.md`](../ROADMAP.md#status-at-a-glance).
 - [ ] Writeup covers motivation, architecture, optimization, serving, ops, results
 - [ ] All diagrams render correctly in GitHub markdown
 - [ ] Demo shows end-to-end inference at target latency
+
+## Success criteria for the whole project
+
+The repo is done when an ML lead opening it for the first time can:
+
+1. In 30 seconds: understand what was built and see the hero metrics
+2. In 2 minutes: read the README and understand the architecture
+3. In 10 minutes: read the writeup and understand the engineering decisions
+4. In 30 minutes: clone, run `make demo`, and see the inference engine respond to a request
+
+If any of those four checkpoints fails, the corresponding artifact (README,
+writeup, demo) needs more work.
