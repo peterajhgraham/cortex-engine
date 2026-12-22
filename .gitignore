@@ -55,10 +55,11 @@ dmypy.json
 .ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# Model checkpoints (use W&B artifacts / git-lfs, never commit weights)
+# Model checkpoints: only the published ones are committed, through git-lfs.
+# Keep the re-includes identical to the lfs patterns in .gitattributes.
 *.pt
-# Current checkpoints, stored with git-lfs (see .gitattributes)
 !benchmarks/training/cortex_*_tok50_seed*_final.pt
+!benchmarks/training/sliding/*.pt
 *.pth
 *.ckpt
 *.safetensors
@@ -71,9 +72,12 @@ dmypy.json
 /outputs/
 /logs/
 /results/
-benchmarks/**/*.json
-benchmarks/**/*.csv
-!benchmarks/**/.gitkeep
+# benchmarks/ holds committed results, raw JSON included. Ignored: Chrome
+# profiler traces (~2 MB each) and outputs of retired scripts.
+benchmarks/**/profiler_trace.json
+/benchmarks/quantization/layer_stats.json
+/benchmarks/training/*_raw.json
+/benchmarks/training/trial_aligned_results.json
 
 # Hydra
 multirun/

@@ -1,27 +1,30 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
-        bench-kernels bench-serving bench-serving-http \
-        bench-quant figures demo demo-gif serve docker-build docker-up docker-up-cpu docker-down clean
+        bench-kernels bench-serving bench-serving-http bench-quant verify-serving \
+        figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
+        docker-down clean
 
 help:
 	@echo "Cortex-Engine Makefile targets:"
 	@echo ""
 	@echo "  Setup:"
-	@echo "    install        Install package in production mode"
-	@echo "    dev-install    Install with all dev dependencies + pre-commit"
+	@echo "    install        Editable install, model + serving dependencies only"
+	@echo "    dev-install    Editable install + train/dev/figures extras, pinned by"
+	@echo "                   constraints.txt (Python 3.12), + pre-commit hooks"
 	@echo ""
 	@echo "  Quality:"
-	@echo "    lint           Run ruff"
-	@echo "    format         Run black + isort"
-	@echo "    typecheck      Run mypy --strict"
-	@echo "    test           Full test suite"
-	@echo "    test-fast      Skip slow + gpu tests"
-	@echo "    test-gpu       GPU tests only"
+	@echo "    lint           ruff, black --check, isort --check (what CI runs)"
+	@echo "    format         Apply black + isort + ruff --fix"
+	@echo "    typecheck      mypy --strict on cortex/"
+	@echo "    test           Full test suite (GPU tests skip without CUDA)"
+	@echo "    test-fast      Everything but GPU tests (what CI runs)"
+	@echo "    test-gpu       GPU tests only (needs CUDA)"
 	@echo ""
-	@echo "  Data + training:"
+	@echo "  Data + training (DEVICE=cpu unless overridden):"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (157 MB)"
-	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol (TOKEN_BIN_MS=50 SEED=0)"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (216 MB)"
+	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
+	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
 	@echo "    train-sliding  Cortex-XS on sliding windows through the FSDP loop, CPU (SEED=0)"
@@ -29,34 +32,48 @@ help:
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
-	@echo "    bench-serving  In-process load test: naive baseline vs scheduler"
-	@echo "    bench-serving-http  k6 against a running server"
-	@echo "    bench-quant    INT8 R² on a trained checkpoint (CKPT=path)"
+	@echo "    bench-serving  In-process load test, Cortex-S random weights: naive vs scheduler"
+	@echo "    bench-serving-http  k6 against a running server (CORTEX_BASE=http://localhost:8080)"
+	@echo "    bench-quant    INT8 R² on a trained checkpoint, one report per checkpoint (CKPT=path)"
+	@echo "    verify-serving Serving R² on MC_Maze val matches the offline eval (CKPT=e20 seed 0)"
 	@echo "    figures        Render the README hero figure from the eval JSON"
 	@echo ""
 	@echo "  Serving:"
 	@echo "    demo           Start server, send REST + WebSocket requests, stop"
 	@echo "    demo-gif       Record make demo (trained XS weights) to docs/figures/demo.gif"
-	@echo "    serve          Run inference server locally"
-	@echo "    docker-build   Build production Docker image"
-	@echo "    docker-up      Bring up full stack (engine + Prometheus + Grafana)"
-	@echo "    docker-up-cpu  Same, CPU-only image (no NVIDIA GPU needed)"
-	@echo "    docker-down    Tear down stack"
+	@echo "    serve          Run the inference server locally (auto-reload)"
+	@echo "    docker-build   Build the CUDA serving image (cortex-engine:latest)"
+	@echo "    docker-build-cpu  Build the CPU serving image (cortex-engine:cpu)"
+	@echo "    docker-up      Build and start the stack (engine + Prometheus + Grafana)"
+	@echo "    docker-up-cpu  Same with the CPU image (no NVIDIA GPU needed)"
+	@echo "    docker-down    Tear down the stack"
+	@echo ""
+	@echo "    clean          Remove caches and build artefacts"
+
+# Ops without an MPS kernel run on CPU instead of raising (DEVICE=mps, or `auto`
+# on a Mac). torch reads this only at import, so it is set for every target.
+export PYTORCH_ENABLE_MPS_FALLBACK ?= 1
 
 install:
 	pip install -e .
 
+# constraints.txt pins the stack behind the committed CPU results; its numpy has
+# no Python 3.11 wheel, so this needs Python 3.12.
 dev-install:
-	pip install -e ".[dev,baselines,notebooks,figures,load-test]"
+	pip install -c constraints.txt -e ".[dev,train,figures]"
 	pre-commit install
 
+LINT_PATHS := cortex tests scripts
+
 lint:
-	ruff check cortex tests
+	ruff check $(LINT_PATHS)
+	black --check $(LINT_PATHS)
+	isort --check-only $(LINT_PATHS)
 
 format:
-	black cortex tests
-	isort cortex tests
-	ruff check --fix cortex tests
+	black $(LINT_PATHS)
+	isort $(LINT_PATHS)
+	ruff check --fix $(LINT_PATHS)
 
 typecheck:
 	mypy cortex
@@ -65,7 +82,7 @@ test:
 	pytest tests -v
 
 test-fast:
-	pytest tests -v -m "not slow and not gpu"
+	pytest tests -v -m "not gpu"
 
 test-gpu:
 	pytest tests -v -m gpu
@@ -81,16 +98,24 @@ checkpoints:
 # WANDB=1 also logs the run to Weights & Biases (after `wandb login`); off by default.
 TOKEN_BIN_MS ?= 50
 SEED ?= 0
+# The committed results are CPU runs, and `--device auto` would pick MPS on a Mac.
+# GPU runs opt in: make train-m DEVICE=cuda.
+DEVICE ?= cpu
+# TAG overrides the output-name tag; OUT_DIR keeps a rerun from overwriting the
+# committed files (both used by .github/workflows/repro.yml).
+OUT_DIR ?= benchmarks/training
 # Cortex-XS: e20, the XS preset cut to 32 latents and 2 layers (2.44 M params),
 # one readout per velocity dim, 1,000 steps. ~2 min on a 4-core CPU.
 train-xs:
 	python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 \
-	    --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 --device auto \
-	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED) $(if $(WANDB),--wandb)
+	    --per-dim-readout --max-steps 1000 --warmup-steps 100 --eval-every 250 --device $(DEVICE) \
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag $(or $(TAG),l32l2_tok$(TOKEN_BIN_MS)_seed$(SEED)) \
+	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb)
 
 train-s train-m: train-%:
-	python scripts/train_benchmark.py --model $* --max-steps 2000 --device auto \
-	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag tok$(TOKEN_BIN_MS)_seed$(SEED) $(if $(WANDB),--wandb)
+	python scripts/train_benchmark.py --model $* --max-steps 2000 --device $(DEVICE) \
+	    --token-bin-ms $(TOKEN_BIN_MS) --seed $(SEED) --tag $(or $(TAG),tok$(TOKEN_BIN_MS)_seed$(SEED)) \
+	    --out-dir $(OUT_DIR) $(if $(WANDB),--wandb)
 
 # Multi-GPU FSDP2 via torchrun (Hydra config; sliding-window data):
 #   make train-fsdp MODEL=s NPROC=2 [ARGS="runtime.wandb_enabled=true"]
@@ -107,7 +132,7 @@ SLIDING_DIR := benchmarks/training/sliding
 train-sliding:
 	python -m cortex.training.train --config-name=cortex_xs seed=$(SEED) \
 	    experiment_name=cortex_xs_l32l2_tok50_sliding_seed$(SEED) \
-	    model.num_latents=32 model.num_layers=2 +model.per_dim_readout=true data.token_bin_ms=50 \
+	    model.num_latents=32 model.num_layers=2 model.per_dim_readout=true data.token_bin_ms=50 \
 	    data.batch_size=128 training.lr=1e-4 \
 	    training.max_steps=12000 training.warmup_steps=100 training.eval_every=500 \
 	    training.checkpoint_every=0 training.masked_spike_loss_weight=0 \
@@ -125,7 +150,7 @@ eval-sliding:
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).
 eval:
-	python scripts/eval_trial_aligned.py --keep-neural-baselines \
+	python scripts/eval_trial_aligned.py --keep-neural-baselines --device $(DEVICE) \
 	    $(foreach f,$(wildcard benchmarks/training/cortex_*_final.pt),--checkpoint $(f))
 
 bench-kernels:
@@ -138,11 +163,20 @@ bench-serving:
 	python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
 	    --output benchmarks/serving/latest.md
 
+CORTEX_BASE ?= http://localhost:8080
 bench-serving-http:
-	k6 run ops/k6/load_test.js
+	k6 run -e CORTEX_BASE=$(CORTEX_BASE) ops/k6/load_test.js
 
+# One report per checkpoint (cortex_xs_..._seed0_final.pt -> results_xs_..._seed0.md),
+# so the committed reports are never overwritten.
 bench-quant:
-	python scripts/eval_quantization.py --checkpoint $(CKPT)
+	$(if $(CKPT),,$(error CKPT=path/to/checkpoint.pt is required))
+	python scripts/eval_quantization.py --checkpoint $(CKPT) \
+	    --out benchmarks/quantization/results_$(patsubst cortex_%_final,%,$(basename $(notdir $(CKPT)))).md
+
+# Needs `make data checkpoints`. Exits 1 if the served R² differs from the offline one.
+verify-serving:
+	python scripts/verify_serving.py $(or $(CKPT),benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt)
 
 # Hero figure: every point is read from the causal eval JSON written by `make eval`.
 figures:
@@ -158,21 +192,30 @@ demo-gif:
 serve:
 	uvicorn cortex.serve.app:app --host 0.0.0.0 --port 8080 --reload
 
+# Also tagged with the chart's appVersion, the tag the Helm chart deploys by default.
+CHART_VERSION := $(shell sed -n 's/^appVersion: *"\(.*\)"/\1/p' ops/helm/cortex-engine/Chart.yaml)
 docker-build:
-	docker build -t cortex-engine:latest -f ops/docker/Dockerfile .
+	docker build -t cortex-engine:latest -t cortex-engine:$(CHART_VERSION) -f ops/docker/Dockerfile .
 
+docker-build-cpu:
+	docker build -t cortex-engine:cpu -f ops/docker/Dockerfile.cpu .
+
+# --build: otherwise compose reuses a stale local image after code changes.
 docker-up:
-	docker compose -f ops/docker/docker-compose.yml up -d
+	docker compose -f ops/docker/docker-compose.yml up -d --build
 
 docker-up-cpu:
-	docker compose -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.cpu.yml up -d
+	docker compose -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.cpu.yml up -d --build
 
 docker-down:
 	docker compose -f ops/docker/docker-compose.yml down
 
+# The last line drops package dirs of deleted modules left holding only
+# __pycache__ (git does not track empty dirs).
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
 	find . -type d -name ".pytest_cache" -exec rm -rf {} +
 	find . -type d -name ".mypy_cache" -exec rm -rf {} +
 	find . -type d -name ".ruff_cache" -exec rm -rf {} +
-	rm -rf build/ dist/ *.egg-info/
+	rm -rf .hypothesis/ build/ dist/ *.egg-info/
+	find cortex -type d -empty -delete

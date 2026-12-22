@@ -1,0 +1,25 @@
+# Keeps the build context small: the images need only pyproject.toml, README.md
+# and the package, never data, checkpoints, results or local caches.
+.git
+.github
+.venv
+venv
+data
+benchmarks
+checkpoints
+outputs
+wandb
+docs
+tests
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+build
+dist
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.hypothesis
+.claude
+.env
+.env.*
