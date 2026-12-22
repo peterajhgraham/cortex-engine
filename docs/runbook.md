@@ -27,14 +27,37 @@ make docker-up
 ### Full stack on a CPU-only machine (Mac / CI)
 
 ```bash
-docker compose \
-  -f ops/docker/docker-compose.yml \
-  -f ops/docker/docker-compose.cpu.yml \
-  up
+CORTEX_CHECKPOINT=/app/checkpoints/cortex_xs_l32l2_tok50_seed0_final.pt make docker-up-cpu
+curl -s localhost:8080/ready   # {"status":"ok","model_loaded":true,"weights_source":"checkpoint",...}
+make docker-down
 ```
 
 This uses `Dockerfile.cpu` (Python 3.12-slim, CPU PyTorch) and removes the
-NVIDIA GPU device reservation.
+NVIDIA GPU device reservation and the OTel collector. Verified end to end on an
+Apple M4 Pro (Docker Desktop 4.94.0, linux/arm64): engine ready, Prometheus
+scraping `cortex_*`, the k6 loadgen and the three Grafana dashboards live.
+
+### Image sizes
+
+`docker image ls --tree` on an Apple M4 Pro, Docker Desktop 4.94.0 (Engine 29.8.2,
+containerd image store), 2026-12-22. Disk usage is unpacked; content size is the
+compressed layers, about what a pull downloads. The CUDA image was built under
+emulation (`docker buildx build --platform linux/amd64 -f ops/docker/Dockerfile .`,
+4 min from no layer cache: 2 min of pip install, 1.5 min exporting); it imports
+torch 2.16.0+cu132 under emulation but was not run on a GPU here.
+
+| Image | Platform | Disk usage | Content size |
+|---|---|---|---|
+| `cortex-engine:cpu` (`Dockerfile.cpu`) | linux/arm64 | 1.5 GB | 316 MB |
+| `cortex-engine` CUDA (`Dockerfile`) | linux/amd64 | 9.5 GB | 3.29 GB |
+| `prom/prometheus:v2.54.0` | linux/arm64 | 374 MB | 102 MB |
+| `grafana/grafana:11.1.0` | linux/arm64 | 585 MB | 115 MB |
+| `grafana/k6:0.52.0` (loadgen) | linux/arm64 | 99.5 MB | 30.9 MB |
+| `otel/opentelemetry-collector-contrib:0.103.0` (CUDA stack only) | linux/arm64 | 309 MB | 63 MB |
+
+The project plan's "under 500 MB" image target is not met, and cannot be with these
+dependencies: in the CPU image the torch wheel alone is about 705 MB unpacked, and
+the CUDA wheel set (cuDNN, cuBLAS and the rest bundled with torch) is most of the 9.5 GB.
 
 ### Production deployment (Kubernetes)
 
@@ -198,8 +221,17 @@ make docker-up
 # In a separate terminal:
 docker compose -f ops/docker/docker-compose.yml \
   --profile loadtest \
-  run loadgen
+  run --rm loadgen
 ```
+
+On the CPU stack add `-f ops/docker/docker-compose.cpu.yml` after the first `-f`
+and keep the same `CORTEX_CHECKPOINT` as `make docker-up-cpu`; otherwise compose
+recreates the engine from the GPU definition or with other weights. The script
+ramps to 1000 req/s for a GPU; a CPU engine saturates well below that and sheds
+the excess with 429 (`queue_full`), so k6 reports its thresholds as crossed.
+Apple M4 Pro, Docker Desktop, e20 Cortex-XS checkpoint: server-side p99 21–29 ms
+during the 100 req/s stage; 280–420 req/s served once the offered rate passed
+~500 req/s; 35% of the run's 87.5 k requests shed with 429.
 
 Results stream to stdout; nothing is written to disk. Watch the Grafana
 **Latency** dashboard for live system behavior under load. For a report with raw

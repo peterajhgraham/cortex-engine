@@ -20,6 +20,5 @@ dist
 .ruff_cache
 .pytest_cache
 .hypothesis
-.claude
 .env
 .env.*

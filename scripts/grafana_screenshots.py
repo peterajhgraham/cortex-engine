@@ -193,7 +193,8 @@ async def _capture(
     window = f"{time.strftime('%H:%M', time.gmtime(start))}–{time.strftime('%H:%M', time.gmtime(end))} UTC"
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
-        context = await browser.new_context(device_scale_factor=2)
+        # Grafana draws axes in the browser's timezone; the subtitle window is UTC.
+        context = await browser.new_context(device_scale_factor=2, timezone_id="UTC")
         # Sets the session cookie without the first-login password prompt.
         resp = await context.request.post(
             f"{grafana}/login", data={"user": auth[0], "password": auth[1]}

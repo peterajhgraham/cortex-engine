@@ -32,22 +32,17 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    Cortex. The long-context Cortex step was not started.
 3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
    Peter first.
-4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
-   screenshots are done (#32, from the compose images on Linux).
+4. ~~Docker on the Mac: `make docker-up-cpu` end to end and image sizes~~: done.
+   Stack, k6 loadgen and dashboards verified on an Apple M4 Pro; CPU image 1.5 GB
+   (316 MB compressed), CUDA 9.5 GB (3.29 GB) ([runbook](docs/runbook.md#image-sizes)).
 5. W&B run links, on the Mac: `make train-xs WANDB=1`.
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
+**In flight (open PRs):** none (#37, the project guide move and bf16, #38, Docker on the Mac, and #39, per-bin evaluation, merged).
 
-| PR | What | Blocks |
-|---|---|---|
-| #37 | Project guide moves into `CONTRIBUTING.md` and `docs/PROJECT_PLAN.md`; agent-tool files leave the repo; single-GPU CUDA training runs in bf16 autocast | nothing |
-| #38 | Docker stack verified end to end on the Mac (engine, Prometheus, Grafana, k6); image sizes recorded | nothing |
-| #39 | Per-bin evaluation (step 2): Cortex 0.892 trails the GRU 0.903 (−0.012 [−0.016, −0.008]), beats the Transformer; history probe: the streaming GRU's gain comes from dense per-step training, not longer history | nothing |
-
-**Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
+**Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
 
 | Phase | Item | Where it is handled |
@@ -168,7 +163,13 @@ docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . \
     && docker images cortex-engine:cuda --format '{{.Size}}' | tee -a benchmarks/serving/a10/gpu.txt
 docker rm -f ce
 
-# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence)
+# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence).
+#    DEVICE=cuda trains in bf16 autocast (fp32 weights and optimizer; BF16= for fp32).
+#    First a 20-step bf16 smoke run, and a check that its JSON says so:
+python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --per-dim-readout \
+    --max-steps 20 --warmup-steps 5 --eval-every 10 --device cuda --bf16 --token-bin-ms 50 \
+    --tag a10_bf16 --out-dir /tmp/a10_bf16
+python -c "import json; p = json.load(open('/tmp/a10_bf16/cortex_xs_a10_bf16_train.json'))['precision']; assert p == 'bf16-autocast', p; print(p)"
 make train-m DEVICE=cuda
 
 # Ship the results (benchmark JSON and the new checkpoint are not git-ignored)
