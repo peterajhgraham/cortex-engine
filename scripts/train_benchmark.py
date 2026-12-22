@@ -57,7 +57,7 @@ from cortex.training.train import (
     setup_distributed,
     training_precision,
 )
-from cortex.utils.device import select_device
+from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -617,7 +617,7 @@ def main() -> None:
         "model": f"Cortex-{args.model.upper()}",
         "params_M": round(n_params / 1e6, 2),
         "device": str(device),
-        "hardware": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
+        "hardware": hardware_name(device),
         "world_size": world_size,
         "precision": precision,
         "protocol": protocol,

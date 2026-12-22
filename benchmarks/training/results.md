@@ -159,6 +159,22 @@ because 1e-3 diverged in a one-epoch timing check.
 - The Transformer's seed spread (±0.02–0.03) is as large as some of the gaps
   between models, so differences under ~0.03 should not be read as rankings.
 
+## W&B runs
+
+The selected trial-aligned recipe (e20, `make train-xs WANDB=1 SEED=n`) logged to
+W&B on 2026-12-22, CPU (Apple M4 Pro, 10 threads, torch 2.16). Each run logs the
+loss, the holdout and val curves, and the selected step. Floating-point results
+depend on the CPU and thread count, so these are this Mac's runs, not the committed
+x86 ones (val 0.7069 / 0.7077 / 0.6927, `trial_aligned_causal.json`).
+
+| Seed | Run | Selected step | Holdout R² | Val R² |
+|---|---|---|---|---|
+| 0 | [2k7ou1ra](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine/runs/2k7ou1ra) | 500 | 0.769 | 0.708 |
+| 1 | [sm5snx48](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine/runs/sm5snx48) | 1,000 | 0.686 | 0.708 |
+| 2 | [8iq5mmhf](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine/runs/8iq5mmhf) | 750 | 0.733 | 0.699 |
+
+Project: [pajhg-me/cortex-engine](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine).
+
 ## Cortex-M
 
 Not trained: Cortex-S is level with Cortex-XS at 5 ms tokens (0.623 vs 0.617) and far
