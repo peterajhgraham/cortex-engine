@@ -211,8 +211,9 @@ docker-up:
 docker-up-cpu:
 	docker compose -f ops/docker/docker-compose.yml -f ops/docker/docker-compose.cpu.yml up -d --build
 
+# --profile '*': also removes the profiled loadgen and otel-collector containers.
 docker-down:
-	docker compose -f ops/docker/docker-compose.yml down
+	docker compose -f ops/docker/docker-compose.yml --profile '*' down
 
 # The last line drops package dirs of deleted modules left holding only
 # __pycache__ (git does not track empty dirs).

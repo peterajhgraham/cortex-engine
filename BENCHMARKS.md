@@ -60,6 +60,8 @@ or mis-measured, kept for the record.
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
+| Packaging | CPU serving image `cortex-engine:cpu`, disk / compressed | 1.5 GB / 316 MB | Apple M4 Pro, Docker Desktop 4.94.0, linux/arm64 | measured | [runbook](docs/runbook.md#image-sizes) |
+| Packaging | CUDA serving image (`ops/docker/Dockerfile`), disk / compressed | 9.5 GB / 3.29 GB | Apple M4 Pro, Docker Desktop 4.94.0, linux/amd64 (emulated build) | measured | [runbook](docs/runbook.md#image-sizes) |
 
 ## What is still pending
 
