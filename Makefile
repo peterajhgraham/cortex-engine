@@ -100,13 +100,16 @@ train-fsdp:
 	torchrun --nproc_per_node=$(NPROC) -m cortex.training.train --config-name=cortex_$(MODEL) $(ARGS)
 
 # Sliding-window protocol (benchmarks/training/sliding_window.md): the e20
-# architecture through the FSDP loop on CPU, 24,000 steps (~9 epochs), step chosen on the holdout.
+# architecture through the FSDP loop on CPU: batch 128, lr 1e-4, 12,000 steps (~18 epochs),
+# step chosen on the holdout. The recipe was picked on the seed-0 holdout
+# (benchmarks/training/experiments/README.md, "Closing the gap with the GRU").
 SLIDING_DIR := benchmarks/training/sliding
 train-sliding:
 	python -m cortex.training.train --config-name=cortex_xs seed=$(SEED) \
 	    experiment_name=cortex_xs_l32l2_tok50_sliding_seed$(SEED) \
 	    model.num_latents=32 model.num_layers=2 +model.per_dim_readout=true data.token_bin_ms=50 \
-	    training.max_steps=24000 training.warmup_steps=100 training.eval_every=1000 \
+	    data.batch_size=128 training.lr=1e-4 \
+	    training.max_steps=12000 training.warmup_steps=100 training.eval_every=500 \
 	    training.checkpoint_every=0 training.masked_spike_loss_weight=0 \
 	    runtime.device=cpu runtime.mixed_precision=false runtime.checkpoint_dir=checkpoints/sliding
 	cp checkpoints/sliding/cortex_xs_l32l2_tok50_sliding_seed$(SEED)/selected.pt \

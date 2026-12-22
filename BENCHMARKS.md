@@ -32,7 +32,7 @@ or mis-measured, kept for the record.
 | Decoding | Cortex-S, legacy acausal | 0.597 R² | CPU eval of A10-trained ckpt | measured | [training](benchmarks/training/trial_aligned_legacy_acausal.md) |
 | Decoding | "Cortex-S 0.60 beats Wiener 0.48" | — | — | superseded: baseline under-fit | [training](benchmarks/training/results.md) |
 | Decoding | Sliding-window R² ≈ 0 (all models) | — | — | superseded: loader misalignment bug | [training](benchmarks/training/results.md) |
-| Decoding | Sliding windows (600 ms causal, 50 ms stride, trial-split), 3 seeds: Cortex-XS e20 architecture / GRU / Transformer / Wiener history | 0.861 / **0.899** / 0.878 / 0.572 R²; Cortex − GRU −0.038 [−0.043, −0.033], Cortex − Transformer −0.017 [−0.021, −0.012] | CPU (Apple M4 Pro) | measured | [sliding window](benchmarks/training/sliding_window.md) |
+| Decoding | Sliding windows (600 ms causal, 50 ms stride, trial-split), 3 seeds: Cortex-XS e20 architecture / GRU / Transformer / Wiener history | 0.886 / **0.899** / 0.878 / 0.572 R²; Cortex − GRU −0.013 [−0.017, −0.009], Cortex − Transformer +0.008 [+0.004, +0.012] | CPU (Apple M4 Pro) | measured | [sliding window](benchmarks/training/sliding_window.md) |
 | Serving | Cortex-S naive / scheduler throughput, c=8 | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S scheduler p50 / p99, c=8 | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-XS naive / scheduler, c=8, 5 ms batch timeout | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
