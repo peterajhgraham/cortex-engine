@@ -204,6 +204,8 @@ class SessionData:
     `trial_spans` ((K, 2) [start, stop) bins) and `trial_splits` ((K,) NWB
     `split` labels) decide which split each window belongs to; without them the
     session is cut into three contiguous blocks by `split_fractions`.
+    `trial_onsets` ((K,) int64) is the bin holding each trial's
+    `move_onset_time`, -1 where the trial has none; only onset_windows reads it.
     """
 
     session_id: str
@@ -212,6 +214,7 @@ class SessionData:
     neuron_id_offset: int
     trial_spans: np.ndarray | None = None
     trial_splits: np.ndarray | None = None
+    trial_onsets: np.ndarray | None = None
 
 
 def holdout_trials(trial_ids: Sequence[int], seed: int, frac: float) -> set[int]:
@@ -244,6 +247,21 @@ def _trial_table(
     return np.stack([edges[:-1], edges[1:]], axis=1), np.array(SPLITS)
 
 
+def _split_labels(
+    session: SessionData,
+    fractions: tuple[float, float, float],
+    holdout_frac: float,
+    holdout_seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(K, 2) trial spans and (K,) labels, with the holdout draw applied to train trials."""
+    spans, labels = _trial_table(session, fractions)
+    labels = labels.astype(object)
+    train_trials = np.flatnonzero(labels == "train")
+    for k in holdout_trials(train_trials.tolist(), holdout_seed, holdout_frac):
+        labels[k] = "holdout"
+    return spans, labels
+
+
 def sliding_windows(
     session: SessionData,
     window_bins: int,
@@ -261,11 +279,7 @@ def sliding_windows(
     training never sees the spikes it is scored or selected on; val and holdout
     windows may look back into the trial before theirs.
     """
-    spans, labels = _trial_table(session, fractions)
-    labels = labels.astype(object)
-    train_trials = np.flatnonzero(labels == "train")
-    for k in holdout_trials(train_trials.tolist(), holdout_seed, holdout_frac):
-        labels[k] = "holdout"
+    spans, labels = _split_labels(session, fractions, holdout_frac, holdout_seed)
     T = len(session.bin_counts)
     trial_of_bin = np.full(T, -1, dtype=np.int64)
     blocked = []
@@ -290,6 +304,43 @@ def sliding_windows(
     return out
 
 
+def onset_windows(
+    session: SessionData,
+    window_bins: int,
+    offsets_bins: Sequence[int],
+    fractions: tuple[float, float, float] = (0.8, 0.1, 0.1),
+    holdout_frac: float = 0.0,
+    holdout_seed: int = 0,
+) -> dict[str, list[tuple[int, int, int, int]]]:
+    """Windows ending at fixed offsets from movement onset: {split: [(start, end, trial, offset)]}.
+
+    For each trial with an onset and each offset (in bins), the target bin is
+    end - 1 = onset bin + offset, the same window/target convention as
+    sliding_windows. Splits and the holdout draw are sliding_windows' (same
+    seed, same trials). A window is kept only if it lies wholly inside its own
+    trial and its target is labelled, so it never reads another trial's spikes
+    (train windows therefore never touch a holdout or val trial either).
+
+    Onset only chooses which bins are targets: the inputs are plain windows of
+    the recording, identical to the sliding window ending at the same bin.
+    """
+    if session.trial_onsets is None:
+        raise ValueError(f"session {session.session_id} has no trial onsets")
+    spans, labels = _split_labels(session, fractions, holdout_frac, holdout_seed)
+    T = len(session.bin_counts)
+    out: dict[str, list[tuple[int, int, int, int]]] = {s: [] for s in (*SPLITS, "holdout")}
+    for k, ((a, b), onset) in enumerate(zip(spans, session.trial_onsets, strict=True)):
+        if onset < 0:
+            continue
+        a, b = max(int(a), 0), min(int(b), T)
+        for off in offsets_bins:
+            end = int(onset) + off + 1
+            start = end - window_bins
+            if a <= start and end <= b and np.isfinite(session.behavior[end - 1]).all():
+                out[labels[k]].append((start, end, k, off))
+    return out
+
+
 class NLBDataset(Dataset[Sample]):
     """Sliding windows over in-memory sessions (see load_sessions and sliding_windows).
 
@@ -298,9 +349,15 @@ class NLBDataset(Dataset[Sample]):
     splits share one normalisation. `token_bin_ms` coarsens the time axis of
     the model's tokens; window_counts() always returns the native bins.
 
+    `target_offsets_ms` switches from sliding windows to onset_windows: one
+    window per (trial, offset from movement onset), e.g. every 5 ms bin of
+    [onset - 250, onset + 450) ms. The z-score statistics stay those of every
+    train-trial bin, never per offset, so all offsets and splits share one scale.
+
     Attributes:
         windows: (session index, start, end) bins of every window, in order
         trial_ids: (session index, trial index) of every window
+        offsets_ms: target offset from onset of every window (empty for sliding windows)
         targets_normalized: (len, D) float32 z-scored targets of every window
         behavior_mean, behavior_std: (D,) the z-score statistics
     """
@@ -318,10 +375,15 @@ class NLBDataset(Dataset[Sample]):
         holdout_frac: float = 0.0,
         holdout_seed: int = 0,
         token_bin_ms: int | None = None,
+        target_offsets_ms: Sequence[int] | None = None,
     ) -> None:
         if split not in (*SPLITS, "holdout"):
             raise ValueError(f"split must be one of {(*SPLITS, 'holdout')}, got {split!r}")
-        for name, ms in (("window_ms", window_ms), ("stride_ms", stride_ms)):
+        for name, ms in (
+            ("window_ms", window_ms),
+            ("stride_ms", stride_ms),
+            *(("target_offsets_ms", o) for o in target_offsets_ms or ()),
+        ):
             if ms % bin_size_ms:
                 raise ValueError(f"{name} ({ms}) must be a multiple of bin_size_ms ({bin_size_ms})")
         self.token_bin_ms = token_bin_ms or bin_size_ms
@@ -338,16 +400,29 @@ class NLBDataset(Dataset[Sample]):
 
         self.windows: list[tuple[int, int, int]] = []
         self.trial_ids: list[tuple[int, int]] = []
+        self.offsets_ms: list[int] = []
         train_targets, raw_targets = [], []
         for i, s in enumerate(sessions):
-            by_split = sliding_windows(
-                s,
-                self.window_bins,
-                stride_ms // bin_size_ms,
-                split_fractions,
-                holdout_frac,
-                holdout_seed,
-            )
+            if target_offsets_ms is None:
+                by_split = sliding_windows(
+                    s,
+                    self.window_bins,
+                    stride_ms // bin_size_ms,
+                    split_fractions,
+                    holdout_frac,
+                    holdout_seed,
+                )
+            else:
+                onset = onset_windows(
+                    s,
+                    self.window_bins,
+                    [o // bin_size_ms for o in target_offsets_ms],
+                    split_fractions,
+                    holdout_frac,
+                    holdout_seed,
+                )[split]
+                self.offsets_ms += [off * bin_size_ms for *_, off in onset]
+                by_split = {split: [(a, b, k) for a, b, k, _ in onset]}
             self.windows += [(i, a, b) for a, b, _ in by_split[split]]
             self.trial_ids += [(i, k) for _, _, k in by_split[split]]
             ends = np.asarray([e for _, e, _ in by_split[split]], dtype=np.int64)
@@ -768,12 +843,16 @@ def load_sessions(
             trials = None if nwb.trials is None else nwb.trials.to_dataframe()
         if offset + bin_counts.shape[1] > max_neurons:
             raise ValueError(f"{path.name} would overflow max_neurons ({max_neurons})")
-        spans = splits = None
+        spans = splits = onsets = None
         if trials is not None and "split" in trials:
             times = trials[["start_time", "stop_time"]].to_numpy(dtype=np.float64)
             spans = np.round((times - t0_s) / (bin_size_ms / 1000)).astype(np.int64)
             splits = trials["split"].to_numpy(dtype=str)
-        sessions.append(SessionData(path.stem, bin_counts, velocity, offset, spans, splits))
+            if "move_onset_time" in trials:
+                onsets = _onset_bins(
+                    trials["move_onset_time"].to_numpy(dtype=np.float64), t0_s, bin_size_ms
+                )
+        sessions.append(SessionData(path.stem, bin_counts, velocity, offset, spans, splits, onsets))
         offset += bin_counts.shape[1]
         log.info(
             "nwb_session_loaded",
@@ -782,6 +861,15 @@ def load_sessions(
             units=bin_counts.shape[1],
         )
     return sessions
+
+
+def _onset_bins(onsets_s: np.ndarray, t0_s: float, bin_size_ms: int) -> np.ndarray:
+    """(K,) int64 bin holding each onset time (the bin TrialAlignedDataset's window
+    ends before), -1 where the onset is NaN."""
+    finite = np.isfinite(onsets_s)
+    bins = np.full(len(onsets_s), -1, dtype=np.int64)
+    bins[finite] = np.floor((onsets_s[finite] - t0_s) / (bin_size_ms / 1000)).astype(np.int64)
+    return bins
 
 
 def load_trial_aligned_source(

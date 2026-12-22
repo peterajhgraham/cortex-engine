@@ -7,12 +7,11 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** per-time-bin targets (step 2, CPU). Steps 1 and 1b are done. On
-sliding windows ([report](benchmarks/training/sliding_window.md)) a recipe
-chosen on the holdout (batch 128, lr 1e-4) lifts Cortex from 0.861 to 0.886. It
-now beats the Transformer (+0.008, 95% CI +0.004 to +0.012) but still trails the
-GRU (−0.013, 95% CI −0.017 to −0.009), which a matched holdout sweep did not
-improve.
+**Next:** decide whether to follow up the history probe (dense per-step
+training, step 2), then multi-session Tiers B and C (step 3, ask Peter first).
+Steps 1, 1b and 2 are done. On per-bin targets
+([report](benchmarks/training/per_bin.md)) Cortex 0.892 still trails the GRU
+0.903 (−0.012, 95% CI −0.016 to −0.008) and beats the Transformer 0.884.
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
@@ -22,9 +21,15 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 1b. ~~Close the sliding-window gap with the GRU~~: done, partly closed. The gap
    went from −0.038 to −0.013 and is still resolvable; Cortex trails the GRU
    (#35).
-2. Per-time-bin targets (item 2): holdout selection, 3 seeds, the GRU trained on
-   the same targets, judged by paired bootstrap intervals. If the result is
-   unresolved, say so.
+2. ~~Per-time-bin targets (item 2)~~: done, resolved
+   ([report](benchmarks/training/per_bin.md)). At every 5 ms bin around onset,
+   Cortex trails the GRU (−0.012 [−0.016, −0.008]) and beats the Transformer.
+   A streaming GRU beat a 600 ms one on the seed-0 holdout (+0.009). The same
+   weights on 600 ms windows kept the gain: longer history added only +0.0006
+   (unresolved). The gain comes from the streaming training (a loss at every
+   step, ~19× more targets).
+   Next would be that dense training, matched for compute, for the GRU and
+   Cortex. The long-context Cortex step was not started.
 3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
    Peter first.
 4. ~~Docker on the Mac: `make docker-up-cpu` end to end and image sizes~~: done.
@@ -35,11 +40,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#37, the project guide move and bf16, and #38, Docker on the Mac, merged)
-
-| PR | What | Blocks |
-|---|---|---|
-| #39 | Per-bin evaluation (step 2): Cortex 0.892 trails the GRU 0.903 (−0.012 [−0.016, −0.008]), beats the Transformer; history probe: the streaming GRU's gain comes from dense per-step training, not longer history | nothing |
+**In flight (open PRs):** none (#37, the project guide move and bf16, #38, Docker on the Mac, and #39, per-bin evaluation, merged).
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -47,7 +48,7 @@ other phase deliverable is done)
 | Phase | Item | Where it is handled |
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
-| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009) | item 2 |
+| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008) | item 2 |
 | 1 | W&B run links in the training results doc (logging is ready: `make train-xs WANDB=1`, #30; no run logged) | step 5 above, on the Mac |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
@@ -238,11 +239,16 @@ a larger Cortex-S. Done or decided within this item:
 
 Open:
 
-- **Per-bin targets (the NLB protocol).** Decode velocity at every bin of the
-  trial rather than one point at onset. The one cheap version of this tested
-  (±50 ms target jitter) hurt, because the extra targets are at other movement
-  phases; a per-time-step readout (one behavior query per output bin) is the real
-  version.
+- **Per-bin targets (the NLB protocol): evaluated (2026-12-22,
+  [report](benchmarks/training/per_bin.md)).** The sliding-trained models were
+  scored at every 5 ms bin of [onset − 250, onset + 450) ms with causal inputs
+  and lag 0, so the numbers are not NLB leaderboard numbers. Cortex trails the
+  GRU (−0.012 [−0.016, −0.008]) and beats the Transformer. At onset alone, the
+  trial-aligned models stay far ahead of the sliding-trained ones. A history
+  probe found no resolvable gain from more than 600 ms of history. It did find
+  a gain from streaming training with a loss at every step
+  ([log](benchmarks/training/experiments/README.md#per-bin-targets-2026-12-22-cpu)),
+  which is untested for Cortex.
 - **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
   inductive bias the GRU has and a set of latents lacks; narrower token
   embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be

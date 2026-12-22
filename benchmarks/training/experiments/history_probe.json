@@ -1,0 +1,178 @@
+{
+  "date": "2026-12-22",
+  "hardware": "cpu (Apple M4 Pro, 4 threads)",
+  "torch": "2.16.0",
+  "protocol": {
+    "scored": "seed-0 holdout trials, every 5 ms bin of [onset-250, onset+450) ms",
+    "n_holdout_trials": 172,
+    "n_scored_bins": 24080,
+    "history_ms_from_trial_start": {
+      "min": 900,
+      "median": 1950.0,
+      "max": 3050
+    },
+    "model": "unidirectional GRU, 2 x 128, dropout 0.1, 50 ms input bins, AdamW lr 1e-3",
+    "windowed_training": "sliding train windows, batch 32, 10 epochs",
+    "streaming_training": "8000 steps of 32 segments x 64 steps (3200 ms), random clean starts, loss at every step",
+    "n_streaming_starts": 629690,
+    "reported": "last epoch / step, no selection; no val target read",
+    "decision_rule": "gain beyond seed noise iff every streaming seed beats every windowed seed and the paired trial-bootstrap interval of the mean excludes 0",
+    "history_rule": "added after the first run showed that scoring the streaming model on 600 ms windows keeps most of its gain: history helps iff streaming from trial start beats the same weights on 600 ms windows on every seed and the paired interval excludes 0"
+  },
+  "seeds": 3,
+  "n_boot": 2000,
+  "holdout_per_bin_r2": {
+    "windowed": {
+      "mean": 0.894842621197316,
+      "seeds": [
+        0.8990509510040283,
+        0.8942080736160278,
+        0.8912688493728638
+      ],
+      "seed_std": 0.0032085581106469294
+    },
+    "streaming_from_trial_start": {
+      "mean": 0.9043089124747815,
+      "seeds": [
+        0.904150664806366,
+        0.9050606489181519,
+        0.9037153720855713
+      ],
+      "seed_std": 0.0005604879414658453
+    },
+    "streaming_random_earlier_start": {
+      "mean": 0.9041637363868068,
+      "seeds": [
+        0.9040941596031189,
+        0.9048529267311096,
+        0.9035441279411316
+      ],
+      "seed_std": 0.0005365752154333129
+    },
+    "streaming_600ms_windows_only": {
+      "mean": 0.9036795468860559,
+      "seeds": [
+        0.9024494886398315,
+        0.9055578708648682,
+        0.9030313491821289
+      ],
+      "seed_std": 0.001349234909163865
+    }
+  },
+  "differences": {
+    "streaming_from_trial_start - windowed": {
+      "point": 0.009466291277465566,
+      "lo": 0.0023824508811567196,
+      "hi": 0.01734071809239744,
+      "seeds": [
+        0.0050997138023376465,
+        0.010852575302124023,
+        0.01244652271270752
+      ]
+    },
+    "streaming_random_earlier_start - windowed": {
+      "point": 0.009321115189490858,
+      "lo": 0.0022633947507784053,
+      "hi": 0.017184204911331193,
+      "seeds": [
+        0.005043208599090576,
+        0.010644853115081787,
+        0.012275278568267822
+      ]
+    },
+    "streaming_600ms_windows_only - windowed": {
+      "point": 0.00883692568873995,
+      "lo": 0.001652380304597284,
+      "hi": 0.016997849013595374,
+      "seeds": [
+        0.0033985376358032227,
+        0.011349797248840332,
+        0.011762499809265137
+      ]
+    },
+    "streaming_from_trial_start - streaming_600ms_windows_only": {
+      "point": 0.0006293655887256167,
+      "lo": -0.0002611003859892408,
+      "hi": 0.00172384736273842,
+      "seeds": [
+        0.0017011761665344238,
+        -0.0004972219467163086,
+        0.0006840229034423828
+      ]
+    }
+  },
+  "gain_beyond_seed_noise": true,
+  "history_helps": false,
+  "curves": {
+    "windowed": [
+      [
+        0.8591734766960144,
+        0.8444738388061523,
+        0.8982022404670715,
+        0.8924340605735779,
+        0.8951172828674316,
+        0.8960922360420227,
+        0.8991805911064148,
+        0.890326738357544,
+        0.8998196721076965,
+        0.8990509510040283
+      ],
+      [
+        0.8657939434051514,
+        0.8865123987197876,
+        0.8925867080688477,
+        0.886044979095459,
+        0.8840341567993164,
+        0.8928164839744568,
+        0.8907198905944824,
+        0.8903359174728394,
+        0.9000200629234314,
+        0.8942080736160278
+      ],
+      [
+        0.8774785399436951,
+        0.8855937719345093,
+        0.8870775699615479,
+        0.8895986080169678,
+        0.8990619778633118,
+        0.8919591903686523,
+        0.8931174278259277,
+        0.8965033292770386,
+        0.8948885202407837,
+        0.8912688493728638
+      ]
+    ],
+    "streaming": [
+      [
+        0.8948282599449158,
+        0.8995336294174194,
+        0.9010844230651855,
+        0.9035379886627197,
+        0.9021291732788086,
+        0.9037244319915771,
+        0.9040019512176514,
+        0.904150664806366
+      ],
+      [
+        0.8965845108032227,
+        0.8985480666160583,
+        0.9016276597976685,
+        0.9023927450180054,
+        0.9031803607940674,
+        0.9038366079330444,
+        0.9065076112747192,
+        0.9050606489181519
+      ],
+      [
+        0.896082878112793,
+        0.9018233418464661,
+        0.9014427065849304,
+        0.9029803276062012,
+        0.9053638577461243,
+        0.9050557613372803,
+        0.904805064201355,
+        0.9037153720855713
+      ]
+    ]
+  }
+}
