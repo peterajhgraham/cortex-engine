@@ -34,12 +34,7 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
-
-| PR | What | Blocks |
-|---|---|---|
-| #35 | Sliding-window recipe chosen on the holdout (batch 128, lr 1e-4): Cortex 0.861 → 0.886, beats the Transformer, trails the GRU by 0.013 | #36 (stacked on it) |
-| #36 | Repo cleanup: bug fixes (masked-spike on GPU/MPS, serving warmup and input normalisation, INT8 calibration percentile, config typos), dead code, comments, packaging, CI, Docker/Helm, docs, A10 list; committed results reproduce bit for bit | nothing |
+**In flight (open PRs):** none (#35, the sliding-window recipe, and #36, the repo cleanup, merged).
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
