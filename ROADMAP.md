@@ -34,9 +34,13 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#35, the sliding-window recipe, and #36, the repo cleanup, merged).
+**In flight (open PRs)**
 
-**Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
+| PR | What | Blocks |
+|---|---|---|
+| #37 | Project guide moves into `CONTRIBUTING.md` and `docs/PROJECT_PLAN.md`; agent-tool files leave the repo; single-GPU CUDA training runs in bf16 autocast (`make train-m DEVICE=cuda`), CPU and MPS stay fp32 bit for bit | nothing |
+
+**Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
 
 | Phase | Item | Where it is handled |
@@ -157,7 +161,13 @@ docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . \
     && docker images cortex-engine:cuda --format '{{.Size}}' | tee -a benchmarks/serving/a10/gpu.txt
 docker rm -f ce
 
-# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence)
+# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence).
+#    DEVICE=cuda trains in bf16 autocast (fp32 weights and optimizer; BF16= for fp32).
+#    First a 20-step bf16 smoke run, and a check that its JSON says so:
+python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --per-dim-readout \
+    --max-steps 20 --warmup-steps 5 --eval-every 10 --device cuda --bf16 --token-bin-ms 50 \
+    --tag a10_bf16 --out-dir /tmp/a10_bf16
+python -c "import json; p = json.load(open('/tmp/a10_bf16/cortex_xs_a10_bf16_train.json'))['precision']; assert p == 'bf16-autocast', p; print(p)"
 make train-m DEVICE=cuda
 
 # Ship the results (benchmark JSON and the new checkpoint are not git-ignored)

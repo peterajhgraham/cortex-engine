@@ -565,3 +565,61 @@ def test_loop_without_holdout_keeps_the_last_step(monkeypatch: pytest.MonkeyPatc
     assert result.best_state is not None
     for k, v in snapshots[2].items():
         assert torch.equal(result.best_state[k], v), k
+
+
+@pytest.mark.gpu
+def test_bf16_autocast_step_keeps_fp32_weights() -> None:
+    """One bf16 autocast step: the forward really runs in bf16, the loss is
+    finite, and the parameters stay fp32 (and move)."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    cfg = OmegaConf.create(
+        {
+            "training": {
+                "grad_accum_steps": 1,
+                "max_steps": 1,
+                "log_every": 1,
+                "behavior_loss_weight": 1.0,
+                "masked_spike_loss_weight": 0.0,
+                "grad_clip": 1.0,
+                "eval_every": 10_000,
+                "checkpoint_every": 0,
+            }
+        }
+    )
+    device = torch.device("cuda")
+    loader = DataLoader(
+        _make_loop_dataset(), batch_size=4, shuffle=False, collate_fn=collate_events
+    )
+    model = CortexModel(CORTEX_XS).to(device)
+    before = {k: v.detach().clone() for k, v in model.named_parameters()}
+    out_dtypes: list[torch.dtype] = []
+
+    def record(m: torch.nn.Module, _inputs: Any, out: torch.Tensor) -> None:
+        if m.training:  # the eval after the last step runs in fp32
+            out_dtypes.append(out.dtype)
+
+    for m in model.modules():
+        if isinstance(m, torch.nn.Linear):
+            m.register_forward_hook(record)
+    optimizer = build_optimizer(
+        model, OmegaConf.create({"lr": 1e-3, "weight_decay": 0.0, "betas": [0.9, 0.95]})
+    )
+    result = run_training_loop(
+        model=model,
+        optimizer=optimizer,
+        scheduler=build_scheduler(optimizer, warmup_steps=0, max_steps=1),
+        train_loader=loader,
+        val_loader=loader,
+        cfg=cfg,  # type: ignore[arg-type]
+        state=TrainState(step=0, epoch=0, best_holdout_r2=float("-inf")),
+        device=device,
+        checkpoint_dir=None,
+        wandb_run=None,
+        bf16_autocast=True,
+    )
+    assert out_dtypes and all(d == torch.bfloat16 for d in out_dtypes)
+    assert math.isfinite(result.loss_log[0]["loss"])
+    for name, p in model.named_parameters():
+        assert p.dtype == torch.float32, name
+    assert any(not torch.equal(p, before[n]) for n, p in model.named_parameters())

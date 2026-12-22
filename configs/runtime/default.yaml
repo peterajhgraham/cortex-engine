@@ -1,7 +1,9 @@
 device: auto  # auto | cuda | mps | cpu — auto picks the best available backend
 
-# bf16 params with fp32 reductions through FSDP's policy: only under torchrun
-# with world size > 1. A single-process run is fp32 whatever this says.
+# bf16 on CUDA or under FSDP: with world size > 1, FSDP's policy (bf16 params,
+# fp32 reductions); in a single CUDA process, bf16 autocast over forward and loss
+# (fp32 weights, optimizer and eval). CPU and MPS single-process runs are fp32
+# whatever this says. The train JSON records which one ran ("precision").
 mixed_precision: true
 compile: false  # torch.compile, enable per-experiment
 
