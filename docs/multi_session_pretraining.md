@@ -1,7 +1,9 @@
 # Multi-session pretraining: design
 
-Status: **design only**. No model or data code exists for this yet. ROADMAP items 2
-("Multi-session data") and 3 ("Open: run it across sessions") point here.
+Status: **Tier A implemented and run on CPU, no gain** (see [Tier A
+results](#tier-a-results-2026-12)); Tiers B and C not started (they need a GPU and
+download approval). ROADMAP item 2 ("Multi-session data") points here. Sections 1–5
+are the design as written before the run; §6 marks what was built.
 
 ## Why
 
@@ -159,7 +161,8 @@ sampled from the window's own session's units.
 | **C** (+000688) | + 111 Perich sessions, 4 monkeys | ~+8 k | 13.2 GB | GPU |
 
 Area2_Bump is somatosensory cortex. It belongs in the mix only if its arm does no
-harm. Report Tier A with and without it.
+harm. Report Tier A with and without it. (As run, Tier A left Area2_Bump out: five
+sessions, 578 held-in units. The with-Area2_Bump arm was not run.)
 
 **Downloads above a few GB (Tier B, Tier C) wait for an explicit go-ahead.**
 
@@ -295,22 +298,31 @@ Estimates, to be replaced by measurements.
 - Tier B adds ~7× events per window on 000070 and more than 20 h of recording (the four Jenkins days alone are 13.8 h). That, and Tier C,
   is a GPU job. Measure tokens/s on the A10 run in ROADMAP item 1 before sizing it.
 
-## 6. Code this needed (Tier A is now implemented; see the results section)
+## 6. Code this needed, and what was built for Tier A
 
-1. A unit registry and session manifest (`cortex/data/registry.py`), with `max_neurons`
-   derived from it and saved in checkpoints.
-2. Source adapters behind one interface: NLB files (existing reader), 000070 (units +
-   `Position/Hand`, differentiated, range-read), 000688 (units + cursor `Velocity`).
-3. `session_emb` in `SpikeTokenizer` and a fold-into-neuron-table export for serving.
-4. Per-session empty-query sampling in `mask_spikes`.
-5. Holdout exclusion in `unlabeled_windows`; asset allow-list and `desc-test` refusal
-   in the loader.
-6. Mixed-session sampler with token-budget batching.
-7. `scripts/train_benchmark.py` flags: `--pretrain-mix`, `--unit-id-steps`,
-   `--freeze-encoder`, `--train-fraction`.
-8. Tests: manifest audit (no val overlap, no test assets); registry stability
-   (appending a session never renumbers); fold-in export gives identical outputs;
-   empty queries stay inside the window's session.
+1. Unit registry and session manifest: **done**, `UnitRegistry`, `build_manifest` and
+   `assert_manifest_clean` in `cortex/data/multisession.py`;
+   `scripts/pretrain_multisession.py` sizes `max_neurons` from the registry.
+2. Source adapters: **NLB files done** (`load_session`); 000070 (units +
+   `Position/Hand`, differentiated, range-read) and 000688 (units + cursor `Velocity`)
+   **not started** (Tiers B and C).
+3. `session_emb` in `SpikeTokenizer`: **done**. A fold-into-neuron-table export was
+   written and later removed because nothing used it; a served multi-session model
+   adds each unit's session vector at lookup.
+4. Per-session empty-query sampling in `mask_spikes`: **done** (`cortex/training/train.py`).
+5. Holdout exclusion in `unlabeled_windows` (`exclude_trials`), asset allow-list and
+   `desc-test` refusal in the loader (`check_allowed`): **done**.
+6. Mixed-session sampler: sessions sampled by the square root of their size
+   (`MultiSessionDataset.session_weights`): **done**. Token-budget batching: **not
+   built**; Tier A batches by window count.
+7. Flags: pretraining is its own script, `scripts/pretrain_multisession.py`
+   (`--sessions`, `--exclude-mc-maze`, `--objective`), instead of a `--pretrain-mix`
+   flag. `scripts/train_benchmark.py` gained `--init-checkpoint`, `--unit-id-steps`
+   (plus `--unit-id-objective`, `--unit-id-eval-every`, `--unit-id-patience`) and
+   `--train-fraction`. `--freeze-encoder` (the frozen probe) was **not built**.
+8. Tests: manifest audit, registry stability, fold-in equivalence and per-session empty
+   queries: **done** (`tests/unit/test_data_multisession.py`,
+   `tests/unit/test_models_cortex.py`, `tests/unit/test_training_train.py`).
 
 Per the project rule, the data refactor in items 2 and 5 must reproduce the committed
 MC_Maze results exactly (0.7095 / 0.6803 / 0.7254 for seeds 0–2) before any
@@ -318,7 +330,7 @@ pretraining run lands.
 
 ## Tier A results (2026-12)
 
-Run on CPU: A0 0.695 ± 0.023, A2 0.696 ± 0.020, A2′ 0.685 ± 0.011 val R² over
+Run on CPU: A0 0.695 ± 0.023, A2 0.696 ± 0.020, A2′ 0.685 ± 0.010 val R² over
 3 seeds, A1 0.678 (seed 0). No arm passes the adoption rule, and A2′ is worse
 than A0 at 10% of the labels. The unit-identification step (§2) learns firing
 rates rather than tuning with the masked-spike loss; a supervised, early-stopped
@@ -334,4 +346,4 @@ Implementation: `cortex/data/multisession.py`, `scripts/pretrain_multisession.py
 - Download budget: Tier B (~2.5 GB Jenkins, ~5 GB Nitschke as range reads) and Tier C
   (13 GB) are above "a few GB" and need a go-ahead.
 - Compute: Tier B and beyond need a GPU.
-- Whether Area2_Bump (S1) helps or hurts is unknown; it gets its own arm in Tier A.
+- Whether Area2_Bump (S1) helps or hurts is unknown: its Tier A arm was not run.

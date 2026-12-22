@@ -10,7 +10,8 @@ Raw numbers: [`stream_cache.json`](stream_cache.json)
 **Decision: the streaming cache was removed.** Caching tokenizer embeddings could save at most
 0.7% of the forward pass. Caching cross-attention K/V per event could save at most 2.5–3.6%
 (0.25–0.35 ms), and only with a 100% hit rate from a precomputed table. That is about 1% of the
-30 ms `/stream` round trip.
+30 ms `/stream` round trip measured here, and about 2% of the 14 ms round trip after the batch
+timeout default became 0 (see the follow-up below).
 
 ## Where a streaming window's time goes (batch 1)
 

@@ -7,6 +7,12 @@ GPU provenance: kernel rows recorded `NVIDIA A10` automatically. The earlier ser
 training runs logged only "cuda"; that they ran on an A10 is per the author. Current
 scripts record the device name.
 
+The CPU serving rows were measured before serving began merging repeated
+(neuron, bin) events and dropping zero-count events (2026-12-21). The load-test
+payloads contain repeats, so a re-run sends fewer tokens per request. The INT8 W8A8
+row for causal Cortex-S predates the 2026-12-21 calibration-percentile fix; the
+other INT8 rows were re-run with it.
+
 Status key: **measured** = produced by the linked script on the stated hardware;
 **derived** = computed from recorded timings, no new run; **pending** = needs the
 stated hardware, not estimated; **superseded** = earlier number shown to be wrong
@@ -23,7 +29,7 @@ or mis-measured, kept for the record.
 | Decoding | Cortex-XS selected recipe (32 latents × 2 layers, 2.44 M, per-dim readout), causal, 50 ms tokens (3 seeds, holdout-selected) | **0.702 ± 0.007** R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-XS (4.83 M preset), causal, 50 ms tokens (3 seeds, holdout-selected) | 0.705 ± 0.019 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Seed ensembles of 3, causal, 50 ms: Cortex-XS 2.44 M / 4.83 M / GRU / Transformer | 0.733 / 0.749 / 0.741 / 0.741 R²; every Cortex − GRU 95% CI contains 0 | CPU | measured | [ensembles](benchmarks/training/ensemble_causal.md) |
-| Decoding | Weight EMA, lr 1e-4 / 1e-3, refit on all train trials (XS, 50 ms, 3 seeds) | 0.627 / 0.687 / 0.653 / 0.700 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
+| Decoding | Weight EMA, lr 1e-4 / 1e-3 (XS, 50 ms, 3 seeds); refit of the selected recipe on all train trials (e23) | 0.627 / 0.687 / 0.653; 0.700 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S, causal, 50 ms tokens (seed 0, holdout-selected) | 0.631 R² | CPU | measured | [experiments](benchmarks/training/experiments/README.md) |
 | Decoding | Cortex-S / Cortex-XS, causal, 5 ms tokens (seed 0) | 0.623 / 0.617 R² | CPU | measured | [training](benchmarks/training/results.md) |
 | Decoding | Masked-spike pretraining / auxiliary loss (XS, 50 ms) | 0.699 (1 seed) / 0.636 ± 0.056 R² | CPU | measured: no gain | [experiments](benchmarks/training/experiments/README.md) |
@@ -33,10 +39,10 @@ or mis-measured, kept for the record.
 | Decoding | "Cortex-S 0.60 beats Wiener 0.48" | — | — | superseded: baseline under-fit | [training](benchmarks/training/results.md) |
 | Decoding | Sliding-window R² ≈ 0 (all models) | — | — | superseded: loader misalignment bug | [training](benchmarks/training/results.md) |
 | Decoding | Sliding windows (600 ms causal, 50 ms stride, trial-split), 3 seeds: Cortex-XS e20 architecture / GRU / Transformer / Wiener history | 0.886 / **0.899** / 0.878 / 0.572 R²; Cortex − GRU −0.013 [−0.017, −0.009], Cortex − Transformer +0.008 [+0.004, +0.012] | CPU (Apple M4 Pro) | measured | [sliding window](benchmarks/training/sliding_window.md) |
-| Serving | Cortex-S naive / scheduler throughput, c=8 | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-S scheduler p50 / p99, c=8 | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-XS naive / scheduler, c=8, 5 ms batch timeout | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-S batch-1 forward | ≈ 3.9 ms | A10 | derived | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S naive / scheduler throughput, c=8, random weights, 5 ms batch timeout | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S scheduler p50 / p99, c=8, same run | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-XS naive / scheduler, c=8, random weights, 5 ms batch timeout | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S per request, serial batch-1 (old harness: wall time / requests, warm-up and host overhead included) | ≈ 3.9 ms | A10 per the author (report recorded only `cuda`) | derived; replaced by the A10 batch-1 rerun | [serving](benchmarks/serving/results.md#superseded-earlier-a10-numbers-scheduler-bypassed) |
 | Serving | Cortex-XS `/stream` round trip p50 / p99, 1 session, MC_Maze windows, 5 ms batch timeout | 30.4 / 55.5 ms | 4-core CPU | measured, slower container day | [stream cache](benchmarks/profiling/stream_cache.md) |
 | Serving | Same, paired same session: 5 ms timeout vs 0 (new default) | 18.5–18.6 / 24.7–29.7 vs **13.6 / 21.3 ms** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
 | Serving | Cortex-XS scheduler throughput c=8, 5 ms vs 0 timeout (paired) | 147–157 vs **173–185 req/s** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
@@ -47,10 +53,10 @@ or mis-measured, kept for the record.
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused RMSNorm+linear vs eager | 0.78–1.87× | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | "Sparse cross-attn up to 27×" | — | A10 | superseded: vs eager reference | [kernels](benchmarks/kernels/results.md) |
-| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS selected recipe | 0.7071 / 0.7072 vs 0.7067 (+0.06% / +0.08%), 3.7 MB vs 9.8 MB fp32 | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_l32l2_tok50.md) |
-| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 4.83 M, 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.05%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS selected recipe | 0.7071 / 0.7072 vs 0.7067 (+0.06% / +0.07%), 3.7 MB vs 9.8 MB fp32 | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_l32l2_tok50.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 4.83 M, 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.06%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-S | 0.6230 / 0.6225 vs 0.6231 (−0.02% / −0.09%) | CPU | measured | [quantization](benchmarks/quantization/results_causal.md) |
-| Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / +0.02% (0.5973 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
+| Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / −0.00% (0.5973 / 0.5972 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |

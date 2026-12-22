@@ -1,8 +1,10 @@
 # Phase 1 Training and Decoding Benchmarks
 
-All numbers on this page were re-measured on 2026-11-29 on CPU (x86_64) against the
-real MC_Maze data (DANDI 000128, `sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb`).
-Reports and raw JSON:
+Every number on this page is measured on CPU against the real MC_Maze data (DANDI
+000128, `sub-Jenkins_ses-full_desc-train_behavior+ecephys.nwb`). The trial-aligned
+rows were measured from 2026-11-29 to 2026-12-14 on a 4-core x86_64 CPU (each linked
+report and JSON gives its date), the sliding-window table on 2026-12-21 on an Apple
+M4 Pro. Reports and raw JSON:
 
 - [`trial_aligned_causal.md`](trial_aligned_causal.md) / `.json`: the protocol to cite
 - [`trial_aligned_legacy_acausal.md`](trial_aligned_legacy_acausal.md) / `.json`: the protocol originally reported, kept for comparison
@@ -80,7 +82,7 @@ the data:
 
 Velocity is now binned by timestamp (`velocity_on_bin_grid`). Bins inside gaps
 are NaN, and sliding windows whose target falls in a gap are dropped. Regression
-tests cover both. **The sliding-window numbers above are invalid.**
+tests cover both. The pre-fix sliding-window numbers were invalid.
 
 They were re-run on 2026-12-19 ([report](sliding_window.md)). The old split also
 had a leak: it shuffled overlapping windows into train and val at random, so most
@@ -102,9 +104,9 @@ the first recipe scored 0.861.
 ## Cortex under the causal protocol, 5 ms tokens (the original recipe)
 
 Trained before holdout selection and token binning existed, on all 1,721
-training trials (2,000 steps, batch 32, lr 3e-4, warmup 200, seed 0; today's
-`make train-xs TOKEN_BIN_MS=5` is the closest equivalent but holds out 10% for
-selection, giving e0's 0.593) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val R² is the
+training trials (2,000 steps, batch 32, lr 3e-4, warmup 200, seed 0; the closest
+equivalent today is `scripts/train_benchmark.py --model xs --token-bin-ms 5`, which
+holds out 10% for selection and gives e0's 0.593) on the same 4-core CPU: 12 min for XS, 1 h 50 min for S. Val R² is the
 final-step value, not the best one; val is not used for model selection.
 
 | Step | Cortex-XS train / val MSE | val R² | Cortex-S train / val MSE | val R² |
@@ -124,22 +126,13 @@ Transformer baseline's seed spread (±0.02) is a reminder that this is one draw.
 
 ## Attacking the overfitting
 
-Every run below is Cortex-XS on CPU, 2,000 steps, selected by holdout R²
-(10% of training trials), scored once on val. Details and raw JSON:
-[`experiments/`](experiments/README.md).
-
-| Lever | Val R² | Verdict |
-|---|---|---|
-| plain, 5 ms tokens, holdout selection | 0.593 | reference |
-| more labelled windows (±50 ms target jitter) | 0.561 | hurts |
-| dropout + event dropout + weight decay 0.05 | 0.457 (5 ms) / 0.540 (50 ms) | hurts |
-| 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 | 50 ms chosen by holdout |
-| 50 ms, 3 seeds | **0.705 ± 0.019** | adopted (until 2026-12-14) |
-| 50 ms + masked-spike pretraining (1,500 steps) | 0.699 | no gain |
-| 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 | unstable |
-| Cortex-S, 50 ms | 0.631 | capacity is not the constraint |
-| 50 ms, weight EMA 0.999 / lr 1e-4 / lr 1e-3, 3 seeds | 0.627 / 0.687 / 0.653 | worse |
-| 50 ms, 32 latents × 2 layers, 1,000 steps, per-dim readout, 3 seeds | **0.702 ± 0.007** | adopted 2026-12-14: best holdout, half the params |
+Every lever, run on Cortex-XS on CPU with holdout selection (10% of training
+trials) and val scored once, is in the [experiment log](experiments/README.md)
+with its raw JSON. Target jitter and regularisation hurt; 50 ms token bins, chosen
+on the holdout over 25 and 100 ms, lifted Cortex-XS from 0.593 to 0.705 ± 0.019 (3
+seeds); masked-spike pretraining, an auxiliary masked-spike loss, weight EMA, other
+learning rates and Cortex-S did not beat that on val. The selected recipe since
+2026-12-14 (e20) is level with it on val at half the parameters.
 
 The lever was the input representation: coarser token time bins give each
 time embedding 10× more training examples and turn the value into a local
@@ -168,7 +161,8 @@ because 1e-3 diverged in a one-epoch timing check.
 
 ## Cortex-M
 
-Not trained: Cortex-S already scores below Cortex-XS at both token resolutions, so a 3× larger model is not the next experiment.
+Not trained: Cortex-S is level with Cortex-XS at 5 ms tokens (0.623 vs 0.617) and far
+below it at 50 ms (0.631 vs 0.705), so a 3× larger model is not the next experiment.
 
 ## Reproduce
 

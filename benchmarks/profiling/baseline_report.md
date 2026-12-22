@@ -4,6 +4,8 @@
 > stands. Two of its kernel recommendations did not: the model uses LayerNorm, so the fused
 > RMSNorm kernel does not apply as-is, and on an A10 the sparse cross-attention kernel is
 > slower than SDPA. See [`../kernels/results.md`](../kernels/results.md).
+> The expected and projected gains below (marked *projection, 2026-04*) were written before
+> any kernel existed and are superseded by those A10 measurements; they are kept for the record.
 
 Generated: 2026-04-30  
 Hardware: Apple M4 Pro, 24 GB unified memory, MPS backend (PyTorch 2.2.2)  
@@ -68,7 +70,9 @@ write an intermediate buffer, then the following linear reads that buffer again 
 HBM round-trips that a fused kernel eliminates.
 
 **Kernel target**: fused LayerNorm + first linear (`norm_attn→qkv_proj`, `norm_mlp→mlp[0]`).
-Expected: 1.5–2× per fused call, ~8–15% end-to-end.
+Expected (*projection, 2026-04; superseded*): 1.5–2× per fused call, ~8–15% end-to-end.
+The fused kernel is RMSNorm, not LayerNorm, so it never ran in the model; measured
+alone on an A10 it is 0.78–1.87× of eager RMSNorm + cuBLAS.
 
 ### Finding 2 — `_pack_events` was dominated by 34 CPU↔MPS sync stalls (fixed)
 
@@ -121,10 +125,10 @@ The maximum possible improvement from this kernel is bounded by the 10.5% sectio
 less than 5% of inference time."*
 
 The fused tokenizer kernel is scheduled in Phase 2.1 for **infrastructure and CUDA-at-scale
-reasons** — not because the profiling justifies it on MPS. On an A10 with batch=256 and 2,000+
-events/sample, the three independent embedding lookups become memory-bandwidth-bound at a scale
-that warrants fusion. The benchmark will report this honestly: the kernel may produce <1 ms
-improvement on MPS at batch=32.
+reasons** — not because the profiling justifies it on MPS. The expectation that the lookups
+become bandwidth-bound on an A10 at large batch (*projection, 2026-04*) was later measured: the
+kernel is slower than eager at batch ≤ 4 and 2.5–7.9× faster at batch ≥ 16
+([kernel results](../kernels/results.md#fused-spike-tokenizer)).
 
 ### Finding 5 — LayerNorm dispatches to `aten::native_batch_norm` on MPS (PyTorch 2.2)
 
@@ -142,16 +146,16 @@ artifact. The fused norm+linear kernel will absorb this path entirely.
 
 ## Triton Kernel Roadmap (Profiling-Driven)
 
-| Priority | Action | Section | Time | Threshold met | Projected gain |
+| Priority | Action | Section | Time | Threshold met | Outcome |
 |---|---|---|---|---|---|
-| **0** ✅ done | Vectorize `_pack_events` loop | pack\_events | was 13.63 ms | n/a (pure PyTorch) | −4.2 ms |
-| **1** | Fused LayerNorm + linear (Phase 2.3) | self\_attn\_all | 100.6 ms | YES (78%) | 8–15 ms end-to-end |
-| **2** | Sparse cross-attention (Phase 2.2) | cross\_attn | 13.6 ms | YES (10.5%) | 5–10 ms (density-dep.) |
-| **3** | Fused tokenizer (Phase 2.1) | tokenizer | 1.4 ms | **no** (1.1%) | <1 ms (infra value only) |
+| **0** ✅ done | Vectorize `_pack_events` loop | pack\_events | was 13.63 ms | n/a (pure PyTorch) | −4.2 ms (measured) |
+| **1** | Fused norm + linear (Phase 2.3) | self\_attn\_all | 100.6 ms | YES (78%) | built as RMSNorm; the model uses LayerNorm, so not used |
+| **2** | Sparse cross-attention (Phase 2.2) | cross\_attn | 13.6 ms | YES (10.5%) | slower than SDPA in 14 of 15 A10 shapes; not used |
+| **3** | Fused tokenizer (Phase 2.1) | tokenizer | 1.4 ms | **no** (1.1%) | opt-in; wins only at batch ≥ 16 on an A10 |
 
-Implementation order follows Phase 2 plan: tokenizer → sparse xattn → fused norm+linear.
-The plan order is fine because the tokenizer kernel establishes the Triton patterns reused by
-the other two. Benchmarks will accurately report the measured impact of each.
+The 2026-04 version of this table projected 8–15 ms and 5–10 ms end-to-end gains for
+priorities 1 and 2. Those projections are superseded by the measurements in
+[`../kernels/results.md`](../kernels/results.md).
 
 ---
 
@@ -195,15 +199,19 @@ confirming that exactly 32 calls were eliminated by replacing the Python loop wi
 ## Reproduction
 
 ```bash
-# Full profile (generates all output files)
+# Rewrites the committed after-fix files in place (without --out-dir it writes to
+# benchmarks/profiling/<device type>/ instead)
 PYTHONPATH=. .venv/bin/python scripts/profile_inference.py \
-    --device auto --batch-size 32 --events-per-sample 512
+    --device mps --batch-size 32 --events-per-sample 512 --out-dir benchmarks/profiling
 
 # Output files:
-#   benchmarks/profiling/section_timings.json        — current timings (after fix)
-#   benchmarks/profiling/section_timings_before_fix.json  — pre-fix baseline
-#   benchmarks/profiling/profiler_table.txt          — full profiler table
-#   benchmarks/profiling/profiler_trace.json         — Chrome://tracing JSON
+#   section_timings.json   — section timings (after the fix)
+#   profiler_table.txt     — full profiler table
+#   profiler_trace.json    — Chrome://tracing JSON
+#   report.md              — generated report (this file is the hand-annotated version)
 ```
+
+`section_timings_before_fix.json` came from the pre-fix code and cannot be regenerated
+by the current script.
 
 Chrome trace can be loaded at `chrome://tracing` or `about:tracing` for a flame chart view.

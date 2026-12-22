@@ -33,7 +33,7 @@ docker compose \
   up
 ```
 
-This uses `Dockerfile.cpu` (Python 3.11-slim, CPU PyTorch) and removes the
+This uses `Dockerfile.cpu` (Python 3.12-slim, CPU PyTorch) and removes the
 NVIDIA GPU device reservation.
 
 ### Production deployment (Kubernetes)
@@ -46,8 +46,14 @@ helm install cortex ops/helm/cortex-engine \
   --namespace cortex \
   --create-namespace \
   --set config.otelEndpoint=http://otel-collector.observability:4317 \
-  --set config.checkpointPath=/checkpoints/cortex_s.pt
+  --set checkpoint.existingClaim=cortex-weights \
+  --set checkpoint.file=cortex_s_tok50_seed0_final.pt
 ```
+
+The checkpoint volume (a PVC via `checkpoint.existingClaim`, or `checkpoint.hostPath`)
+is mounted read-only at `/checkpoints`, and the pod gets
+`CORTEX_CHECKPOINT=/checkpoints/<file>`. Without `checkpoint.file` the engine serves
+random weights; a configured checkpoint that does not exist fails startup.
 
 Rolling update:
 
@@ -75,7 +81,7 @@ Three dashboards are auto-provisioned at startup from `ops/dashboards/`:
 |---|---|---|
 | Traffic | `cortex-traffic` | Request rate, error rate, queue depth |
 | Latency | `cortex-latency` | p50/p95/p99 end-to-end, SLO burn gauge |
-| Resources | `cortex-resources` | GPU memory, GPU utilization |
+| Resources | `cortex-resources` | Process CPU and memory (RSS), GPU memory and utilization (the GPU panels show "No GPU" on a CPU deployment) |
 
 All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window by default.
 
@@ -108,25 +114,34 @@ All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window 
 
 ### Error rate spike (`HighErrorRate` alert)
 
-**Symptoms:** error rate above 0.1% for 2+ minutes.
+**Symptoms:** server-fault rate (`inference_error`, `request_timeout`,
+`scheduler_not_running`) above 0.1% for 2+ minutes. Client errors (422, 429) are
+not counted; see [`slo.md`](slo.md#how-slos-are-measured).
 
 **Diagnosis:**
 
-1. Filter structured logs by `error_type` (e.g., `worker_error`, `queue_full`).
+1. Filter structured logs by `error_type` (e.g., `inference_error`, `request_timeout`).
 2. Pull OTel traces of failing requests to see which stage threw.
 3. Cross-reference with recent deployments (`git log --oneline -10`).
 
 **Common causes:**
 
-- `queue_full` (HTTP 429): arrival rate > serving capacity; scale out or increase
-  `CORTEX_MAX_BATCH` if GPU has headroom.
-- `inference_error`: model exception, often an OOM or bad input shape. Check logs
-  for the actual Python traceback.
-- `worker_error`: unhandled exception in the worker thread. Restart the service.
+- `inference_error` (HTTP 500): the batch the request was in failed. The scheduler
+  logs one `worker_error` per failed batch with the exception, often an OOM, and
+  keeps serving the next batch. Read the traceback first; restart only if every
+  batch fails (for example a CUDA error that poisons the context).
+- `request_timeout` (HTTP 504): the request outlived its deadline in the queue or
+  the forward; look for a latency regression or a stalled worker.
+- `scheduler_not_running` (HTTP 503): the scheduler loop has stopped and readiness
+  reports not ready; restart the service.
+- `queue_full` (HTTP 429) is not in this alert but shows the same overload: arrival
+  rate > serving capacity; scale out or increase `CORTEX_MAX_BATCH` if the GPU has
+  headroom.
 
 ### GPU OOM
 
-**Symptoms:** `HighGPUMemory` alert; `CUDA out of memory` in logs.
+**Symptoms:** `HighGPUMemory` alert (used memory above 90% of the device total for
+2 minutes); `CUDA out of memory` in logs.
 
 **Immediate mitigation:**
 
@@ -161,9 +176,19 @@ worker.
 
 ### Load a new model checkpoint
 
-1. Train: `make train-s` (or `train-xs`, `train-m`; `train-fsdp` for multi-GPU)
-2. Validate on held-out set: `PYTHONPATH=. .venv/bin/python -m cortex.training.eval --checkpoint <path>`
-3. Set `CORTEX_CHECKPOINT=/app/checkpoints/<new>.pt` and trigger a rolling restart
+1. Train: `make train-xs` (or `train-s`, `train-m`; `train-fsdp` for multi-GPU). The
+   checkpoint lands in `benchmarks/training/` under the name of the committed one
+   for that recipe and seed, replacing it.
+2. Score it on the val set without touching the reference report:
+   `PYTHONPATH=. .venv/bin/python scripts/eval_trial_aligned.py --checkpoint <path> --out /tmp/eval.md`
+   (the default `--out` overwrites `benchmarks/training/trial_aligned_causal.md`).
+   Then check that the serving path gives the same R² as that offline score:
+   `make verify-serving CKPT=<path>` (exits non-zero if they differ).
+3. Deploy it. docker-compose mounts `benchmarks/training/` read-only at
+   `/app/checkpoints` and passes `CORTEX_CHECKPOINT` through from the host:
+   `CORTEX_CHECKPOINT=/app/checkpoints/<new>.pt make docker-up`. On Kubernetes, copy
+   it to the checkpoint volume and `helm upgrade --set checkpoint.file=<new>.pt`
+   (a rolling restart).
 
 ### Run a k6 load test
 
@@ -176,15 +201,16 @@ docker compose -f ops/docker/docker-compose.yml \
   run loadgen
 ```
 
-Results stream to stdout. Watch the Grafana **Latency** dashboard for live
-system behavior under load. Results are also written to `benchmarks/serving/`.
+Results stream to stdout; nothing is written to disk. Watch the Grafana
+**Latency** dashboard for live system behavior under load. For a report with raw
+JSON, use `scripts/load_test.py` (`make bench-serving`).
 
 ### Capture an inference profile
 
 ```bash
 PYTHONPATH=. .venv/bin/python scripts/profile_inference.py \
   --device auto --batch-size 32 --events-per-sample 512
-# Writes benchmarks/profiling/baseline_report.md
+# Writes benchmarks/profiling/<device>/report.md (+ JSON, table, trace)
 ```
 
 ### Roll back a bad deploy
@@ -200,9 +226,11 @@ helm rollback cortex -n cortex
 
 ### SLO burn-rate dashboard interpretation
 
-The **Latency** panel "SLO budget burn" shows multiples of the error budget consumed:
+The **Latency** panel "SLO budget burn" shows the latency SLO's burn over the last
+hour, in multiples of the error budget:
 - **< 1×**: healthy — burning error budget slower than it replenishes
-- **1–5×**: warning — investigate; burn-rate alert fires at 1× for 1 hour
-- **> 5×**: critical — page on-call; exhausts monthly budget in < 6 days
+- **1–6×**: investigate; the budget lasts more than 5 days at this rate
+- **≥ 6× for 6 hours**: the slow-burn alert opens a ticket (budget gone in 5 days)
+- **≥ 14.4× for 1 hour**: the fast-burn alert pages (budget gone in about 2 days)
 
 Full SLO definitions: [`docs/slo.md`](slo.md).

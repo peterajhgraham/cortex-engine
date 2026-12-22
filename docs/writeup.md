@@ -11,7 +11,7 @@
 I built a training and serving stack for transformer neural decoders on real
 macaque motor cortex recordings from the Neural Latents Benchmark (MC_Maze). It has:
 
-- a 24.8 M-parameter Perceiver-style model,
+- Perceiver-style models from 2.4 M to 83.5 M parameters (the selected one has 2.4 M),
 - an FSDP2 training loop with sharded checkpoints,
 - three Triton kernels with correctness tests,
 - per-channel INT8 quantization,
@@ -36,13 +36,14 @@ review and re-measurement found that each of those numbers measured the wrong th
 - **The 27× kernel was measured against an eager reference.** Against SDPA, which is what
   the model runs, it is slower at every serving shape.
 - **The serving benchmark never exercised the scheduler.** It ran batch-1 requests one
-  after another. What survives is a ≈3.9 ms batch-1 forward on the A10.
+  after another. What survives is a rough figure: about 3.9 ms per serial batch-1 request
+  on the A10, warm-up and host overhead included.
 
-INT8 held up: within 0.02% R² of bf16 on real trials. The review also found and fixed
+INT8 held up: within 0.1% R² of bf16 on every checkpoint tested (four reports). The review also found and fixed
 real bugs: a WebSocket endpoint that had never worked, an input that could
 device-assert the GPU, a checkpoint typo that silently served random weights, and a
-distributed checkpoint save that would have deadlocked. A final refactor cut the
-package by a quarter (6,262 → 4,590 lines) and reproduced every result bit for bit.
+distributed checkpoint save that would have deadlocked. A refactor in 2026-11 cut the
+package from 6,262 to 4,590 lines and reproduced every result bit for bit.
 
 The lesson I'd put first: **give the baseline the same tuning effort as the model,
 and make every benchmark prove it measures the path it claims to.**
@@ -128,9 +129,10 @@ that works to zero.
 The cause was in the loader. `hand_vel` is recorded only during trials, so its
 timestamps have 2,294 gaps (145 s in total). Spikes were binned by absolute time,
 but velocity was binned by reshaping samples in array order. After every gap, the
-velocity trace slid further out of step with the spikes: by **14.7 s** at 10% of
-the recording, **71.1 s** at 50% and **128.5 s** at 90%. Every model was regressing
-onto velocity from a different minute of the session.
+velocity trace slid further out of step with the spikes, by more than two minutes
+near the end of the recording
+([training results](../benchmarks/training/results.md), §3).
+Every model was regressing onto velocity from a different minute of the session.
 
 Velocity is now binned by timestamp onto the spike grid, gap bins are NaN, and
 windows whose target falls in a gap are dropped. A regression test builds a signal
@@ -164,18 +166,12 @@ checkpoint can be compared fairly on the setup it was trained on.
 ## 4. Baselines: tune them like you mean it
 
 The original comparison was "Cortex-S 0.60 vs Wiener 0.48". Re-running the Wiener
-filter on the same protocol and features isolated two handicaps:
-
-| Wiener fit (legacy protocol, window-mean rates) | Val R² |
-|---|---|
-| No intercept, alpha = 1 (original) | 0.482 |
-| Intercept, alpha = 1 | 0.491 |
-| Intercept, alpha by 5-fold CV on train (0.01) | 0.576 |
-| Intercept, CV alpha, 12 × 50 ms history bins | **0.697** |
-
-Firing rates per 5 ms bin are small numbers, so alpha = 1 was a heavy penalty.
-Choosing it by cross-validation on the training split recovers most of the gap.
-History bins then give the linear model the same timing information Cortex-S sees.
+filter on the same protocol and features isolated two handicaps: no intercept, and a
+ridge penalty (alpha = 1) that is heavy for firing rates per 5 ms bin, which are
+small numbers. Choosing alpha by cross-validation on the training split recovers
+most of the gap (0.48 → 0.58), and history bins, which give the linear model the
+same timing information Cortex-S sees, take it to 0.70
+([ablation](../benchmarks/training/results.md#1-the-wiener-baseline-was-under-fit-048--058--070)).
 
 I also trained the GRU and vanilla Transformer baselines under both protocols:
 3 seeds each, fixed hyperparameters, no early stopping, and the validation set touched once per seed.
@@ -208,20 +204,12 @@ spread is ±0.02, but the gap to the GRU (0.08) is well outside that.
 
 So capacity isn't the fix. I then spent a CPU-only day on the levers that
 should help, with one rule: a run is chosen by R² on a 10% holdout of the
-training trials, and the validation set is scored once, after the choice.
-
-| Lever (Cortex-XS) | Val R² |
-|---|---|
-| plain, 5 ms tokens, holdout selection | 0.593 |
-| ±50 ms target jitter (11× labelled windows) | 0.561 |
-| dropout 0.1 + event dropout 0.1 + weight decay 0.05 | 0.457 |
-| 25 / **50** / 100 ms token bins | 0.634 / **0.710** / 0.689 |
-| 50 ms, 3 seeds | **0.705 ± 0.019** |
-| 50 ms + masked-spike pretraining | 0.699 |
-| 50 ms + masked-spike auxiliary loss, 3 seeds | 0.636 ± 0.056 |
-| Cortex-S, 50 ms | 0.631 |
-| 50 ms, weight EMA 0.999 / lr 1e-4 / lr 1e-3, 3 seeds | 0.627 / 0.687 / 0.653 |
-| 50 ms, 32 latents × 2 layers, 1,000 steps, per-dim readout, 3 seeds | **0.702 ± 0.007** |
+training trials, and the validation set is scored once, after the choice. Every
+run, with its holdout and val scores and raw JSON, is in the
+[experiment log](../benchmarks/training/experiments/README.md). In short: target
+jitter and regularisation hurt, 50 ms token bins lifted Cortex-XS from 0.593 to
+0.705 ± 0.019 over 3 seeds, and nothing after that (masked-spike pretraining, an
+auxiliary loss, weight EMA, other learning rates, a larger model) beat it on val.
 
 The levers I expected to work did not. Jitter adds targets, but at other phases
 of the movement, where velocity is ~90× larger; even with per-offset z-scoring it
@@ -256,7 +244,7 @@ was a bug rather than a hard objective: the head's output was a convex mix of
 latent values with no path from the query, so it could not depend on which
 neuron was asked about. With the Perceiver IO query residual the loss falls, but
 neither pretraining nor an auxiliary loss improves decoding on one 137-neuron
-session. An XS run takes 12–17 minutes on a 4-core CPU (Cortex-S: 2 h 13 min);
+session. An XS run takes 12–19 minutes on a 4-core CPU (Cortex-S: 2 h 13 min);
 none of it needed a GPU.
 
 ---
@@ -322,8 +310,8 @@ and the fix was one line.
 
 ## 7. Triton kernels: what the A10 said
 
-Three kernels were written and correctness-tested against PyTorch references
-(`rtol = atol = 1e-3`):
+Three kernels were written, each with a CUDA correctness test against its PyTorch
+reference (fp32 within 1e-4; bf16 tolerances per kernel, up to atol 0.1 for RMSNorm):
 
 - **Fused spike tokenizer:** the three embedding lookups and their sum in one kernel.
 - **Block-sparse cross-attention:** a FlashAttention-2-style online softmax that
@@ -362,18 +350,15 @@ batches. Embeddings and LayerNorms stay in float.
 The first evaluation used random weights and synthetic inputs, so it could
 measure memory but nothing about model quality. The activation scales were also
 computed and then never used. The real measurement uses the trained Cortex-S
-checkpoint, calibrates on 256 train trials, and evaluates on the 574 val trials:
-
-| Mode | Val R² | Δ vs bf16 | Weight memory |
-|---|---|---|---|
-| fp32 | 0.5972 | — | 99.2 MB |
-| bf16 | 0.5972 | — | 49.6 MB |
-| INT8 weight-only | 0.5973 | +0.01% | 27.8 MB |
-| INT8 W8A8 (fake-quantized activations) | 0.5973 | +0.02% | 27.8 MB |
-
-On the causally retrained Cortex-S the picture is the same: weight-only 0.6230 and
-W8A8 0.6225 against bf16 0.6231 (−0.02% and −0.09%). So is it on the best model,
-Cortex-XS with 50 ms tokens: 0.7096 and 0.7100 against 0.7096, in 6.2 MB.
+checkpoint, calibrates on 256 train trials, and evaluates on the 574 val trials.
+On every checkpoint measured (the legacy and the causal Cortex-S, and both causal
+Cortex-XS models) INT8 is within 0.1% R² of bf16, weight-only and W8A8 alike. On the
+selected Cortex-XS that is 0.7071 (weight-only) and 0.7072 (W8A8) against bf16 0.7067,
+in 3.7 MB of weights instead of 9.8 MB fp32; Cortex-S goes from 49.6 MB in bf16 to
+27.8 MB. Per-checkpoint tables: [legacy Cortex-S](../benchmarks/quantization/results.md),
+[causal Cortex-S](../benchmarks/quantization/results_causal.md),
+[selected Cortex-XS](../benchmarks/quantization/results_causal_xs_l32l2_tok50.md),
+[4.83 M Cortex-XS](../benchmarks/quantization/results_causal_xs_tok50.md).
 
 W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
 calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
@@ -385,8 +370,8 @@ or peak memory. A real INT8 GEMM is what would turn it into speed.
 ## 9. Serving
 
 **Scheduler.** Requests wait in a priority queue ordered by deadline. The loop takes
-one request, keeps draining for up to 5 ms or 32 requests, runs the batch, and
-resolves each caller's future. Spike decoding is a one-shot forward pass, not
+everything already queued, up to 32 requests (no wait by default; `batch_timeout_ms`
+adds one), runs the batch, and resolves each caller's future. Spike decoding is a one-shot forward pass, not
 autoregressive, so there are no per-request decode cursors: batching is purely
 for throughput. The failure model was hardened during review:
 
@@ -409,18 +394,15 @@ frame now gets a per-frame error instead of dropping the session.
 request at a time, so the scheduler was never exercised. Its report text
 ("batches typically contain 8 requests") was a hardcoded template, and the
 measured p99 was 261 ms, a first-batch warm-up spike. What the run does show: 500
-batch-1 requests in 1.96 s means **one Cortex-S forward takes ≈3.9 ms on the A10**.
-The 27 ms p50 was requests queueing behind each other.
+serial batch-1 requests in 1.96 s, about 3.9 ms per request with warm-up and host
+overhead included (the report recorded only `cuda`, not the GPU model). The 27 ms p50
+was requests queueing behind each other.
 
 The rewritten harness goes through the real scheduler, discards warm-up requests,
 records the batch sizes that actually formed, and runs a naive batch-1 baseline on
-the same device. On a 4-core CPU:
-
-| Model | Naive batch-1 | Scheduler (batch ≈ 8) | p99 (scheduler) |
-|---|---|---|---|
-| Cortex-XS | 160 req/s | 184 req/s (1.15×) | 99 ms |
-| Cortex-S | 27 req/s | 32 req/s (1.16×) | 307 ms |
-
+the same device. On a 4-core CPU the scheduler forms batches of 8 at concurrency 8
+and gains only about 1.15× in throughput over naive batch-1, while p99 grows several
+times ([numbers](../benchmarks/serving/results.md#cpu-measured-4-thread-x86-container-random-weights)).
 On CPU, batching barely helps throughput and hurts latency: one request already
 saturates the cores, so batch 8 takes about 8× as long. Continuous batching pays off when
 one request leaves the hardware idle, which is the GPU case. The A10 rerun through
@@ -438,15 +420,18 @@ the scheduler is the number that settles the 30 ms SLO.
   restored at dispatch, so batch spans are children of request spans.
 - **Dashboards:** three Grafana dashboards (traffic, latency, resources).
 - **Logs:** structured, via structlog.
-- **Alerts:** Alertmanager rules for SLO burn.
+- **Alerts:** Prometheus rules: multi-window burn-rate alerts for the latency and
+  availability SLOs, plus threshold alerts ([SLOs](slo.md)). No Alertmanager is
+  configured to route them.
 - **Deployment:** a multi-stage Dockerfile, a docker-compose stack (engine,
   Prometheus, Grafana, OTel collector, k6), and a Helm chart.
 
 The status, stated plainly:
 
-- **The compose stack has not been run end to end.** The review fixed both images,
-  which only worked because of an editable install pointing at a path missing from
-  the runtime stage. The CPU image was also missing a dependency.
+- **The compose stack runs on Linux** (the Grafana dashboards in the README come
+  from it); a run on the Mac is still open. The review fixed both images, which
+  only worked because of an editable install pointing at a path missing from the
+  runtime stage. The CPU image was also missing a dependency.
 - **Image size is unmeasured.** A CUDA PyTorch install alone is far over the
   500 MB target, so that target needs revisiting.
 
@@ -461,9 +446,9 @@ The status, stated plainly:
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
-| INT8 | ≤ 0.1% R² change vs bf16 on all three checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
-| Serving | ≈3.9 ms batch-1 forward (A10); scheduler p99 on A10 pending | derived / pending |
-| Tests | 180 CPU tests incl. serving integration and 2-process checkpointing | passing |
+| INT8 | ≤ 0.1% R² change vs bf16 on all four checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
+| Serving | ≈3.9 ms per serial batch-1 request (A10, old harness, warm-up included); scheduler p99 on A10 pending | derived / pending |
+| Tests | CPU suite incl. serving integration and 2-process checkpointing (`make test-fast`, run in CI) | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
 
@@ -532,13 +517,20 @@ A two-process CPU test would have caught the checkpoint deadlock on day one.
 ## Reproduce
 
 ```bash
-pip install -e ".[dev,baselines]"
+pip install -c constraints.txt -e ".[dev,train]"   # Python 3.12
 make test-fast                  # CPU suite
 make demo                       # server + REST + WebSocket round trip
 make data                       # MC_Maze from DANDI (~690 MB)
-make eval                       # Wiener baselines (+ Cortex-S if trained)
+make checkpoints                # trained weights from git-lfs
+make eval                       # Wiener baselines + every checkpoint in benchmarks/training/
 python scripts/eval_trial_aligned.py --neural-baselines    # + GRU / Transformer
-make train-s && make eval       # causal Cortex-S (1 h 50 min on a 4-core CPU)
+make train-xs && make eval      # selected Cortex-XS, seed 0 (about 2 min on a 4-core CPU)
+make train-s && make eval       # causal Cortex-S, 50 ms tokens (2 h 13 min on a 4-core CPU)
 make bench-serving              # naive vs scheduler load test
 make bench-kernels              # CUDA only
 ```
+
+`make train-xs` and `make train-s` write to `benchmarks/training/` under the names of
+the committed checkpoints, replacing them; set `OUT_DIR=<dir>` to keep the committed
+weights. A rerun matches the committed one bit for bit only on the same CPU and thread
+count.

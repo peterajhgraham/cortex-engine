@@ -1,0 +1,18 @@
+{
+  "note": "Measured before _pack_events Python-loop vectorization (2026-04-30)",
+  "device": "mps",
+  "batch_size": 32,
+  "events_per_sample": 512,
+  "n_timed_iters": 30,
+  "item_calls_per_forward": 54,
+  "timings_ms": {
+    "full_forward": 133.24,
+    "tokenizer": 1.34,
+    "pack_events": 13.63,
+    "cross_attn": 13.38,
+    "self_attn_all": 98.82,
+    "self_attn_single": 14.20,
+    "mlp_only": 6.98,
+    "behavior_head": 3.08
+  }
+}

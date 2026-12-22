@@ -35,26 +35,27 @@ log](benchmarks/training/experiments/README.md)). Coarser time tokens did: with
 on every seed. The selected recipe (`make train-xs`) cuts it to 32 latents and
 2 layers with one readout per velocity dimension: level on val (0.702 ± 0.007),
 best on the holdout that selects it, half the parameters, a third of the seed
-spread and ~9× less training time. The baselines gain from the same 50 ms bins (GRU 0.725), so most
+spread and about 6.5× less training time. The baselines gain from the same 50 ms bins (GRU 0.725), so most
 of the gain is the input representation, and a 0.5 M-parameter GRU still leads
-by about one seed std. The 5× larger Cortex-S stays at 0.631: with 1,721
+by about one seed std. The 5× larger Cortex-S stays at 0.631: with 1,549
 training trials, capacity is not the constraint. The earlier "0.60 vs 0.48" came
 from a Wiener filter with no intercept and an over-strong ridge penalty, scored on a
 window that included post-target activity. The [training results](benchmarks/training/results.md)
 break this down step by step, including a velocity/spike misalignment bug (up to 128 s
 of drift) that made every sliding-window model score R² ≈ 0.
 
-**Serving** (through the real scheduler, warmup discarded; [details](benchmarks/serving/results.md)):
+**Serving** (through the real scheduler, warmup discarded; CPU rows use random weights and the 5 ms batch timeout that was the default then; [details](benchmarks/serving/results.md)):
 
 | Hardware | Model | Naive batch=1 | Scheduler (batch ≈ 8) | p99 (scheduler) |
 |---|---|---|---|---|
 | 4-core CPU | Cortex-XS | 160 req/s | 184 req/s (1.15×) | 99 ms |
 | 4-core CPU | Cortex-S | 27 req/s | 32 req/s (1.16×) | 307 ms |
-| NVIDIA A10 | Cortex-S | ≈ 3.9 ms per forward | rerun pending | rerun pending |
+| NVIDIA A10 | Cortex-S | ≈ 3.9 ms per request (old harness, see below) | rerun pending | rerun pending |
 
 The earlier A10 report (255 req/s, "p99 ≈ 28 ms") came from a harness that never
-called the scheduler, so it is superseded. One fact from it still stands: a batch-1
-Cortex-S forward takes about 3.9 ms on an A10, well inside the 30 ms budget.
+called the scheduler, so it is superseded. One rough figure survives: 500 serial batch-1
+Cortex-S requests took 1.96 s, about 3.9 ms each including warm-up and host overhead,
+well inside the 30 ms budget. That report recorded only `cuda`, not the GPU model.
 
 **Kernels** (NVIDIA A10, against the baseline the model actually runs; [details](benchmarks/kernels/results.md)):
 
@@ -64,21 +65,21 @@ Cortex-S forward takes about 3.9 ms on an A10, well inside the 30 ms budget.
 | Block-sparse cross-attention | 0.27–0.53× vs SDPA; 1.57× only at E=2048 / 25% density | no |
 | Fused RMSNorm + linear | 0.78–1.87×; model uses LayerNorm | no |
 
-All three are correctness-tested against PyTorch references (`rtol=atol=1e-3`).
+All three have CUDA-only correctness tests against PyTorch references (fp32 within 1e-4; bf16 looser, per kernel, in `tests/unit/test_kernel_*.py`).
 FlashAttention and cuBLAS win at these small shapes. The earlier "27×" was measured
 against an eager reference, not SDPA.
 
-**INT8** (trained Cortex-S, 574 real val trials; [details](benchmarks/quantization/results.md)):
+**INT8** (legacy acausal Cortex-S, 574 real val trials; [details](benchmarks/quantization/results.md)):
 
 | Mode | Val R² | Δ vs bf16 | Weight memory |
 |---|---|---|---|
 | bf16 | 0.5972 | — | 49.6 MB |
 | INT8 weight-only (per-channel) | 0.5973 | +0.01% | 27.8 MB |
-| INT8 W8A8 (calibrated, fake-quant) | 0.5973 | +0.02% | 27.8 MB |
+| INT8 W8A8 (calibrated, fake-quant) | 0.5972 | −0.00% | 27.8 MB |
 
 Passes the <1% R² budget with a wide margin, and holds on the current best model:
 the selected Cortex-XS scores 0.7071 (weight-only) and 0.7072 (W8A8) against
-bf16 0.7067, in 3.7 MB instead of 9.8 MB ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md);
+bf16 0.7067, in 3.7 MB instead of 9.8 MB fp32 / 4.9 MB bf16 ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md);
 the 4.8 M XS: 0.7096 / 0.7100 vs 0.7096, [details](benchmarks/quantization/results_causal_xs_tok50.md)). Memory savings are for storage only:
 dequantizing in the forward pass means no runtime speedup until an INT8 GEMM is wired in.
 
@@ -110,7 +111,7 @@ flowchart LR
     errors -.-> client
 ```
 
-The latent bottleneck makes the model independent of electrode count, so it can work across sessions. There is no cache between streaming windows. Tokens use window-relative time bins, so a spike's cross-attention K/V changes every time the window slides. Even an exact per-token K/V table saves only 0.3 ms of a 10 ms CPU forward, about 1% of the `/stream` round trip, so the earlier embedding cache was removed ([profile](benchmarks/profiling/stream_cache.md)).
+The latent bottleneck makes the model independent of electrode count, so it can work across sessions. There is no cache between streaming windows. Tokens use window-relative time bins, so a spike's cross-attention K/V changes every time the window slides. Even an exact per-token K/V table saves only 0.3 ms of a 10 ms CPU forward, about 2% of the 14 ms `/stream` round trip, so the earlier embedding cache was removed ([profile](benchmarks/profiling/stream_cache.md)).
 
 ## Quickstart
 
@@ -118,11 +119,11 @@ Install [Git LFS](https://git-lfs.com/) before running `make checkpoints`. The
 model weights are not downloaded by a normal clone.
 
 ```bash
-pip install -e ".[dev,baselines]"   # or: make dev-install
+pip install -c constraints.txt -e ".[dev,train]"   # Python 3.12; or: make dev-install
 make test-fast                      # CPU test suite
 make demo                           # start the server, send REST + WebSocket requests
 make data                           # download MC_Maze (~690 MB)
-make checkpoints                    # trained checkpoints (157 MB) into benchmarks/training/
+make checkpoints                    # trained checkpoints (216 MB) into benchmarks/training/
 make eval                           # Wiener baselines + every trained Cortex checkpoint
 make train-xs                       # train Cortex-XS, selected recipe (also train-s, train-m)
 make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
