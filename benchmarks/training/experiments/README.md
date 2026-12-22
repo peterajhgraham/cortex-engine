@@ -349,10 +349,69 @@ holdout.
 
 The first schedule chose its last eval on two seeds and its holdout was still
 rising, so it ran three times longer. That choice was made on the holdout curve.
-The 24,000-step checkpoints are the ones scored. The baselines get up to 10
-epochs and pick theirs on the same holdout. Two of the six neural-baseline runs
-and two of the three Cortex runs picked their last eval, so every model might
-gain a little from training longer.
+The 24,000-step checkpoints were scored in #34 (val 0.861). The recipe below
+replaces them. The baselines get up to 10 epochs and pick theirs on the same
+holdout.
+
+## Closing the gap with the GRU (2026-12-21, CPU)
+
+On sliding windows the GRU led Cortex by 0.038 R² (95% CI 0.033 to 0.043). Every
+change below was screened on the **seed-0 holdout** only; val was scored once, for
+the selected recipe. Hardware: Apple M4 Pro CPU, torch 2.16, 3–5 threads per run.
+
+Cortex was not overfitting (final training loss ≈ holdout MSE), and 50 ms counts
+do not saturate the 8 value buckets (p99 of nonzero counts is 3). Starting point:
+batch 32, lr 3e-4, 24,000 steps, holdout **0.857**.
+
+| Change (everything else as the starting point) | Seed-0 holdout R² |
+|---|---|
+| 48,000 steps | 0.860 |
+| lr 1e-3 (24,000 / 48,000 steps) | 0.635 / 0.618 |
+| 64 latents × 4 layers (stopped at step 23,000) | 0.844 |
+| One learned "sink" token in cross-attention | 0.856 |
+| Tokens for zero-count bins too (stopped at step 7,000, far behind) | — |
+| Warmup 2,000 steps | 0.863 |
+| lr 1e-4 (24,000 / 48,000 steps) | 0.875 / 0.874 |
+| lr 5e-5 | 0.877 |
+| Batch 128, lr 3e-4, 12,000 / 24,000 steps | 0.876 / 0.869 |
+| Batch 128, lr 2e-4, 12,000 steps | 0.879 |
+| **Batch 128, lr 1e-4, 12,000 steps (~18 epochs)** | **0.883** |
+| Batch 128, lr 1e-4, 64 latents × 4 layers | 0.879 |
+| Batch 128, lr 1e-4, dropout 0.1 | 0.875 |
+| Batch 256, lr 1e-4 / 2e-4, 6,000 steps | 0.875 / 0.879 |
+
+Less gradient noise (a lower learning rate, a larger batch) is what helped; more
+capacity, longer training, regularisation and the token changes did not. The
+top five rows are within 0.008 of each other on one seed, so the choice among
+them is not sharp; the gain over the starting point is.
+
+The GRU got the same treatment on the same holdout, so the comparison stays fair.
+Its default (hidden 128, lr 1e-3, batch 32, up to 10 epochs) was already best:
+
+| GRU variant | Seed-0 holdout R² |
+|---|---|
+| **Default** | **0.901** |
+| Up to 20 epochs | 0.901 (picks epoch 8) |
+| Hidden 256 | 0.894 |
+| lr 3e-4, up to 20 epochs | 0.897 |
+| Batch 128, up to 20 epochs | 0.899 |
+
+The selected recipe on three seeds (`make train-sliding`), holdout 0.883 / 0.885 /
+0.885 (GRU 0.901 on all three). Val, scored once
+([report](../sliding_window.md)):
+
+| Model | Val R² | Cortex − model, 95% CI over val trials |
+|---|---|---|
+| Cortex, new recipe | **0.886** (0.885, 0.888, 0.885) | — |
+| Cortex, #34 recipe | 0.861 | (+0.025 point gain) |
+| GRU | 0.899 | −0.013 [−0.017, −0.009] |
+| Transformer | 0.878 | +0.008 [+0.004, +0.012] |
+| Wiener, 12×50 ms history | 0.572 | +0.313 [+0.303, +0.324] |
+
+The gap to the GRU shrank by two thirds but is still resolvable: Cortex trails
+it. Cortex now beats the Transformer, and that is resolvable too. The GRU and
+Transformer val scores match the #34 run to the last digit (same seeds, same
+machine).
 
 ## Selected recipe (since 2026-12-14: e20)
 

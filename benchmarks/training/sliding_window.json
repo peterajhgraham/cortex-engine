@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-19",
+  "date": "2026-12-21",
   "hardware": "cpu (Apple M4 Pro, 10 threads)",
   "torch": "2.16.0",
   "protocol": {
@@ -20,11 +20,11 @@
         "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed1_final.pt",
         "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed2_final.pt"
       ],
-      "r2": 0.8610585966227844,
+      "r2": 0.8859119018798683,
       "r2_seeds": [
-        0.8573294878005981,
-        0.859822154045105,
-        0.8660242557525635
+        0.8851615190505981,
+        0.8879832029342651,
+        0.8845910429954529
       ],
       "notes": "50 ms tokens, step chosen on holdout"
     },
@@ -47,9 +47,9 @@
       ],
       "notes": "CV alpha = 0.1",
       "cortex_minus_this": {
-        "point": 0.6854539852226894,
-        "lo": 0.6775666343836969,
-        "hi": 0.6933393782345114,
+        "point": 0.7103072904797734,
+        "lo": 0.7027366454331073,
+        "hi": 0.7179177528791452,
         "p_cortex_better": 1.0
       }
     },
@@ -72,9 +72,9 @@
       ],
       "notes": "CV alpha = 1",
       "cortex_minus_this": {
-        "point": 0.28863756993073464,
-        "lo": 0.27920045684407674,
-        "hi": 0.29867772530540004,
+        "point": 0.3134908751878186,
+        "lo": 0.30299718661089337,
+        "hi": 0.3244880124231104,
         "p_cortex_better": 1.0
       }
     },
@@ -100,9 +100,9 @@
       ],
       "notes": "50 ms bins, 502 K params, epoch chosen on holdout (8, 6, 10 of 10)",
       "cortex_minus_this": {
-        "point": -0.03793780154501725,
-        "lo": -0.043316246736706226,
-        "hi": -0.03295880931410699,
+        "point": -0.01308449628793329,
+        "lo": -0.017484668690114044,
+        "hi": -0.008987106207563825,
         "p_cortex_better": 0.0
       }
     },
@@ -128,10 +128,10 @@
       ],
       "notes": "50 ms bins, 3198 K params, epoch chosen on holdout (8, 8, 10 of 10)",
       "cortex_minus_this": {
-        "point": -0.016545909926499403,
-        "lo": -0.02121795848140091,
-        "hi": -0.012101940172153094,
-        "p_cortex_better": 0.0
+        "point": 0.008307395330584555,
+        "lo": 0.004440901095875688,
+        "hi": 0.012010426595715244,
+        "p_cortex_better": 1.0
       }
     }
   }

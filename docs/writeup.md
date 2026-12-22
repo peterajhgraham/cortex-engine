@@ -141,9 +141,12 @@ train and val at random, so nearly every val window shared 550 ms of spikes with
 training window. Windows are now split by the NWB trial their target falls in, and
 training windows never contain a spike from a val or holdout trial. On that
 protocol ([report](../benchmarks/training/sliding_window.md)) every model decodes:
-GRU **0.899**, Transformer 0.878, Cortex-XS 0.861, Wiener 0.572. The 574 val
+GRU **0.899**, Cortex-XS 0.886, Transformer 0.878, Wiener 0.572. The 574 val
 trials now give 33,650 targets, so the paired intervals are narrow and the
-ranking is resolvable. Cortex trails the GRU by 0.038 (95% CI 0.033 to 0.043).
+ranking is resolvable. Cortex first scored 0.861; a lower learning rate and a
+larger batch, chosen on the holdout, brought it to 0.886. It beats the
+Transformer by 0.008 (95% CI 0.004 to 0.012) and trails the GRU by 0.013 (95% CI
+0.009 to 0.017). Tuning the GRU the same way did not improve it.
 
 ### Trial alignment, and a window that saw the future
 

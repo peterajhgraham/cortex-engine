@@ -1,6 +1,6 @@
 # Sliding-window evaluation (MC_Maze)
 
-Measured 2026-12-19 on **cpu (Apple M4 Pro, 10 threads)** (torch 2.16.0).
+Measured 2026-12-21 on **cpu (Apple M4 Pro, 10 threads)** (torch 2.16.0).
 Script: `scripts/eval_sliding_window.py`; raw numbers: `sliding_window.json`.
 
 ## Protocol
@@ -28,8 +28,8 @@ seed-to-seed spread is in the Seeds column.
 
 | Model | R² | Seeds | Cortex − model [95% CI] | Notes |
 |---|---|---|---|---|
-| Cortex (2.44 M) | 0.861 | 0.857, 0.860, 0.866 | reference | 50 ms tokens, step chosen on holdout |
-| Wiener, mean rate | 0.176 | 0.176 | +0.685 [+0.678, +0.693] | CV alpha = 0.1 |
-| Wiener, 12×50 ms history | 0.572 | 0.572 | +0.289 [+0.279, +0.299] | CV alpha = 1 |
-| GRU | 0.899 | 0.897, 0.902, 0.898 | -0.038 [-0.043, -0.033] | 50 ms bins, 502 K params, epoch chosen on holdout (8, 6, 10 of 10) |
-| Transformer | 0.878 | 0.868, 0.883, 0.882 | -0.017 [-0.021, -0.012] | 50 ms bins, 3198 K params, epoch chosen on holdout (8, 8, 10 of 10) |
+| Cortex (2.44 M) | 0.886 | 0.885, 0.888, 0.885 | reference | 50 ms tokens, step chosen on holdout |
+| Wiener, mean rate | 0.176 | 0.176 | +0.710 [+0.703, +0.718] | CV alpha = 0.1 |
+| Wiener, 12×50 ms history | 0.572 | 0.572 | +0.313 [+0.303, +0.324] | CV alpha = 1 |
+| GRU | 0.899 | 0.897, 0.902, 0.898 | -0.013 [-0.017, -0.009] | 50 ms bins, 502 K params, epoch chosen on holdout (8, 6, 10 of 10) |
+| Transformer | 0.878 | 0.868, 0.883, 0.882 | +0.008 [+0.004, +0.012] | 50 ms bins, 3198 K params, epoch chosen on holdout (8, 8, 10 of 10) |
