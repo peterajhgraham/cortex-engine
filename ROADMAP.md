@@ -27,14 +27,20 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    unresolved, say so.
 3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
    Peter first.
-4. Docker on the Mac: `make docker-up-cpu` end to end and image sizes. The Grafana
-   screenshots are done (#32, from the compose images on Linux).
+4. ~~Docker on the Mac: `make docker-up-cpu` end to end and image sizes~~: done.
+   Stack, k6 loadgen and dashboards verified on an Apple M4 Pro; CPU image 1.5 GB
+   (316 MB compressed), CUDA 9.5 GB (3.29 GB) ([runbook](docs/runbook.md#image-sizes)).
 5. W&B run links, on the Mac: `make train-xs WANDB=1`.
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#35, the sliding-window recipe, and #36, the repo cleanup, merged).
+**In flight (open PRs)**
+
+| PR | What | Blocks |
+|---|---|---|
+| #37 | Project guide moves into `CONTRIBUTING.md` and `docs/PROJECT_PLAN.md`; agent-tool files leave the repo; single-GPU CUDA training runs in bf16 autocast | nothing |
+| #38 | Docker stack verified end to end on the Mac (engine, Prometheus, Grafana, k6); image sizes recorded; `docker-down` removes profiled containers; screenshot axes in UTC | nothing |
 
 **Definition-of-done items still open** (from [`CLAUDE.md`](CLAUDE.md); every
 other phase deliverable is done)
