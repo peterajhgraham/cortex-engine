@@ -1,63 +1,119 @@
 # Cortex-Engine
 
-Real-time inference infrastructure for transformer-based neural decoders, built from the GPU kernels up.
+A transformer decoder for motor cortex spikes, and the real-time serving system around it.
 
-A closed-loop brain-computer interface has a hard latency budget: a decoder that misses its deadline is a cursor that lags. The signal is awkward for accelerators: hundreds of neurons firing asynchronously, a population code spread across cells and time in shapes that don't fit a fixed tensor. Cortex-Engine is a Perceiver-style decoder that compresses variable-length spike events into a fixed latent set, served by a continuous-batching scheduler behind FastAPI (REST + WebSocket), with Triton kernels, INT8 quantization, and a Prometheus / Grafana / OpenTelemetry stack. It is trained and evaluated on real motor cortex data from the [Neural Latents Benchmark](https://neurallatents.github.io/) (MC_Maze).
+A few hundred neurons in motor cortex carry enough information to say where a hand is
+moving. What matters is how the population evolves together over time
+([Churchland et al., 2012](https://doi.org/10.1038/nature11129)), not what any one cell
+does. A closed-loop brain-computer interface has to read that code fast. If the decoder
+misses its deadline, the cursor lags behind the user's intent. And the input doesn't arrive
+as a fixed tensor: it arrives as a stream of asynchronous spikes from whichever electrodes
+picked something up that day.
 
-Every number below links to a script that reproduces it. Where a result is negative or still pending, it says so. The engineering story, including what re-measuring everything changed, is in
-[`docs/writeup.md`](docs/writeup.md).
+I built Cortex-Engine to work through that problem end to end. It has three parts:
 
-![Val R² per model on MC_Maze, causal protocol, 5 ms vs 50 ms input bins, mean ± seed std](docs/figures/hero_r2.png)
+- **Decoder.** A Perceiver-style model that compresses a variable-length set of spike
+  events into a fixed set of latents ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)).
+- **Serving stack.** A deadline-aware scheduler behind FastAPI (REST + WebSocket), with
+  Triton kernels, INT8 quantization, and Prometheus / Grafana / OpenTelemetry.
+- **Evaluation.** Every model is trained and scored on real macaque recordings, MC_Maze from
+  the [Neural Latents Benchmark](https://neurallatents.github.io/)
+  ([Pei et al., 2021](https://arxiv.org/abs/2109.04463)), under a causal protocol: a model
+  only ever sees spikes from the past.
 
-<sub>Rendered from [`trial_aligned_causal.json`](benchmarks/training/trial_aligned_causal.json) by `make figures`.</sub>
+Every number below links to the script that produced it. When a result is negative,
+unresolved or still waiting on a GPU, I say so.
 
-## Results
+![Per-bin val R² for Cortex-XS, GRU and Transformer on MC_Maze, with paired 95% intervals of Cortex minus each model](docs/figures/hero_r2.png)
 
-**Decoding** (MC_Maze, one sample per reach trial, target = hand velocity at movement onset, val R²):
+<sub>Rendered from [`dense_training_val.json`](benchmarks/training/dense_training_val.json) by `make figures`.</sub>
 
-| Model | Causal window (−600..0 ms) | Legacy window (−100..+500 ms, sees the future) |
-|---|---|---|
-| Wiener filter, mean rates | 0.649 | 0.576 |
-| Wiener filter, 12×50 ms spike history | 0.671 | **0.697** |
-| GRU (0.5 M params, 3 seeds) | 0.704 ± 0.006 | 0.542 ± 0.017 |
-| GRU, 50 ms bins (3 seeds) | **0.725 ± 0.007** | — |
-| Vanilla Transformer (3.2 M params, 3 seeds) | 0.700 ± 0.022 | 0.646 ± 0.030 |
-| Vanilla Transformer, 50 ms bins (3 seeds) | 0.711 ± 0.012 | — |
-| Cortex-S (24.8 M params), 5 ms / 50 ms tokens | 0.623 / 0.631 | 0.597 (5 ms) |
-| **Cortex-XS, 32 latents × 2 layers (2.4 M params), 50 ms tokens (3 seeds)** | **0.702 ± 0.007** | — |
-| Cortex-XS (4.8 M params), 50 ms tokens (3 seeds) | 0.705 ± 0.019 | — |
+## The short version
 
-**Cortex beats the linear decoder now, but not the GRU.** With 5 ms tokens both
-Cortex sizes scored below every baseline (XS 0.617, S 0.623). Regularisation,
-target jitter and masked-spike pretraining did not fix that ([experiment
-log](benchmarks/training/experiments/README.md)). Coarser time tokens did: with
-50 ms tokens Cortex-XS reaches 0.705 ± 0.019, above the Wiener filter (0.671)
-on every seed. The selected recipe (`make train-xs`) cuts it to 32 latents and
-2 layers with one readout per velocity dimension: level on val (0.702 ± 0.007),
-best on the holdout that selects it, half the parameters, a third of the seed
-spread and about 6.5× less training time. The baselines gain from the same 50 ms bins (GRU 0.725), so most
-of the gain is the input representation, and a 0.5 M-parameter GRU still leads
-by about one seed std. The 5× larger Cortex-S stays at 0.631: with 1,549
-training trials, capacity is not the constraint. The earlier "0.60 vs 0.48" came
-from a Wiener filter with no intercept and an over-strong ridge penalty, scored on a
-window that included post-target activity. The [training results](benchmarks/training/results.md)
-break this down step by step, including a velocity/spike misalignment bug (up to 128 s
-of drift) that made every sliding-window model score R² ≈ 0.
+- **Cortex-XS decodes hand velocity at R² 0.897** from 600 ms of past spikes, scored at
+  every 5 ms bin of 574 held-out reaches.
+- **It beats a vanilla Transformer** by +0.014 (95% CI +0.010 to +0.017), **and a Wiener
+  filter** with spike history by +0.20.
+- **It does not beat a 0.5 M-parameter GRU.** The GRU leads by 0.006 (95% CI 0.002 to
+  0.010). The gap is small, but it is real on this val set.
+- **INT8 costs nothing in accuracy:** R² 0.7071 against 0.7067 in bf16, in 3.7 MB instead of
+  9.8 MB. The saving is storage only for now.
+- **GPU latency is not measured yet.** On a 4-core CPU, a streaming window round-trips in
+  13.6 ms p50 / 21.3 ms p99. The A10 numbers (p99 through the scheduler, kernel timings)
+  come from one session at the end; none of them are estimated.
 
-**Serving** (through the real scheduler, warmup discarded; CPU rows use random weights and the 5 ms batch timeout that was the default then; [details](benchmarks/serving/results.md)):
+## Decoding results
 
-| Hardware | Model | Naive batch=1 | Scheduler (batch ≈ 8) | p99 (scheduler) |
+**Continuous decoding** (MC_Maze, causal 600 ms windows, 3 seeds, val R²; intervals are
+paired bootstraps over whole val trials, so an interval that excludes 0 is a real
+difference; [per-bin report](benchmarks/training/dense_training_val.md),
+[sliding-window report](benchmarks/training/sliding_window.md)):
+
+| Model | Params | Sliding windows | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|---|
-| 4-core CPU | Cortex-XS | 160 req/s | 184 req/s (1.15×) | 99 ms |
-| 4-core CPU | Cortex-S | 27 req/s | 32 req/s (1.16×) | 307 ms |
-| NVIDIA A10 | Cortex-S | ≈ 3.9 ms per request (old harness, see below) | rerun pending | rerun pending |
+| **Cortex-XS** (`make train-sliding`) | 2.4 M | 0.892 | **0.897** | reference |
+| GRU | 0.5 M | **0.899** | **0.903** | −0.006 [−0.010, −0.002] |
+| Vanilla Transformer | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
+| Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.201 [+0.191, +0.211] |
 
-The earlier A10 report (255 req/s, "p99 ≈ 28 ms") came from a harness that never
-called the scheduler, so it is superseded. One rough figure survives: 500 serial batch-1
-Cortex-S requests took 1.96 s, about 3.9 ms each including warm-up and host overhead,
-well inside the 30 ms budget. That report recorded only `cuda`, not the GPU model.
+"Sliding windows" scores the velocity at the end of a window placed every 50 ms through
+each trial. "Every 5 ms bin" scores each bin from 250 ms before movement onset to 450 ms
+after. Neither is the NLB leaderboard metric, which decodes acausally with a 100 ms lag.
 
-**Kernels** (NVIDIA A10, against the baseline the model actually runs; [details](benchmarks/kernels/results.md)):
+**One target per trial** (velocity at movement onset, 574 targets;
+[report](benchmarks/training/trial_aligned_causal.md)): Wiener 0.671, GRU 0.725 ± 0.007,
+Transformer 0.711 ± 0.012, Cortex-XS 0.702 ± 0.007. With one target per trial the val set
+is too small to rank these models: the Cortex − GRU interval is −0.051 to +0.007, and every
+seed-ensemble comparison with the GRU also contains 0
+([ensembles](benchmarks/training/ensemble_causal.md)). Scoring many bins per trial is what
+made the differences measurable.
+
+### What moved the numbers, and what didn't
+
+The full log, with every run, is in
+[`benchmarks/training/experiments/README.md`](benchmarks/training/experiments/README.md).
+
+- **Two early results were wrong, and I've retracted them.** A velocity/spike alignment bug
+  (up to 128 s of drift) made every sliding-window model score R² ≈ 0. An early
+  "Cortex 0.60 vs Wiener 0.48" came from a Wiener filter with no intercept and too strong a
+  ridge penalty. Both are fixed, and the old numbers are kept in the
+  [training results](benchmarks/training/results.md) as superseded.
+- **Input representation mattered most.** Grouping spikes into 50 ms tokens instead of 5 ms
+  took Cortex-XS from 0.617 to 0.705 on the onset protocol. The baselines gained from the
+  same 50 ms bins.
+- **More varied training data helped.** Training windows every 5 ms instead of every 50 ms,
+  at the same compute, added +0.006 [+0.004, +0.008] and halved the gap to the GRU
+  ([dense training](benchmarks/training/dense_training.md)).
+- **Capacity did not help.** Cortex-S (24.8 M) scored 0.631, below the 2.4 M XS. With 1,549
+  training trials, model size is not the constraint.
+- **These did not help:** masked-spike pretraining on MC_Maze alone (0.699), an auxiliary
+  masked-spike loss, weight EMA, and a first, small multi-session pretraining tier
+  ([design](docs/multi_session_pretraining.md)). The latent bottleneck makes the model
+  independent of electrode count. That's where a Perceiver should have an edge over a GRU:
+  pretraining across sessions and animals, as POYO does
+  ([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)). The larger multi-session tiers
+  need a GPU and were not run.
+
+## Systems results
+
+**Serving** (through the real scheduler, warm-up discarded;
+[details](benchmarks/serving/results.md)):
+
+| Hardware | Model | Measurement | Result |
+|---|---|---|---|
+| 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
+| 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×), p99 307 ms |
+| 4-core CPU | Cortex-XS | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
+| NVIDIA A10 | Cortex-S | p99 through the scheduler (target < 30 ms) | pending |
+
+The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new
+default is 0 ms, which measured 173–185 req/s for XS in a paired run
+([batch timeout](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)). An earlier A10
+report (255 req/s, "p99 ≈ 28 ms") came from a harness that never called the scheduler, so I
+withdrew it.
+
+**Kernels** (NVIDIA A10, against the baseline the model actually runs;
+[details](benchmarks/kernels/results.md)):
 
 | Kernel | Result at serving shapes | Used by model |
 |---|---|---|
@@ -65,23 +121,14 @@ well inside the 30 ms budget. That report recorded only `cuda`, not the GPU mode
 | Block-sparse cross-attention | 0.27–0.53× vs SDPA; 1.57× only at E=2048 / 25% density | no |
 | Fused RMSNorm + linear | 0.78–1.87×; model uses LayerNorm | no |
 
-All three have CUDA-only correctness tests against PyTorch references (fp32 within 1e-4; bf16 looser, per kernel, in `tests/unit/test_kernel_*.py`).
-FlashAttention and cuBLAS win at these small shapes. The earlier "27×" was measured
-against an eager reference, not SDPA.
+At these small shapes, FlashAttention and cuBLAS win. The earlier "27×" was measured against
+an eager reference, not SDPA. All three kernels have CUDA correctness tests against PyTorch
+references (`tests/unit/test_kernel_*.py`).
 
-**INT8** (legacy acausal Cortex-S, 574 real val trials; [details](benchmarks/quantization/results.md)):
-
-| Mode | Val R² | Δ vs bf16 | Weight memory |
-|---|---|---|---|
-| bf16 | 0.5972 | — | 49.6 MB |
-| INT8 weight-only (per-channel) | 0.5973 | +0.01% | 27.8 MB |
-| INT8 W8A8 (calibrated, fake-quant) | 0.5972 | −0.00% | 27.8 MB |
-
-Passes the <1% R² budget with a wide margin, and holds on the current best model:
-the selected Cortex-XS scores 0.7071 (weight-only) and 0.7072 (W8A8) against
-bf16 0.7067, in 3.7 MB instead of 9.8 MB fp32 / 4.9 MB bf16 ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md);
-the 4.8 M XS: 0.7096 / 0.7100 vs 0.7096, [details](benchmarks/quantization/results_causal_xs_tok50.md)). Memory savings are for storage only:
-dequantizing in the forward pass means no runtime speedup until an INT8 GEMM is wired in.
+**INT8** (per-channel; [details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)):
+weight-only 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS,
+in 3.7 MB instead of 9.8 MB fp32. The forward pass still dequantizes, so there is no
+speedup until an INT8 GEMM is wired in.
 
 ## Architecture
 
@@ -111,21 +158,28 @@ flowchart LR
     errors -.-> client
 ```
 
-The latent bottleneck makes the model independent of electrode count, so it can work across sessions. There is no cache between streaming windows. Tokens use window-relative time bins, so a spike's cross-attention K/V changes every time the window slides. Even an exact per-token K/V table saves only 0.3 ms of a 10 ms CPU forward, about 2% of the 14 ms `/stream` round trip, so the earlier embedding cache was removed ([profile](benchmarks/profiling/stream_cache.md)).
+Each active (neuron, time bin) pair becomes one token, so a quiet window costs less than a
+busy one. Nothing is cached between streaming windows. Tokens carry window-relative time
+bins, so a spike's cross-attention K/V changes every time the window slides. An exact
+per-token K/V table would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier
+embedding cache ([profile](benchmarks/profiling/stream_cache.md)). The engineering
+decisions are written up in [`docs/writeup.md`](docs/writeup.md).
 
 ## Quickstart
 
-Install [Git LFS](https://git-lfs.com/) before running `make checkpoints`. The
-model weights are not downloaded by a normal clone.
+Install [Git LFS](https://git-lfs.com/) before `make checkpoints`; a normal clone does not
+download the weights.
 
 ```bash
 pip install -c constraints.txt -e ".[dev,train]"   # Python 3.12; or: make dev-install
 make test-fast                      # CPU test suite
 make demo                           # start the server, send REST + WebSocket requests
 make data                           # download MC_Maze (~690 MB)
-make checkpoints                    # trained checkpoints (216 MB) into benchmarks/training/
-make eval                           # Wiener baselines + every trained Cortex checkpoint
-make train-xs                       # train Cortex-XS, selected recipe (also train-s, train-m)
+make checkpoints                    # trained checkpoints (245 MB)
+make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
+make eval-dense                     # score Cortex and the baselines at every 5 ms bin
+make train-xs                       # trial-aligned recipe (also train-s, train-m)
+make eval                           # onset protocol: Wiener + every trained checkpoint
 make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
 make bench-serving                  # naive vs scheduler load test
 make docker-up                      # engine + Prometheus + Grafana (docker-up-cpu without a GPU)
@@ -133,7 +187,7 @@ make docker-up                      # engine + Prometheus + Grafana (docker-up-c
 
 ![make demo on CPU with the trained Cortex-XS checkpoint](docs/figures/demo.gif)
 
-<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS selected recipe, 2.4 M params, 50 ms tokens); re-record with `make demo-gif`.</sub>
+<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS trial-aligned recipe, 2.4 M params, 50 ms tokens); re-record with `make demo-gif`.</sub>
 
 `make help` lists every target.
 
@@ -152,6 +206,17 @@ burst that times out (`scripts/grafana_screenshots.py` drives the traffic and ta
 
 <sub>CPU numbers, not the A10 SLO: p99 sits far above the 30 ms line (dashed) once requests
 queue. The GPU panels fill during the A10 session.</sub>
+
+## What is still open
+
+- **The A10 session.** Serving p99 through the scheduler, batch timeout 0 vs 5 ms, kernel
+  timings against SDPA, batch-1 latency, real INT8 GEMM speed, and Cortex-M training. The
+  commands, in order, are in [ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu).
+- **The GRU gap.** On one session, a small recurrent model is still the better decoder.
+  The open question is whether multi-session pretraining changes that.
+
+Everything is tracked in [`ROADMAP.md`](ROADMAP.md); every number is collected in
+[`BENCHMARKS.md`](BENCHMARKS.md).
 
 ## Layout
 

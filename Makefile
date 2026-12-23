@@ -215,7 +215,7 @@ bench-quant:
 verify-serving:
 	python scripts/verify_serving.py $(or $(CKPT),benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt)
 
-# Hero figure: every point is read from the causal eval JSON written by `make eval`.
+# Hero figure: every point is read from the per-bin eval JSON written by `make eval-dense`.
 figures:
 	python scripts/render_hero_figure.py
 
