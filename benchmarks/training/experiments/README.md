@@ -399,7 +399,8 @@ Its default (hidden 128, lr 1e-3, batch 32, up to 10 epochs) was already best:
 | lr 3e-4, up to 20 epochs | 0.897 |
 | Batch 128, up to 20 epochs | 0.899 |
 
-The selected recipe on three seeds (`make train-sliding`), holdout 0.883 / 0.885 /
+The selected recipe on three seeds (`make train-sliding` until 2026-12-23, when
+the 5 ms train stride below replaced it), holdout 0.883 / 0.885 /
 0.885 (GRU 0.901 on all three). Val, scored once
 ([report](../sliding_window.md)):
 
@@ -518,6 +519,93 @@ clock leak. What helped is the streaming training regime: a target at every step
 of a segment, about 16 M targets in 8,000 steps against 0.86 M per windowed run.
 It was not matched for targets or compute, and it says nothing yet about Cortex.
 The windowed curve was also still noisy at epoch 10 (0.890–0.900 over epochs 7–10).
+
+## Dense training at matched compute (2026-12-23, CPU)
+
+The history probe's streaming gain was not matched for compute. Here dense
+training gets the committed baseline's compute, for the GRU and for Cortex.
+Report: [`../dense_training.md`](../dense_training.md); raw numbers:
+[`dense_training_gru_holdout.json`](dense_training_gru_holdout.json),
+[`dense_training_cortex_holdout.json`](dense_training_cortex_holdout.json),
+[`../dense_training_val.json`](../dense_training_val.json). Scripts:
+`scripts/screen_dense_training.py` (holdout only) and `make eval-dense` (val).
+Apple M4 Pro, torch 2.16; screens at 5 threads, val at 10.
+
+Fixed before any arm ran:
+- **Compute = GRU cell evaluations in training** (one per sample, 50 ms step,
+  layer and direction). The committed BiGRU (G0) spends 41.3 M. Measured CPU
+  seconds are reported too.
+- **Arms.** G1: the probe's windowed unidirectional GRU. G2: the streaming
+  GRU with a loss at every step, 10,091 steps so its cells match G0's, scored
+  on 600 ms windows like every model. G3: G0 on 5 ms-stride train windows
+  (10× as many phase-shifted windows) for G0's samples. C1: the sliding Cortex
+  recipe with a 5 ms train stride (`data.train_stride_ms=5`) for C0's 12,000 ×
+  128 samples. Holdout and val windows are unchanged.
+- **Selection** on the whole-trial holdout R², with the per-bin holdout R²
+  logged only. A GRU arm replaces G0 only if all 3 seeds (on the seed-0
+  holdout) beat every G0 seed and the paired interval excludes 0. For Cortex,
+  seed s is scored on holdout draw s. C1 seeds 1 and 2 ran only if C1 seed 0
+  beat C0 seed 0. C1 replaces C0 only if every seed beats its C0 seed and the
+  interval excludes 0.
+
+**Why no per-step Cortex readout (design D1).** The design note measured D1
+at 700–870 µs of fwd+bwd per target against 794 µs for windowed Cortex. A
+600 ms window holds only ~205 tokens, so the latent work per output dominates
+and sharing the tokens across outputs saves nothing. At matched compute, D1
+would therefore train on about as many targets as windowed Cortex, not the
+~20× more that make streaming cheap for a GRU (one recurrent step serves
+every later output). The compute-matched dense test for Cortex is to keep the
+model and the samples and draw them from ten times as many distinct,
+phase-shifted targets. That is C1, and G3 is the same test for the GRU.
+
+Seed-0 holdout, GRU, 3 training seeds (whole-trial R²; per-bin in the report):
+
+| Arm | Seeds | Mean | − G0, 95% CI | CPU s per fit |
+|---|---|---|---|---|
+| G0 BiGRU (committed) | 0.901, 0.899, 0.892 | 0.897 | — | 454 |
+| G1 unidirectional | 0.894, 0.894, 0.894 | 0.894 | −0.003 [−0.009, +0.004] | 228 |
+| G2 streaming, loss at every step | 0.902, 0.904, 0.899 | **0.902** | +0.004 [−0.004, +0.014] | 299 |
+| G3 BiGRU, 5 ms train stride | 0.893, 0.890, 0.899 | 0.894 | −0.003 [−0.008, +0.002] | 373 |
+
+No GRU arm passes. G2's seed 2 is below G0's seed 0 and its interval
+contains 0, and the per-bin interval contains 0 as well (+0.004 [−0.005,
++0.014]). G2 still beats the probe's baseline G1 (+0.008 [+0.001, +0.014]),
+but against the stronger, compute-matched BiGRU with the same holdout
+selection its gain is not resolvable. The GRU row stays as it is, and no GRU
+variant was scored on val.
+
+Cortex, seed s on holdout draw s (whole-trial R²):
+
+| | Seed 0 | Seed 1 | Seed 2 | C1 − C0, 95% CI |
+|---|---|---|---|---|
+| C0 (committed) | 0.883 | 0.885 | 0.885 | — |
+| **C1, 5 ms train stride** | **0.884** | **0.890** | **0.891** | **+0.004 [+0.001, +0.007]** |
+
+C1 passes. Every seed beats its C0 seed (+0.0010, +0.0052, +0.0056); per-bin
+holdout +0.005 [+0.003, +0.008]. So C1 became the sliding recipe (`make
+train-sliding`, checkpoints `../sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed*`),
+and val was scored (`make eval-dense`, both protocols, 10 threads). The
+committed rows were checked to reproduce `sliding_window.json` exactly:
+
+| Model | Sliding val R² | Per-bin val R² (seeds) | C1 − model, sliding | C1 − model, per-bin |
+|---|---|---|---|---|
+| **Cortex, 5 ms train stride (C1)** | **0.892** | **0.897** (0.896, 0.899, 0.897) | — | — |
+| Cortex, committed (C0) | 0.886 | 0.892 (0.891, 0.894, 0.890) | +0.006 [+0.004, +0.008] | +0.006 [+0.004, +0.008] |
+| GRU | 0.899 | 0.903 (0.902, 0.905, 0.903) | −0.007 [−0.012, −0.003] | −0.006 [−0.010, −0.002] |
+| Transformer | 0.878 | 0.884 (0.875, 0.890, 0.887) | +0.014 [+0.010, +0.018] | +0.014 [+0.010, +0.017] |
+
+The 5 ms train stride closes about half of the remaining gap to the GRU
+(sliding −0.013 → −0.007, per-bin −0.012 → −0.006). The gap is still
+resolvable: Cortex trails the GRU. The same change gave the GRU nothing on the
+holdout (G3, −0.003, unresolved). Why only Cortex gains is untested.
+
+Val was read by two runs of the same command on the same final models. The
+first run stored only C1 − C0. The second added C1 − every other row, which
+was fixed before the first run. Every value present in both runs is identical.
+
+Optional C2, **not compute-matched**: C1's recipe for 24,000 steps, seed 0
+only, holdout only (never scored on val, not adopted). Holdout 0.8855 at step
+15,000, against C1's 0.8842. That is a single seed and within seed noise.
 
 ## Selected recipe (since 2026-12-14: e20)
 

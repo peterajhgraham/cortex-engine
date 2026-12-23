@@ -3,6 +3,7 @@ data_root: ./data
 bin_size_ms: 5
 window_ms: 600
 stride_ms: 50
+train_stride_ms: null  # train windows only (e.g. 5 = 10x phase-shifted windows); null = stride_ms
 max_neurons: ${model.max_neurons}  # neuron ids must fit the model's embedding table
 token_bin_ms: 5   # time resolution of model tokens (counts summed into bins this wide)
 

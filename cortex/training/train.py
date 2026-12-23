@@ -357,7 +357,9 @@ def main(cfg: DictConfig) -> None:
             optimizer=optimizer,
             scheduler=scheduler,
             train_loader=train_loader,
-            val_loader=val_loader,
+            # score_val=false keeps val unread (holdout screens); the eval
+            # scripts then score the selected checkpoint on val once.
+            val_loader=val_loader if cfg.training.get("score_val", True) else None,
             cfg=cfg,
             state=state,
             device=device,
@@ -397,7 +399,8 @@ def run_training_loop(
     """Train for cfg.training.max_steps optimizer steps of grad_accum_steps micro-batches.
 
     Evaluates every `eval_every` steps and at the last step: holdout R² (used
-    for selection) and val R² (logged only). Without a holdout loader every
+    for selection) and val R² (logged only; skipped with val_loader=None,
+    which main() passes for training.score_val=false). Without a holdout loader every
     eval counts as the selected one, so the last step wins. Optional keys in
     cfg.training: `log_every` (50), `event_dropout` (0), `masked_spike_fraction`
     (0.15). `checkpoint_dir=None` skips the sharded checkpoints. With `ema`,
@@ -512,7 +515,8 @@ def _evaluate_and_select(
     save_best: Callable[[], None] | None,
     wandb_run: Any,
 ) -> None:
-    """Score holdout (selection) then val (report only); keep the step if the holdout improved.
+    """Score holdout (selection) then val (report only, skipped when val_loader
+    is None); keep the step if the holdout improved.
 
     Every rank evaluates and takes the same branch: the forward all-gathers
     shards, and the state-dict gather and sharded save are collectives.
@@ -520,21 +524,22 @@ def _evaluate_and_select(
     h_r2 = (
         evaluate(scored, holdout_loader, device).r2_velocity if holdout_loader is not None else None
     )
-    r = evaluate(scored, val_loader, device)
+    r = evaluate(scored, val_loader, device) if val_loader is not None else None
     result.eval_log.append(
         {
             "step": state.step,
             "holdout_r2": h_r2,
-            "r2_velocity": r.r2_velocity,
-            "mse_velocity": r.mse_velocity,
+            "r2_velocity": r.r2_velocity if r is not None else None,
+            "mse_velocity": r.mse_velocity if r is not None else None,
         }
     )
-    _log(wandb_run, "val", {"holdout_r2": h_r2, **r.as_dict()}, state)
+    _log(wandb_run, "val", {"holdout_r2": h_r2, **(r.as_dict() if r is not None else {})}, state)
     if not _rank0_decides(h_r2 is None or h_r2 > state.best_holdout_r2):
         return
     if h_r2 is not None:
         state.best_holdout_r2 = h_r2
-    result.best_step, result.best_holdout_r2, result.best_val_r2 = state.step, h_r2, r.r2_velocity
+    result.best_step, result.best_holdout_r2 = state.step, h_r2
+    result.best_val_r2 = r.r2_velocity if r is not None else float("nan")
     if keep_best_state:
         result.best_state = _full_state_dict(scored)
     if save_best is not None:
@@ -592,6 +597,8 @@ def _save_selected(
         "holdout_frac": d.get("holdout_frac", 0.0),
         "seed": cfg.seed,
     }
+    if d.get("train_stride_ms"):  # recorded only when set, so default records stay unchanged
+        protocol["train_stride_ms"] = d.train_stride_ms
     torch.save(
         {"model_state_dict": result.best_state, "config": config, "protocol": protocol},
         root / "selected.pt",
@@ -607,7 +614,7 @@ def _save_selected(
         "config": OmegaConf.to_container(cfg, resolve=True),
         "selected_step": result.best_step,
         "selected_holdout_r2": result.best_holdout_r2,
-        "selected_val_r2": result.best_val_r2,
+        "selected_val_r2": None if math.isnan(result.best_val_r2) else result.best_val_r2,
         "avg_step_ms": round(sum(step_ms) / len(step_ms), 1),
         "loss_log": result.loss_log,
         "eval_log": result.eval_log,

@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
-        eval-per-bin \
+        eval-per-bin eval-dense \
         bench-kernels bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -29,10 +29,11 @@ help:
 	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
-	@echo "    train-sliding  Cortex-XS on sliding windows through the FSDP loop, CPU (SEED=0)"
-	@echo "    eval-sliding   Sliding-window eval: every sliding checkpoint + Wiener/GRU/Transformer"
+	@echo "    train-sliding  Cortex-XS on sliding windows (5 ms train stride), FSDP loop, CPU (SEED=0)"
+	@echo "    eval-sliding   Sliding-window eval: the 50 ms-stride checkpoints + Wiener/GRU/Transformer"
 	@echo "    eval-per-bin   Per-bin eval (every 5 ms around onset) of the sliding models + onset"
 	@echo "                   comparison with the trial-aligned ones, 10 threads"
+	@echo "    eval-dense     eval-per-bin plus the 5 ms train-stride Cortex row and its intervals"
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
@@ -132,27 +133,36 @@ train-fsdp:
 	torchrun --nproc_per_node=$(NPROC) -m cortex.training.train --config-name=cortex_$(MODEL) $(ARGS)
 
 # Sliding-window protocol (benchmarks/training/sliding_window.md): the e20
-# architecture through the FSDP loop on CPU: batch 128, lr 1e-4, 12,000 steps (~18 epochs),
-# step chosen on the holdout. The recipe was picked on the seed-0 holdout
-# (benchmarks/training/experiments/README.md, "Closing the gap with the GRU").
+# architecture through the FSDP loop on CPU: batch 128, lr 1e-4, 12,000 steps,
+# step chosen on the holdout, train windows every 5 ms (~1.8 passes over 10x
+# phase-shifted windows; holdout and val keep the 50 ms stride). The 50 ms
+# recipe was picked on the seed-0 holdout ("Closing the gap with the GRU"), the
+# 5 ms train stride on all three holdouts ("Dense training", both in
+# benchmarks/training/experiments/README.md). Val is left to the eval scripts
+# (score_val=false). The committed 50 ms-stride checkpoints
+# (cortex_xs_l32l2_tok50_sliding_seed*) stay in SLIDING_DIR for the reports below.
 SLIDING_DIR := benchmarks/training/sliding
+SLIDING_RUN := cortex_xs_l32l2_tok50_stride5_sliding_seed$(SEED)
 train-sliding:
 	python -m cortex.training.train --config-name=cortex_xs seed=$(SEED) \
-	    experiment_name=cortex_xs_l32l2_tok50_sliding_seed$(SEED) \
+	    experiment_name=$(SLIDING_RUN) \
 	    model.num_latents=32 model.num_layers=2 model.per_dim_readout=true data.token_bin_ms=50 \
-	    data.batch_size=128 training.lr=1e-4 \
+	    data.train_stride_ms=5 data.batch_size=128 training.lr=1e-4 \
 	    training.max_steps=12000 training.warmup_steps=100 training.eval_every=500 \
-	    training.checkpoint_every=0 training.masked_spike_loss_weight=0 \
+	    training.score_val=false training.checkpoint_every=0 training.masked_spike_loss_weight=0 \
 	    runtime.device=cpu runtime.mixed_precision=false runtime.checkpoint_dir=checkpoints/sliding
-	cp checkpoints/sliding/cortex_xs_l32l2_tok50_sliding_seed$(SEED)/selected.pt \
-	    $(SLIDING_DIR)/cortex_xs_l32l2_tok50_sliding_seed$(SEED)_final.pt
-	cp checkpoints/sliding/cortex_xs_l32l2_tok50_sliding_seed$(SEED)/train.json \
-	    $(SLIDING_DIR)/cortex_xs_l32l2_tok50_sliding_seed$(SEED)_train.json
+	cp checkpoints/sliding/$(SLIDING_RUN)/selected.pt $(SLIDING_DIR)/$(SLIDING_RUN)_final.pt
+	cp checkpoints/sliding/$(SLIDING_RUN)/train.json $(SLIDING_DIR)/$(SLIDING_RUN)_train.json
+
+# The checkpoints each report scores: SLIDING_CKPTS (50 ms train stride) are the
+# Cortex row of sliding_window.md and per_bin.md; DENSE_CKPTS (make train-sliding)
+# are the extra row of dense_training_val.md.
+SLIDING_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/cortex_xs_l32l2_tok50_sliding_seed$(s)_final.pt)
+DENSE_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/cortex_xs_l32l2_tok50_stride5_sliding_seed$(s)_final.pt)
 
 # Scores the sliding-window checkpoints and trains the Wiener / GRU / Transformer rows.
 eval-sliding:
-	python scripts/eval_sliding_window.py \
-	    $(foreach f,$(wildcard $(SLIDING_DIR)/cortex_*_final.pt),--checkpoint $(f))
+	python scripts/eval_sliding_window.py $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f))
 
 # Per-bin protocol (benchmarks/training/per_bin.md): the sliding models at every 5 ms
 # bin of [onset - 250, onset + 450) ms, and at onset next to the trial-aligned e20
@@ -161,8 +171,18 @@ eval-sliding:
 E20_CKPTS := $(foreach s,0 1 2,benchmarks/training/cortex_xs_l32l2_tok50_seed$(s)_final.pt)
 eval-per-bin:
 	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
-	    $(foreach f,$(wildcard $(SLIDING_DIR)/cortex_*_final.pt),--checkpoint $(f)) \
+	    $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f)) \
 	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f))
+
+# Dense training (benchmarks/training/dense_training.md): eval-per-bin plus the
+# 5 ms train-stride Cortex as an extra row, both protocols, with its paired
+# intervals against the committed Cortex row (which must still reproduce).
+eval-dense:
+	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
+	    $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f)) \
+	    $(foreach f,$(DENSE_CKPTS),--extra-checkpoint $(f)) \
+	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
+	    --out benchmarks/training/dense_training_val.md
 
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).

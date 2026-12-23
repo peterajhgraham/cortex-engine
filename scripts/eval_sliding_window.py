@@ -16,6 +16,13 @@ Selection on the holdout, val scored once per model:
 Comparisons are paired bootstrap intervals over val trials (each resample draws
 whole trials, so the ~60 overlapping windows of a trial move together).
 
+Optional extra rows (off by default; the committed rows do not change with
+them): --gru-variant adds one dense-training GRU (see GRU_VARIANTS, trained
+and selected like the GRU), --extra-checkpoint a second Cortex model (e.g. a
+5 ms train-stride recipe). Each extra row also gets its paired difference
+against every other row ("this_minus"), including the committed row it would
+replace ("baseline").
+
     python scripts/eval_sliding_window.py --checkpoint a.pt --checkpoint b.pt ...
 """
 
@@ -24,6 +31,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -45,14 +53,20 @@ from cortex.data.nlb import (
 from cortex.models.config import CORTEX_S
 from cortex.models.cortex import load_checkpoint_model
 from cortex.training.baselines import (
+    CausalGRU,
     GRUDecoder,
+    LastStep,
+    StreamingSegments,
     VanillaTransformer,
     WienerFilter,
     WindowDataset,
+    cycle,
     dense_loader,
     dense_windows,
     fit_on_holdout,
+    fit_steps_on_holdout,
     history_features,
+    lazy_dense_loader,
     predict,
     ridge_cv,
 )
@@ -66,6 +80,30 @@ log = get_logger(__name__)
 BIN_MS = 5
 ALPHAS = [1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0, 1e4]
 OUT = Path("benchmarks/training/sliding_window.md")
+
+# Dense-training GRUs (benchmarks/training/dense_training.md). Each is trained
+# with the GRU's optimiser (AdamW, lr 1e-3, batch 32) and selected on the same
+# whole-trial holdout at 10 evenly spaced evals (the GRU's 10 epochs):
+# - uni: unidirectional GRU on the sliding train windows, epochs as the GRU;
+# - stream: unidirectional GRU on 3.2 s streaming segments with a loss at every
+#   50 ms step, for the GRU's training compute in GRU cell evaluations; scored
+#   on the 600 ms windows (its last step), like every other model;
+# - stride5: the GRU itself on 5 ms-stride train windows (10x as many,
+#   phase-shifted), for the GRU's number of training samples.
+GRU_VARIANTS = {
+    "uni": "GRU, unidirectional",
+    "stream": "GRU, streaming per-step loss",
+    "stride5": "GRU, 5 ms train stride",
+}
+DENSE_STRIDE_MS = 5
+SEGMENT_STEPS = 64  # 3.2 s of 50 ms steps, the history probe's segments
+GRU_LAYERS = 2
+
+
+def gru_cell_evals(samples: int, steps: int, directions: int) -> int:
+    """GRU cell evaluations of a training budget: one per sample, 50 ms step,
+    layer and direction (forward pass; the backward pass scales with it)."""
+    return samples * steps * GRU_LAYERS * directions
 
 
 def datasets(
@@ -133,7 +171,8 @@ def run_neural(
     device: torch.device,
     extra: Callable[[int], dict[str, WindowDataset]] | None = None,
 ) -> dict[str, Any]:
-    """GRU or Transformer per seed, epoch chosen on that seed's holdout.
+    """GRU, Transformer or a GRU_VARIANTS row per seed, epoch (or step) chosen
+    on that seed's holdout (see fit_neural).
 
     `extra(seed)` gives more evaluation sets for that seed's model (e.g. its
     per-bin holdout), predicted after val into "extra_preds" {name: [per seed]}.
@@ -142,22 +181,17 @@ def run_neural(
     """
     preds, epochs, holdout_r2, n_params = [], [], [], 0
     extra_preds: dict[str, list[Tensor]] = {}
+    budgets: list[dict[str, Any]] = []
     for seed in range(args.seeds):
         ds = datasets(sessions, args, holdout_seed=seed)
         (X_tr, Y_tr), (X_ho, Y_ho), (X_va, Y_va) = (
             dense_windows(ds[s], args.baseline_bin_ms // BIN_MS)
             for s in ("train", "holdout", "val")
         )
-        torch.manual_seed(seed)
-        train = dense_loader(X_tr, Y_tr, batch_size=32, shuffle=True)
-        held = dense_loader(X_ho, Y_ho, batch_size=256, shuffle=False)
-        model: torch.nn.Module
-        if kind == "gru":
-            model, lr = GRUDecoder(X_tr.shape[2], 128, 2, 2), 1e-3
-        else:
-            model = VanillaTransformer(X_tr.shape[2], 256, 4, 4, X_tr.shape[1], 2)
-            lr = 3e-4  # as in the trial-aligned eval; 1e-3 diverges for this size
-        model, epoch, h_r2 = fit_on_holdout(model, train, held, lr, args.max_epochs, device)
+        model, epoch, h_r2, budget = fit_neural(
+            kind, sessions, args, ds, (X_tr, Y_tr), (X_ho, Y_ho), seed, seed, device
+        )
+        budgets.append(budget)
         _, pred = predict(model, dense_loader(X_va, Y_va, 256, shuffle=False), device)
         preds.append(pred)
         for name, extra_ds in (extra(seed) if extra else {}).items():
@@ -168,7 +202,7 @@ def run_neural(
         holdout_r2.append(h_r2)
         n_params = sum(p.numel() for p in model.parameters())
         log.info("neural_seed_done", kind=kind, seed=seed, epoch=epoch, holdout_r2=round(h_r2, 4))
-    return {
+    out = {
         "preds": preds,
         "extra_preds": extra_preds,
         "selected_epoch": epochs,
@@ -177,6 +211,132 @@ def run_neural(
         "bin_ms": args.baseline_bin_ms,
         "n_params": n_params,
     }
+    if kind in GRU_VARIANTS:  # extra rows only: the committed entries keep their keys
+        out["budget"] = budgets
+    return out
+
+
+def fit_neural(
+    kind: str,
+    sessions: list[SessionData],
+    args: argparse.Namespace,
+    ds: dict[str, NLBDataset],
+    train_xy: tuple[Tensor, Tensor],
+    holdout_xy: tuple[Tensor, Tensor],
+    seed: int,
+    holdout_seed: int,
+    device: torch.device,
+) -> tuple[torch.nn.Module, int, float, dict[str, Any]]:
+    """One seed of a windowed decoder ("gru", "transformer" or a GRU_VARIANTS
+    key), selected on the whole-trial holdout of `ds` (built with
+    `holdout_seed`): (model mapping (B, T, N) windows to (B, 2), selected epoch
+    or step, its holdout R², the training budget and fit time). `train_xy` /
+    `holdout_xy` are ds' 50 ms dense windows.
+
+    "gru" and "transformer" are the committed baselines, unchanged. A variant's
+    budget is set from the GRU's on the same train windows: max_epochs passes
+    over them, i.e. max_epochs * len(train) samples.
+    """
+    (X_tr, Y_tr), (X_ho, Y_ho) = train_xy, holdout_xy
+    factor = args.baseline_bin_ms // BIN_MS
+    n_steps = X_tr.shape[1]  # 50 ms steps per window
+    samples = args.max_epochs * len(X_tr)
+    t0 = time.process_time(), time.time()
+    torch.manual_seed(seed)
+    model: torch.nn.Module
+    if kind not in GRU_VARIANTS:
+        train = dense_loader(X_tr, Y_tr, batch_size=32, shuffle=True)
+        held = dense_loader(X_ho, Y_ho, batch_size=256, shuffle=False)
+        if kind == "gru":
+            model, lr = GRUDecoder(X_tr.shape[2], 128, 2, 2), 1e-3
+        else:
+            model = VanillaTransformer(X_tr.shape[2], 256, 4, 4, X_tr.shape[1], 2)
+            lr = 3e-4  # as in the trial-aligned eval; 1e-3 diverges for this size
+        model, epoch, h_r2 = fit_on_holdout(model, train, held, lr, args.max_epochs, device)
+        budget: dict[str, Any] = {"samples": samples}
+        if kind == "gru":
+            budget["cell_evals"] = gru_cell_evals(samples, n_steps, 2)
+        return model, epoch, h_r2, _timed(budget, t0)
+
+    if device.type != "cpu":
+        raise ValueError("the GRU variants train on CPU only")
+    held = dense_loader(X_ho, Y_ho, batch_size=256, shuffle=False)
+    batches_per_epoch = math.ceil(len(X_tr) / 32)
+
+    def score(m: torch.nn.Module) -> float:
+        return r2_score(*predict(m, held, device))
+
+    if kind == "uni":
+        model = LastStep(CausalGRU(X_tr.shape[2]))
+        train = dense_loader(X_tr, Y_tr, batch_size=32, shuffle=True)
+        model, step, h_r2 = fit_on_holdout(model, train, held, 1e-3, args.max_epochs, device)
+        budget = {"samples": samples, "cell_evals": gru_cell_evals(samples, n_steps, 1)}
+    elif kind == "stride5":
+        model = GRUDecoder(X_tr.shape[2], 128, 2, 2)
+        dense = NLBDataset(
+            sessions,
+            "train",
+            BIN_MS,
+            args.window_ms,
+            DENSE_STRIDE_MS,
+            CORTEX_S.max_neurons,
+            holdout_frac=args.holdout_frac,
+            holdout_seed=holdout_seed,
+        )
+        np.testing.assert_array_equal(dense.behavior_std, ds["train"].behavior_std)
+        batches = cycle(lazy_dense_loader(dense, factor, batch_size=32, shuffle=True))
+        steps = args.max_epochs * batches_per_epoch  # the GRU's optimizer steps and samples
+        model, step, h_r2, _ = fit_steps_on_holdout(
+            model, batches.__next__, score, 1e-3, steps, batches_per_epoch
+        )
+        budget = {
+            "samples": steps * 32,  # the GRU's samples, up to its last partial batch per epoch
+            "cell_evals": gru_cell_evals(steps * 32, n_steps, 2),
+            "train_windows": len(dense),
+            "optimizer_steps": steps,
+        }
+    else:  # stream
+        if len(sessions) != 1:
+            raise ValueError("streaming segments are built from a single session")
+        segments = StreamingSegments.from_session(
+            sessions[0],
+            ds["train"].behavior_mean,
+            ds["train"].behavior_std,
+            SEGMENT_STEPS,
+            factor,
+            args.holdout_frac,
+            holdout_seed,
+        )
+        rng = np.random.default_rng(seed)
+        inner = CausalGRU(X_tr.shape[2])
+        cells = gru_cell_evals(samples, n_steps, 2)  # the GRU's budget
+        steps = round(cells / gru_cell_evals(32, SEGMENT_STEPS, 1))
+        inner, step, h_r2, _ = fit_steps_on_holdout(
+            inner,
+            lambda: segments.sample(rng, 32),
+            lambda m: score(LastStep(m)),
+            1e-3,
+            steps,
+            math.ceil(steps / args.max_epochs),
+        )
+        model = LastStep(inner)
+        budget = {
+            "samples": steps * 32,
+            "targets": steps * 32 * SEGMENT_STEPS,
+            "cell_evals": gru_cell_evals(steps * 32, SEGMENT_STEPS, 1),
+            "optimizer_steps": steps,
+            "segment_steps": SEGMENT_STEPS,
+            "n_segment_starts": len(segments.starts),
+        }
+    return model, step, h_r2, _timed(budget, t0)
+
+
+def _timed(budget: dict[str, Any], t0: tuple[float, float]) -> dict[str, Any]:
+    """`budget` plus the CPU and wall seconds since t0 = (process_time, time) and the threads."""
+    budget["fit_cpu_s"] = round(time.process_time() - t0[0], 1)
+    budget["fit_wall_s"] = round(time.time() - t0[1], 1)
+    budget["threads"] = torch.get_num_threads()
+    return budget
 
 
 CortexExtra = Callable[[dict[str, Any]], Sequence[Dataset[Sample]]]
@@ -247,12 +407,24 @@ def score_models(
     n_boot: int,
 ) -> dict[str, Any]:
     """The report's model entries: each run's metadata, its val R² (mean of
-    seeds), per-seed R² and, against `reference`, the paired bootstrap difference."""
+    seeds), per-seed R² and, against `reference`, the paired bootstrap difference.
+    A run with a "baseline" key (an extra row) also gets this − every other run."""
     preds = {name: r["preds"] for name, r in runs.items()}
     point, boot = trial_bootstrap(y, preds, trials, n_boot)
     models: dict[str, Any] = {}
     for name, r in runs.items():
         entry = {k: v for k, v in r.items() if k not in ("preds", "extra_preds")}
+        if "baseline" in r:
+            entry["this_minus"] = {
+                other: {
+                    "point": point[name] - point[other],
+                    "lo": float(np.percentile(boot[name] - boot[other], 2.5)),
+                    "hi": float(np.percentile(boot[name] - boot[other], 97.5)),
+                    "p_positive": float((boot[name] > boot[other]).mean()),
+                }
+                for other in runs
+                if other != name
+            }
         entry["r2"] = point[name]
         entry["r2_seeds"] = [r2_score(torch.from_numpy(y), q) for q in r["preds"]]
         entry["notes"] = notes[name]
@@ -280,6 +452,18 @@ def add_protocol_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-epochs", type=int, default=10)
     p.add_argument("--baseline-bin-ms", type=int, default=50)
     p.add_argument("--n-boot", type=int, default=2000)
+    p.add_argument(
+        "--gru-variant",
+        choices=sorted(GRU_VARIANTS),
+        help="add one dense-training GRU row (GRU_VARIANTS), compared with the GRU",
+    )
+    p.add_argument(
+        "--extra-checkpoint",
+        action="append",
+        default=[],
+        help="seed of a second Cortex row, compared with the --checkpoint row; repeat",
+    )
+    p.add_argument("--extra-label", default="Cortex, 5 ms train stride", help="its row name")
 
 
 def sliding_runs(
@@ -300,20 +484,33 @@ def sliding_runs(
     """
     runs: dict[str, dict[str, Any]] = {}
     notes: dict[str, str] = {}
-    if args.checkpoint:
+    cortex_rows = [("", args.checkpoint)]
+    if args.extra_checkpoint:
+        if not args.checkpoint:
+            raise ValueError("--extra-checkpoint is compared with the --checkpoint row")
+        if args.extra_label in ("", "Cortex"):
+            raise ValueError("--extra-label must differ from the reference row's label (Cortex)")
+        cortex_rows.append((args.extra_label, args.extra_checkpoint))
+    for label, checkpoints in cortex_rows:
+        if not checkpoints:
+            continue
         # The checkpoints are seeds of one model: one row, so they must agree.
-        scored = [cortex_predictions(val, Path(c), device, cortex_extra) for c in args.checkpoint]
+        scored = [cortex_predictions(val, Path(c), device, cortex_extra) for c in checkpoints]
         kinds = {(n_params, protocol.get("token_bin_ms")) for *_, n_params, protocol in scored}
         if len(kinds) > 1:
             raise ValueError(f"checkpoints differ in size or token width: {sorted(kinds)}")
         ((n_params, token_bin_ms),) = kinds
-        name = f"Cortex ({n_params / 1e6:.2f} M)"
+        name = f"{label or 'Cortex'} ({n_params / 1e6:.2f} M)"
         runs[name] = {
             "preds": [p for p, *_ in scored],
             "extra_preds": [e for _, e, *_ in scored],
-            "checkpoints": args.checkpoint,
+            "checkpoints": checkpoints,
         }
         notes[name] = f"{token_bin_ms} ms tokens, step chosen on holdout"
+        if label:
+            runs[name]["baseline"] = next(iter(runs))
+            strides = {p.get("train_stride_ms", p["stride_ms"]) for *_, p in scored}
+            notes[name] += f", train stride {'/'.join(map(str, sorted(strides)))} ms"
     for n_hist, label in ((1, "Wiener, mean rate"), (12, "Wiener, 12×50 ms history")):
         runs[label] = run_wiener(sessions, args, n_hist, wiener_extra)
         notes[label] = f"CV alpha = {runs[label]['alpha']:g}"
@@ -323,6 +520,17 @@ def sliding_runs(
         notes[label] = (
             f"{r['bin_ms']} ms bins, {r['n_params'] / 1e3:.0f} K params, "
             f"epoch chosen on holdout ({', '.join(map(str, r['selected_epoch']))} of {r['max_epochs']})"
+        )
+    if args.gru_variant:
+        label = GRU_VARIANTS[args.gru_variant]
+        r = run_neural(args.gru_variant, sessions, args, device, neural_extra)
+        r["baseline"] = "GRU"
+        runs[label] = r
+        unit = "epoch" if args.gru_variant == "uni" else "step"
+        last = r["max_epochs"] if unit == "epoch" else r["budget"][0]["optimizer_steps"]
+        notes[label] = (
+            f"{r['bin_ms']} ms bins, {r['n_params'] / 1e3:.0f} K params, {unit} chosen on "
+            f"holdout ({', '.join(map(str, r['selected_epoch']))} of {last})"
         )
     return runs, notes
 
@@ -338,7 +546,11 @@ def write_md(res: dict[str, Any], out: Path) -> None:
             if name == res["reference"]
             else f"{diff['point']:+.3f} [{diff['lo']:+.3f}, {diff['hi']:+.3f}]" if diff else "—"
         )
-        rows.append(f"| {name} | {m['r2']:.3f} | {seeds} | {vs} | {m['notes']} |")
+        notes = m["notes"]
+        if "baseline" in m:  # extra rows only
+            d = m["this_minus"][m["baseline"]]
+            notes += f"; − {m['baseline']}: {d['point']:+.3f} [{d['lo']:+.3f}, {d['hi']:+.3f}]"
+        rows.append(f"| {name} | {m['r2']:.3f} | {seeds} | {vs} | {notes} |")
     md = f"""# Sliding-window evaluation (MC_Maze)
 
 Measured {res['date']} on **{res['hardware']}** (torch {res['torch']}).

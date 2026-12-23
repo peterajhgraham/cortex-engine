@@ -1,0 +1,273 @@
+{
+  "date": "2026-12-22",
+  "hardware": "cpu (Apple M4 Pro, 5 threads)",
+  "torch": "2.16.0",
+  "threads": 5,
+  "n_boot": 2000,
+  "no_val_read": true,
+  "gru_variants": {
+    "uni": "GRU, unidirectional",
+    "stream": "GRU, streaming per-step loss",
+    "stride5": "GRU, 5 ms train stride"
+  },
+  "compute": "matched quantity: GRU cell evaluations in training (one per sample, 50 ms step, layer and direction); G0 = 10 epochs x train windows x 12 steps x 2 layers x 2 directions; G2 gets round(G0 / (32 segments x 64 steps x 2 layers)) steps; G3 G0's optimizer steps and samples; measured CPU and wall seconds of each fit (training plus its 10 holdout evals) reported alongside",
+  "rules": "\n- GRU: an arm replaces G0 iff every arm seed beats every G0 seed on the\n  whole-trial holdout and the paired 95% trial-bootstrap interval of the\n  difference of seed means excludes 0. Among passing arms the highest mean wins.\n- Cortex: C1 seeds 1 and 2 are trained only if C1 seed 0 beats C0 seed 0 on its\n  whole-trial holdout (a necessary condition of the rule). C1 replaces C0 iff\n  C1 seed s beats C0 seed s for every s and the paired interval excludes 0:\n  each seed's holdout trials are resampled independently, and the difference\n  is the mean over seeds of the per-seed differences.\n\n",
+  "holdout": "seed-0 draw for every training seed",
+  "n_holdout_windows": {
+    "whole_trial": 10197,
+    "per_bin": 24080
+  },
+  "n_train_windows_50ms": 86110,
+  "arms": {
+    "gru": {
+      "label": "G0",
+      "selected": [
+        8,
+        9,
+        8
+      ],
+      "budget": [
+        {
+          "samples": 861100,
+          "cell_evals": 41332800,
+          "fit_cpu_s": 468.9,
+          "fit_wall_s": 376.3,
+          "threads": 5
+        },
+        {
+          "samples": 861100,
+          "cell_evals": 41332800,
+          "fit_cpu_s": 447.6,
+          "fit_wall_s": 358.6,
+          "threads": 5
+        },
+        {
+          "samples": 861100,
+          "cell_evals": 41332800,
+          "fit_cpu_s": 445.4,
+          "fit_wall_s": 356.1,
+          "threads": 5
+        }
+      ],
+      "whole_trial": {
+        "mean": 0.8970775941419978,
+        "seeds": [
+          0.9010119438171387,
+          0.8985363245010376,
+          0.8916845917701721
+        ]
+      },
+      "per_bin": {
+        "mean": 0.9019163695072603,
+        "seeds": [
+          0.9043487310409546,
+          0.9025949835777283,
+          0.8988054394721985
+        ]
+      }
+    },
+    "uni": {
+      "label": "G1",
+      "selected": [
+        5,
+        10,
+        9
+      ],
+      "budget": [
+        {
+          "samples": 861100,
+          "cell_evals": 20666400,
+          "fit_cpu_s": 228.3,
+          "fit_wall_s": 184.7,
+          "threads": 5
+        },
+        {
+          "samples": 861100,
+          "cell_evals": 20666400,
+          "fit_cpu_s": 226.4,
+          "fit_wall_s": 182.4,
+          "threads": 5
+        },
+        {
+          "samples": 861100,
+          "cell_evals": 20666400,
+          "fit_cpu_s": 228.5,
+          "fit_wall_s": 1172.7,
+          "threads": 5
+        }
+      ],
+      "whole_trial": {
+        "mean": 0.893894626001211,
+        "seeds": [
+          0.8935312628746033,
+          0.8939204216003418,
+          0.8942322134971619
+        ],
+        "minus_G0": {
+          "point": -0.0031829681407868904,
+          "lo": -0.009307591278920252,
+          "hi": 0.003979536532427483
+        }
+      },
+      "per_bin": {
+        "mean": 0.8997290442407341,
+        "seeds": [
+          0.8992446660995483,
+          0.900761604309082,
+          0.8991807699203491
+        ],
+        "minus_G0": {
+          "point": -0.0021873252665262077,
+          "lo": -0.008147742701367002,
+          "hi": 0.004732776706630227
+        }
+      },
+      "passes_rule": false
+    },
+    "stream": {
+      "label": "G2",
+      "selected": [
+        10091,
+        8080,
+        5050
+      ],
+      "budget": [
+        {
+          "samples": 322912,
+          "targets": 20666368,
+          "cell_evals": 41332736,
+          "optimizer_steps": 10091,
+          "segment_steps": 64,
+          "n_segment_starts": 629690,
+          "fit_cpu_s": 301.0,
+          "fit_wall_s": 247.3,
+          "threads": 5
+        },
+        {
+          "samples": 322912,
+          "targets": 20666368,
+          "cell_evals": 41332736,
+          "optimizer_steps": 10091,
+          "segment_steps": 64,
+          "n_segment_starts": 629690,
+          "fit_cpu_s": 300.8,
+          "fit_wall_s": 246.9,
+          "threads": 5
+        },
+        {
+          "samples": 322912,
+          "targets": 20666368,
+          "cell_evals": 41332736,
+          "optimizer_steps": 10091,
+          "segment_steps": 64,
+          "n_segment_starts": 629690,
+          "fit_cpu_s": 295.4,
+          "fit_wall_s": 242.1,
+          "threads": 5
+        }
+      ],
+      "whole_trial": {
+        "mean": 0.9015529103184535,
+        "seeds": [
+          0.901827335357666,
+          0.9039356112480164,
+          0.8988957405090332
+        ],
+        "minus_G0": {
+          "point": 0.00447531617645569,
+          "lo": -0.0041423338314015064,
+          "hi": 0.014385719771942652
+        },
+        "minus_G1": {
+          "point": 0.007658284317242581,
+          "lo": 0.0014194627028126573,
+          "hi": 0.013979541564890842
+        }
+      },
+      "per_bin": {
+        "mean": 0.9057026680770633,
+        "seeds": [
+          0.9063684940338135,
+          0.9069504737854004,
+          0.9037890434265137
+        ],
+        "minus_G0": {
+          "point": 0.0037862985698030593,
+          "lo": -0.004655577219004026,
+          "hi": 0.013869668248100984
+        },
+        "minus_G1": {
+          "point": 0.005973623836329267,
+          "lo": -0.0004622646331770785,
+          "hi": 0.012261429458733198
+        }
+      },
+      "passes_rule": false
+    },
+    "stride5": {
+      "label": "G3",
+      "selected": [
+        26910,
+        18837,
+        24219
+      ],
+      "budget": [
+        {
+          "samples": 861120,
+          "cell_evals": 41333760,
+          "train_windows": 865837,
+          "optimizer_steps": 26910,
+          "fit_cpu_s": 373.2,
+          "fit_wall_s": 298.8,
+          "threads": 5
+        },
+        {
+          "samples": 861120,
+          "cell_evals": 41333760,
+          "train_windows": 865837,
+          "optimizer_steps": 26910,
+          "fit_cpu_s": 373.0,
+          "fit_wall_s": 298.9,
+          "threads": 5
+        },
+        {
+          "samples": 861120,
+          "cell_evals": 41333760,
+          "train_windows": 865837,
+          "optimizer_steps": 26910,
+          "fit_cpu_s": 372.9,
+          "fit_wall_s": 298.7,
+          "threads": 5
+        }
+      ],
+      "whole_trial": {
+        "mean": 0.8940186098570363,
+        "seeds": [
+          0.8933761715888977,
+          0.8898091316223145,
+          0.898870587348938
+        ],
+        "minus_G0": {
+          "point": -0.003058984284961541,
+          "lo": -0.00832632530254645,
+          "hi": 0.0020780263426142718
+        }
+      },
+      "per_bin": {
+        "mean": 0.8977894245463922,
+        "seeds": [
+          0.8990958333015442,
+          0.8929052352905273,
+          0.9013671875
+        ],
+        "minus_G0": {
+          "point": -0.004126944960868073,
+          "lo": -0.009025574000089872,
+          "hi": 0.0012013689819319415
+        }
+      },
+      "passes_rule": false
+    }
+  },
+  "selected_arm": null
+}

@@ -3,21 +3,23 @@
 All three read the windows and z-scored targets of the dataset the Cortex
 model is scored on (NLBDataset sliding windows or TrialAlignedDataset trials),
 as dense spike counts (dense_windows), so their R² values are directly
-comparable.
+comparable. CausalGRU is a unidirectional GRU with a readout at every step,
+trained on windows (through LastStep) or on streaming segments with a loss at
+every step (StreamingSegments, fit_steps_on_holdout).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Protocol, TypeVar, cast
 
 import numpy as np
 import torch
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, Dataset, TensorDataset
 
-from cortex.data.nlb import rebin
+from cortex.data.nlb import SessionData, rebin, training_segments
 from cortex.training.eval import r2_score
 from cortex.utils.logging import get_logger
 
@@ -86,6 +88,32 @@ class GRUDecoder(nn.Module):
         return out
 
 
+class CausalGRU(nn.Module):
+    """Unidirectional GRU with a readout at every step: output g sees inputs <= g."""
+
+    def __init__(self, n_neurons: int, hidden: int = 128, layers: int = 2) -> None:
+        super().__init__()
+        self.gru = nn.GRU(n_neurons, hidden, layers, batch_first=True, dropout=0.1)
+        self.head = nn.Linear(hidden, 2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """(B, T, N) -> (B, T, 2)"""
+        out: Tensor = self.head(self.gru(x)[0])
+        return out
+
+
+class LastStep(nn.Module):
+    """A per-step decoder read at its last step: (B, T, N) -> (B, D), a windowed decoder."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def forward(self, x: Tensor) -> Tensor:
+        out: Tensor = self.inner(x)[:, -1]
+        return out
+
+
 class VanillaTransformer(nn.Module):
     """Pre-norm transformer encoder with one token per time bin and a [CLS] readout."""
 
@@ -150,6 +178,83 @@ def dense_windows(ds: WindowDataset, rebin_factor: int = 1) -> tuple[Tensor, Ten
     return torch.from_numpy(x.astype(np.float32)), torch.from_numpy(ds.targets_normalized)
 
 
+class LazyDenseWindows(Dataset[tuple[Tensor, Tensor]]):
+    """dense_windows one window at a time: for sets too large to hold densely
+    (e.g. 5 ms-stride train windows, ~10x the 50 ms set)."""
+
+    def __init__(self, ds: WindowDataset, rebin_factor: int = 1) -> None:
+        self.ds, self.rebin_factor = ds, rebin_factor
+        self.targets = torch.from_numpy(ds.targets_normalized)
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def __getitem__(self, idx: int) -> tuple[Tensor, Tensor]:
+        x = rebin(self.ds.window_counts(idx), self.rebin_factor).astype(np.float32)
+        return torch.from_numpy(x), self.targets[idx]
+
+
+@dataclass
+class StreamingSegments:
+    """Random training segments of one session for a per-step decoder.
+
+    A segment is `seg_steps` input steps of `rebin_factor` native bins, starting
+    at a bin that keeps the whole segment clear of holdout, val and test trials
+    (training_segments). Step g's target is the velocity in the last native bin
+    of step g (the sliding-window convention), z-scored with the train-trial
+    statistics; `target_ok` is False outside train trials and where velocity is
+    unlabelled, and those steps carry no loss.
+    """
+
+    counts: np.ndarray  # (T, N) native-bin spike counts
+    target: np.ndarray  # (T, D) float32 z-scored velocity, 0 where not target_ok
+    target_ok: np.ndarray  # (T, D) bool
+    starts: np.ndarray  # (S,) clean segment starts, native bins
+    seg_steps: int
+    rebin_factor: int
+
+    @classmethod
+    def from_session(
+        cls,
+        session: SessionData,
+        behavior_mean: np.ndarray,
+        behavior_std: np.ndarray,
+        seg_steps: int,
+        rebin_factor: int,
+        holdout_frac: float,
+        holdout_seed: int,
+    ) -> StreamingSegments:
+        starts, train_bin = training_segments(
+            session,
+            seg_steps * rebin_factor,
+            holdout_frac=holdout_frac,
+            holdout_seed=holdout_seed,
+        )
+        if not len(starts):
+            raise ValueError(
+                f"no clean {seg_steps * rebin_factor}-bin segment: every span of that length "
+                "touches a holdout, val or test trial; use shorter segments"
+            )
+        target = ((session.behavior - behavior_mean) / behavior_std).astype(np.float32)
+        target_ok = train_bin[:, None] & np.isfinite(target)
+        return cls(
+            session.bin_counts, np.nan_to_num(target), target_ok, starts, seg_steps, rebin_factor
+        )
+
+    def sample(self, rng: np.random.Generator, batch_size: int) -> tuple[Tensor, Tensor, Tensor]:
+        """(B, seg_steps, N) float32 inputs, (B, seg_steps, D) targets and their mask."""
+        f = self.rebin_factor
+        s = rng.choice(self.starts, size=batch_size)
+        length = self.seg_steps * f
+        x = np.stack([rebin(self.counts[a : a + length], f) for a in s]).astype(np.float32)
+        idx = s[:, None] + (np.arange(self.seg_steps) * f + f - 1)[None, :]
+        return (
+            torch.from_numpy(x),
+            torch.from_numpy(self.target[idx]),
+            torch.from_numpy(self.target_ok[idx]),
+        )
+
+
 def _collate_pairs(items: list[tuple[Tensor, Tensor]]) -> DenseBatch:
     features, targets = zip(*items, strict=True)
     return DenseBatch(torch.stack(features), torch.stack(targets))
@@ -161,6 +266,18 @@ def dense_loader(
     """Loader over in-memory (N, T, n_neurons) windows and (N, D) targets; yields DenseBatch."""
     return DataLoader(
         TensorDataset(features, targets),
+        batch_size=batch_size,
+        shuffle=shuffle,
+        collate_fn=_collate_pairs,
+    )
+
+
+def lazy_dense_loader(
+    ds: WindowDataset, rebin_factor: int, batch_size: int, shuffle: bool = True
+) -> DataLoader[tuple[Tensor, Tensor]]:
+    """dense_loader over LazyDenseWindows: the same DenseBatch, built per batch."""
+    return DataLoader(
+        LazyDenseWindows(ds, rebin_factor),
         batch_size=batch_size,
         shuffle=shuffle,
         collate_fn=_collate_pairs,
@@ -305,6 +422,56 @@ def fit_on_holdout(
             best = (r2, epoch + 1, state)
     model.load_state_dict(best[2])
     return model, best[1], best[0]
+
+
+Batch = tuple[Tensor, Tensor, Tensor | None]  # inputs, targets, mask of scored targets (or None)
+
+
+def fit_steps_on_holdout(
+    model: M,
+    next_batch: Callable[[], Batch],
+    score: Callable[[M], float],
+    lr: float,
+    steps: int,
+    eval_every: int,
+    select_best: bool = True,
+) -> tuple[M, int, float, list[float]]:
+    """AdamW on MSE for `steps` optimizer steps (masked to the scored targets
+    when the batch has a mask), calling `score` every `eval_every` steps and at
+    the last one. Returns the model at the best-scoring eval (the last one if
+    not `select_best`), that eval's step and score, and every eval's score.
+
+    The step-count analogue of fit_on_holdout, for budgets set in samples or
+    compute rather than epochs. CPU only.
+    """
+    opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    best: tuple[float, int, dict[str, Tensor]] = (float("-inf"), 0, {})
+    curve: list[float] = []
+    for step in range(steps):
+        model.train()
+        x, y, ok = next_batch()
+        out = model(x)
+        loss = nn.functional.mse_loss(out, y) if ok is None else ((out - y) ** 2)[ok].mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        if (step + 1) % eval_every == 0 or step + 1 == steps:
+            curve.append(score(model))
+            log.info("baseline_step_eval", model=type(model).__name__, step=step + 1, r2=curve[-1])
+            if select_best and curve[-1] > best[0]:
+                state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                best = (curve[-1], step + 1, state)
+    if not select_best:
+        return model, steps, curve[-1], curve
+    model.load_state_dict(best[2])
+    return model, best[1], best[0], curve
+
+
+def cycle(loader: Iterable[DenseBatch]) -> Iterator[Batch]:
+    """Endless (inputs, targets, None) batches from a loader, reshuffled every pass."""
+    while True:
+        for b in loader:
+            yield b.features, b.behavior, None
 
 
 def _epoch(
