@@ -30,17 +30,23 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    step, ~19× more targets).
    Next would be that dense training, matched for compute, for the GRU and
    Cortex. The long-context Cortex step was not started.
-3. Optional: multi-session Tiers B and C (item 2). Several GB of downloads; ask
-   Peter first.
+3. ~~Optional: multi-session Tiers B and C~~: not run (2026-12-22). Tier A gave no
+   gain, Tiers B and C need a GPU for the pretraining and 7.5–20 GB of downloads.
+   Revisit only if a GPU result makes multi-session the next lever.
 4. ~~Docker on the Mac: `make docker-up-cpu` end to end and image sizes~~: done.
    Stack, k6 loadgen and dashboards verified on an Apple M4 Pro; CPU image 1.5 GB
    (316 MB compressed), CUDA 9.5 GB (3.29 GB) ([runbook](docs/runbook.md#image-sizes)).
-5. W&B run links, on the Mac: `make train-xs WANDB=1`.
+5. ~~W&B run links, on the Mac~~: done. Three e20 seeds logged
+   ([links](benchmarks/training/results.md#wb-runs)).
 6. README in Peter's voice as a computational neuroscience researcher (he gives
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#37, the project guide move and bf16, #38, Docker on the Mac, and #39, per-bin evaluation, merged).
+**In flight (open PRs)** (#40, W&B run links, merged)
+
+| PR | What | Blocks |
+|---|---|---|
+| #41 | Dense training at matched compute: a 5 ms train stride lifts Cortex to 0.897 per-bin / 0.892 sliding (+0.006 [+0.004, +0.008]) and becomes the sliding recipe; still trails the GRU (−0.006 [−0.010, −0.002]); no GRU variant passes | nothing |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -49,7 +55,6 @@ other phase deliverable is done)
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
 | 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008) | item 2 |
-| 1 | W&B run links in the training results doc (logging is ready: `make train-xs WANDB=1`, #30; no run logged) | step 5 above, on the Mac |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
@@ -186,8 +191,6 @@ Not yet runnable; each one's command lands with the PR that writes its code:
 
 - Batch-1 latency with CUDA graphs / `torch.compile(mode="reduce-overhead")` (item 4).
 - Real INT8 GEMM speed and memory (item 6).
-- Multi-session tokens/s, to size Tiers B and C: only if step 3 of the order is
-  approved.
 
 Optional, only if every accuracy number should come from one machine: rerun the
 decoding baselines and Cortex on the A10 with
