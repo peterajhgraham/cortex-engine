@@ -7,13 +7,15 @@ synthetic inputs.
   - Calibration: activation statistics from `--calib-trials` TRAIN trials
     (never val), as the project plan prescribes.
   - Modes: fp32, bf16 (autocast), INT8 weight-only (per-channel), INT8 W8A8
-    (weights + calibrated per-tensor activations, fake-quantized).
+    (weights + calibrated per-tensor activations, fake-quantized). --int8-gemm
+    adds W8A8 run as a real int8 matmul (torch._int_mm), on the same scales.
   - Metric: R² on the val split, under the protocol the checkpoint was trained
     with (read from the checkpoint; pass --legacy-acausal for older ones that
     did not record it).
 
 Usage:
     python scripts/eval_quantization.py --checkpoint PATH --out REPORT.md [--legacy-acausal]
+        [--int8-gemm]
 
 --out is required: every committed report has its own file, and a default
 would silently overwrite one of them. The JSON goes next to it.
@@ -69,6 +71,9 @@ def main() -> None:
     p.add_argument("--legacy-acausal", action="store_true")
     p.add_argument("--calib-trials", type=int, default=256)
     p.add_argument("--out", type=Path, required=True, help="markdown report; JSON goes next to it")
+    p.add_argument(
+        "--int8-gemm", action="store_true", help="add a W8A8 row run as a real int8 matmul"
+    )
     args = p.parse_args()
     configure_logging(level="WARNING")
     torch.manual_seed(0)
@@ -110,13 +115,17 @@ def main() -> None:
     n_q, n_lin = count_quantized_linears(w8)
 
     fp32_bytes = model_weight_bytes(fp32)
-    rows: list[dict[str, Any]] = []
-    for name, model, bf16, nbytes in [
+    modes = [
         ("fp32", fp32, False, fp32_bytes),
         ("bf16 (autocast)", fp32, True, fp32_bytes // 2),
         ("INT8 weight-only", w8, False, model_weight_bytes(w8)),
         ("INT8 W8A8 (fake-quant)", w8a8, False, model_weight_bytes(w8a8)),
-    ]:
+    ]
+    if args.int8_gemm:
+        gemm = convert_model(copy.deepcopy(fp32), scales, quantize_activations=True, int8_gemm=True)
+        modes.append(("INT8 W8A8 (int8 GEMM)", gemm, False, model_weight_bytes(gemm)))
+    rows: list[dict[str, Any]] = []
+    for name, model, bf16, nbytes in modes:
         t0 = time.perf_counter()
         r2 = _r2(model, val, autocast_bf16=bf16)
         rows.append({"mode": name, "r2": r2, "bytes": nbytes, "eval_s": time.perf_counter() - t0})
@@ -146,13 +155,23 @@ def main() -> None:
         "weights. Weight-only INT8 dequantizes to fp32 on every forward pass, so it saves",
         "storage but not peak memory or time. W8A8 is simulated (fake-quant) to measure the",
         "accuracy a true INT8 GEMM would have; it gives no speedup on its own.",
+        *(
+            [
+                "The int8 GEMM row runs the same W8A8 numerics as a real int8 x int8 -> int32",
+                "matmul (`torch._int_mm`); per layer it differs from fake-quant only by float",
+                "rounding, which can flip an activation's int8 rounding in a later layer.",
+            ]
+            if args.int8_gemm
+            else []
+        ),
         "",
         "Reproduce:",
         "",
         "```bash",
         f"python scripts/eval_quantization.py --checkpoint {args.checkpoint} --out {args.out}"
         + (f" --calib-trials {args.calib_trials}" if args.calib_trials != 256 else "")
-        + (" --legacy-acausal" if args.legacy_acausal else ""),
+        + (" --legacy-acausal" if args.legacy_acausal else "")
+        + (" --int8-gemm" if args.int8_gemm else ""),
         "```",
         "",
     ]

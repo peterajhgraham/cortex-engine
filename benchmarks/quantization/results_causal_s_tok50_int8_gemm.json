@@ -1,0 +1,45 @@
+{
+  "protocol": {
+    "window_ms": 600,
+    "target_offset_ms": 0,
+    "post_target_ms": 0,
+    "token_bin_ms": 50,
+    "causal": true
+  },
+  "rows": [
+    {
+      "mode": "fp32",
+      "r2": 0.6312860250473022,
+      "bytes": 99186688,
+      "eval_s": 2.852319708094001
+    },
+    {
+      "mode": "bf16 (autocast)",
+      "r2": 0.6314305067062378,
+      "bytes": 49593344,
+      "eval_s": 36.10876266658306
+    },
+    {
+      "mode": "INT8 weight-only",
+      "r2": 0.631482720375061,
+      "bytes": 27763204,
+      "eval_s": 3.1345243332907557
+    },
+    {
+      "mode": "INT8 W8A8 (fake-quant)",
+      "r2": 0.6316145658493042,
+      "bytes": 27763204,
+      "eval_s": 3.799946416169405
+    },
+    {
+      "mode": "INT8 W8A8 (int8 GEMM)",
+      "r2": 0.6316632032394409,
+      "bytes": 27763204,
+      "eval_s": 3.213930834084749
+    }
+  ],
+  "quantized_layers": [
+    34,
+    34
+  ]
+}

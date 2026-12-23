@@ -35,6 +35,7 @@ Usage
   python scripts/load_test.py --model s --concurrency 32 --requests 2000
   python scripts/load_test.py --url http://localhost:8080 --concurrency 32
   python scripts/load_test.py --model s --checkpoint CKPT --use-kernels   # CUDA: fused tokenizer
+  python scripts/load_test.py --model s --checkpoint CKPT --compile       # CUDA graphs per bucket
 """
 
 from __future__ import annotations
@@ -95,7 +96,9 @@ def compute_stats(latencies: list[float]) -> dict[str, float]:
     return out
 
 
-def _build_worker(model_name: str, checkpoint: str | None, use_kernels: bool) -> tuple[Any, Any]:
+def _build_worker(
+    model_name: str, checkpoint: str | None, use_kernels: bool, compile_buckets: Any
+) -> tuple[Any, Any]:
     from cortex.models.config import PRESETS
     from cortex.serve.app import ServerSettings
     from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
@@ -107,9 +110,25 @@ def _build_worker(model_name: str, checkpoint: str | None, use_kernels: bool) ->
         config, checkpoint_path=checkpoint, device=device
     )
     time_rebin = rebin_factor(protocol, ServerSettings.model_fields["input_bin_ms"].default)
-    worker = InferenceWorker(model=model, config=config, device=device, time_rebin=time_rebin)
+    worker = InferenceWorker(
+        model=model,
+        config=config,
+        device=device,
+        time_rebin=time_rebin,
+        compile_buckets=compile_buckets,
+    )
     worker.warmup(3)
     return worker, device
+
+
+def _forward_passes() -> dict[str, int]:
+    """Worker forward passes so far, by path (compiled bucket or eager)."""
+    from prometheus_client import REGISTRY
+
+    return {
+        path: int(REGISTRY.get_sample_value("cortex_forward_passes_total", {"path": path}) or 0)
+        for path in ("compiled", "eager")
+    }
 
 
 # ── Naive baseline: sequential, batch=1, no scheduler ─────────────────────────
@@ -275,6 +294,19 @@ def _row(r: dict[str, Any]) -> str:
     )
 
 
+def _execution(meta: dict[str, Any]) -> str:
+    buckets = meta.get("compile_buckets")
+    if meta["hardware"] == "remote":
+        return "the server's (CORTEX_COMPILE, CORTEX_USE_KERNELS)"
+    if not buckets:
+        return "eager" + (", fused tokenizer" if meta.get("use_kernels") else "")
+    return (
+        'torch.compile(mode="reduce-overhead"), padded to batch buckets '
+        f"{buckets['batch']} and event buckets {buckets['events']} "
+        "(per-run compiled/eager pass counts are in the .json)"
+    )
+
+
 def write_report(meta: dict[str, Any], runs: list[dict[str, Any]], output: Path) -> None:
     lines = [
         "# Inference Engine Load Test",
@@ -283,6 +315,7 @@ def write_report(meta: dict[str, Any], runs: list[dict[str, Any]], output: Path)
         f"Hardware: {meta['hardware']}  ",
         f"Model: Cortex-{meta['model'].upper()} ({meta['weights']} weights)  ",
         f"Events per request: {meta['n_events']}  ",
+        f"Forward: {_execution(meta)}  ",
         f"Measured requests per run: {meta['n_requests']} "
         f"(after {meta['warmup']} discarded warmup requests)",
         "",
@@ -350,6 +383,17 @@ def main() -> None:
     parser.add_argument(
         "--use-kernels", action="store_true", help="fused Triton tokenizer (CUDA only)"
     )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help='torch.compile(mode="reduce-overhead") over bucketed shapes (CUDA graphs on CUDA)',
+    )
+    parser.add_argument(
+        "--compile-max-events",
+        type=int,
+        default=None,
+        help="largest event bucket with --compile (default: the CORTEX_COMPILE_MAX_EVENTS default)",
+    )
     parser.add_argument("--requests", type=int, default=500)
     parser.add_argument("--warmup-requests", type=int, default=64)
     parser.add_argument("--concurrency", type=int, default=8)
@@ -364,21 +408,34 @@ def main() -> None:
 
     configure_logging(level="WARNING")
     runs: list[dict[str, Any]] = []
+    compile_buckets = None
     if args.url:
         runs.append(asyncio.run(run_http(args.url, args.requests, args.concurrency, args.events)))
         hardware, software = "remote", {}
     else:
         import torch
 
+        from cortex.serve.app import ServerSettings
+        from cortex.serve.worker import CompileBuckets
         from cortex.utils.device import hardware_name
 
-        worker, device = _build_worker(args.model, args.checkpoint, args.use_kernels)
+        if args.compile:
+            max_events = args.compile_max_events or (
+                ServerSettings.model_fields["compile_max_events"].default
+            )
+            compile_buckets = CompileBuckets.up_to(args.max_batch, max_events)
+        worker, device = _build_worker(
+            args.model, args.checkpoint, args.use_kernels, compile_buckets
+        )
         hardware = hardware_name(device)
         software = {"torch": torch.__version__, "cuda": torch.version.cuda}
         print(f"Hardware: {hardware}")
         if args.compare or args.mode == "naive":
+            before = _forward_passes()
             runs.append(run_naive(worker, args.requests, args.events, args.warmup_requests))
+            runs[-1]["forward_passes"] = {k: v - before[k] for k, v in _forward_passes().items()}
         if args.compare or args.mode == "scheduler":
+            before = _forward_passes()
             runs.append(
                 asyncio.run(
                     run_scheduler(
@@ -393,6 +450,7 @@ def main() -> None:
                     )
                 )
             )
+            runs[-1]["forward_passes"] = {k: v - before[k] for k, v in _forward_passes().items()}
         worker.shutdown()
 
     for r in runs:
@@ -400,7 +458,7 @@ def main() -> None:
         print(
             f"{r['mode']:>24}: {r['throughput_rps']:>8} req/s  p50={lat.get('p50')}  "
             f"p99={lat.get('p99')}  max={lat.get('max')}  failures={r['failures']}  "
-            f"batches={r.get('batch_sizes')}"
+            f"batches={r.get('batch_sizes')}  forward_passes={r.get('forward_passes')}"
         )
 
     if args.output:
@@ -410,6 +468,7 @@ def main() -> None:
             "model": args.model,
             "weights": "checkpoint" if args.checkpoint else "random",
             "use_kernels": args.use_kernels,
+            "compile_buckets": compile_buckets._asdict() if compile_buckets else None,
             "python": platform.python_version(),
             **software,
             "n_events": args.events,

@@ -53,6 +53,7 @@ or mis-measured, kept for the record.
 | Serving | Cortex-XS scheduler throughput c=8, 5 ms vs 0 timeout (paired) | 147–157 vs **173–185 req/s** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
 | Serving | Exact per-token K/V cache, saving per window (Cortex-XS) | 0.25–0.35 ms of 10 ms (cache removed) | 4-core CPU | measured | [stream cache](benchmarks/profiling/stream_cache.md) |
 | Serving | Cortex-S p99 through scheduler | — | A10 | pending | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S p50 / p99 at c=1 and c=8, eager vs `torch.compile(mode="reduce-overhead")` over bucketed shapes (`--compile` / `CORTEX_COMPILE`, CUDA graphs), shipped checkpoint | — | A10 | pending | [serving](benchmarks/serving/results.md) |
 | Serving | "255 req/s, p99 ≈ 28 ms" | — | A10 | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
 | Kernel | Sparse cross-attn vs SDPA | 0.27–0.9×; 1.57× at one shape | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
@@ -62,6 +63,8 @@ or mis-measured, kept for the record.
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 4.83 M, 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.06%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-S | 0.6230 / 0.6225 vs 0.6231 (−0.02% / −0.09%) | CPU | measured | [quantization](benchmarks/quantization/results_causal.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / −0.00% (0.5973 / 0.5972 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
+| Quantization | INT8 W8A8 run as a real int8 GEMM (`torch._int_mm`), val R², causal Cortex-XS selected recipe / Cortex-S, 50 ms | 0.7072 / 0.6317 (fake-quant 0.7072 / 0.6316) | CPU (Apple M4 Pro, 10 threads) | measured | [XS](benchmarks/quantization/results_causal_xs_l32l2_tok50_int8_gemm.md), [S](benchmarks/quantization/results_causal_s_tok50_int8_gemm.md) |
+| Quantization | Real INT8 GEMM vs fp32 / bf16 / INT8 dequant: Cortex-S forward latency and peak memory, batch 1–32, 256 events; per-layer latency and weight memory, Cortex-S and Cortex-XS | — | A10 | pending | [quantization](benchmarks/quantization/results.md) |
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |

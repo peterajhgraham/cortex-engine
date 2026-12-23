@@ -133,6 +133,28 @@ class CortexModel(nn.Module):
             out["spike_logits"] = self.masked_spike_head(latents, q_tokens, qb)
         return out
 
+    def forward_padded(
+        self, neuron_ids: Tensor, time_bins: Tensor, values: Tensor, mask: Tensor
+    ) -> Tensor:
+        """Behaviour from events already padded to (B, E), the static-shape forward.
+
+        No pack_events, so no host sync and no data-dependent shape: what
+        torch.compile with CUDA graphs needs. Cross-attention is the only op that
+        mixes events and it ignores slots where `mask` is False, so padded slots
+        (any valid indices) cannot change a row's output. Rows are independent,
+        and every row needs at least one True (an all-False row gives NaN).
+
+        Args:
+            neuron_ids, time_bins, values: (B, E) int64
+            mask: (B, E) bool, True at real events
+        Returns:
+            (B, behavior_dim)
+        """
+        b, e = mask.shape
+        tokens = self.tokenizer(neuron_ids.reshape(-1), time_bins.reshape(-1), values.reshape(-1))
+        out: Tensor = self.behavior_head(self.encoder(tokens.view(b, e, -1), mask))
+        return out
+
 
 def unwrap_state_dict(payload: Any) -> dict[str, Tensor]:
     """The model state dict inside any checkpoint this repo writes.

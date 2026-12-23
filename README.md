@@ -127,8 +127,9 @@ references (`tests/unit/test_kernel_*.py`).
 
 **INT8** (per-channel; [details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)):
 weight-only 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS,
-in 3.7 MB instead of 9.8 MB fp32. The forward pass still dequantizes, so there is no
-speedup until an INT8 GEMM is wired in.
+in 3.7 MB instead of 9.8 MB fp32. The default forward pass still dequantizes, so it is no
+faster. A real INT8 GEMM is available as an opt-in; its GPU speed is measured in the A10
+session.
 
 ## Architecture
 

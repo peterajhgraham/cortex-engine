@@ -17,13 +17,23 @@ Result:  {"request_id": str, "behavior": [float] * behavior_dim, "inference_ms":
 
 Event ranges are validated by the API (validate_events) before a request is
 queued; the worker trusts its payloads.
+
+Opt-in compiled path (compile_buckets, CORTEX_COMPILE): a batch is padded up to
+the smallest (batch size, events per window) bucket that fits and run through
+torch.compile(mode="reduce-overhead") of CortexModel.forward_padded, so on CUDA
+each bucket replays one CUDA graph. Padded event slots are masked out of
+cross-attention and padded rows are dropped, so no request's output depends on
+the padding. Warmup compiles and records every bucket; a batch larger than every
+bucket runs eager.
 """
 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
@@ -33,7 +43,13 @@ from torch import Tensor, nn
 from cortex.models import CortexModel
 from cortex.models.config import CortexConfig, config_from_checkpoint
 from cortex.models.cortex import load_weights, read_checkpoint, unwrap_state_dict
-from cortex.serve.metrics import BATCH_SIZE, GPU_MEMORY_TOTAL, GPU_MEMORY_USED, INFERENCE_LATENCY
+from cortex.serve.metrics import (
+    BATCH_SIZE,
+    FORWARD_PASSES,
+    GPU_MEMORY_TOTAL,
+    GPU_MEMORY_USED,
+    INFERENCE_LATENCY,
+)
 from cortex.utils.device import select_device
 from cortex.utils.logging import get_logger
 
@@ -45,6 +61,40 @@ Payload = dict[str, Any]
 # firing once per 35 ms. All values are 1, so no token width can sum a window
 # to nothing and every warmup batch runs a full forward pass.
 _WARMUP_BINS, _WARMUP_NEURONS, _WARMUP_STRIDE = 120, 137, 7
+
+# Smallest event bucket of the compiled path: shorter windows all pad to it.
+_MIN_EVENT_BUCKET = 32
+
+
+class CompileBuckets(NamedTuple):
+    """Padded shapes the compiled forward is specialised to, each sorted ascending."""
+
+    batch: tuple[int, ...]  # requests per batch
+    events: tuple[int, ...]  # tokens per window, after normalize_events
+
+    @classmethod
+    def up_to(cls, max_batch: int, max_events: int) -> CompileBuckets:
+        """Powers of two up to each limit, plus the limit itself."""
+        return cls(
+            _doubling(1, max_batch), _doubling(min(_MIN_EVENT_BUCKET, max_events), max_events)
+        )
+
+
+def _doubling(start: int, limit: int) -> tuple[int, ...]:
+    """start, 2 * start, 4 * start, ... below limit, then limit."""
+    if limit < 1:
+        raise ValueError(f"bucket limits must be >= 1, got {limit}")
+    out: list[int] = []
+    while start < limit:
+        out.append(start)
+        start *= 2
+    return (*out, limit)
+
+
+def _fit(buckets: tuple[int, ...], n: int) -> int | None:
+    """Smallest bucket >= n, or None if n exceeds them all."""
+    i = bisect.bisect_left(buckets, n)
+    return buckets[i] if i < len(buckets) else None
 
 
 class LoadedModel(NamedTuple):
@@ -162,13 +212,27 @@ class InferenceWorker:
         config: CortexConfig,
         device: torch.device,
         time_rebin: int = 1,
+        compile_buckets: CompileBuckets | None = None,
     ) -> None:
+        """compile_buckets turns on the compiled path (module docstring); None is eager.
+
+        Raises:
+            ValueError: time_rebin < 1, or compile_buckets with config.use_kernels
+                (Inductor fuses the embedding lookups itself).
+            TypeError: compile_buckets with a model that is not a CortexModel.
+        """
         if time_rebin < 1:
             raise ValueError(f"time_rebin must be >= 1, got {time_rebin}")
         self.model = model
         self.config = config
         self.device = device
         self.time_rebin = time_rebin  # native API bins per model token
+        self.compile_buckets = compile_buckets
+        self._compiled: Callable[[Tensor], Tensor] | None = None
+        if compile_buckets is not None:
+            self._compiled = _compile_padded(model, config, compile_buckets)
+        # Every forward pass runs here: CUDA graph trees are per thread, so the
+        # graphs warmup records are only replayed on the thread that recorded them.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
         # torch.cuda.Stream is untyped in some stub versions; bind through Any.
         stream_cls: Any = torch.cuda.Stream
@@ -179,7 +243,34 @@ class InferenceWorker:
 
     def warmup(self, n_iters: int = 3) -> None:
         """Run full forward passes so CUDA init, allocator growth and autotuning
-        happen before /ready turns true."""
+        happen before /ready turns true. With compile_buckets, first compile and
+        record every bucket (at least 3 passes each: CUDA graph trees warm up,
+        record, then replay)."""
+        self._executor.submit(self._warmup, n_iters).result()
+
+    def _warmup(self, n_iters: int) -> None:
+        if self.compile_buckets is not None:
+            t0 = time.perf_counter()
+            cfg = self.config
+            for n_batch in self.compile_buckets.batch:
+                for n_events in self.compile_buckets.events:
+                    slots = torch.arange(n_events)
+                    host = torch.stack(
+                        (
+                            slots % cfg.max_neurons,
+                            slots % cfg.max_time_bins,
+                            torch.ones_like(slots),
+                            torch.ones_like(slots),
+                        )
+                    )[:, None].repeat(1, n_batch, 1)
+                    for _ in range(max(n_iters, 3)):
+                        self._run(host, compiled=True)
+            log.info(
+                "worker_compile_warmup_complete",
+                batch_buckets=self.compile_buckets.batch,
+                event_buckets=self.compile_buckets.events,
+                seconds=round(time.perf_counter() - t0, 1),
+            )
         n_bins = min(_WARMUP_BINS, self.config.max_time_bins * self.time_rebin)
         n_neurons = min(_WARMUP_NEURONS, self.config.max_neurons)
         events = [
@@ -247,18 +338,52 @@ class InferenceWorker:
         """Run the model on non-empty normalised windows; return (B, behavior_dim)."""
         tokens = torch.cat(windows, dim=1)
         tokens[2].clamp_(max=self.config.spike_value_buckets - 1)
-        batch_indices = torch.repeat_interleave(
-            torch.arange(len(windows)), torch.tensor([w.shape[1] for w in windows])
-        )
-        # (4, E): neuron_ids, time_bins, values, batch_indices (batch-sorted)
-        host = torch.cat((tokens, batch_indices[None]))
+        sizes = [w.shape[1] for w in windows]
+        counts = torch.tensor(sizes)
+        batch_indices = torch.repeat_interleave(torch.arange(len(windows)), counts)
 
+        shape = self._padded_shape(len(windows), max(sizes))
+        if shape is None:
+            # (4, E): neuron_ids, time_bins, values, batch_indices (batch-sorted)
+            host = torch.cat((tokens, batch_indices[None]))
+        else:
+            # (4, B, E): neuron_ids, time_bins, values, mask. Padding is index 0,
+            # masked out; each padded row gets one valid slot so it is not NaN.
+            host = tokens.new_zeros(4, *shape)
+            cols = torch.arange(tokens.shape[1]) - (torch.cumsum(counts, 0) - counts)[batch_indices]
+            host[:3, batch_indices, cols] = tokens
+            host[3, batch_indices, cols] = 1
+            host[3, len(windows) :, 0] = 1
+        behavior = self._run(host, compiled=shape is not None)
+        result: list[list[float]] = behavior[: len(windows)].float().cpu().tolist()
+        return result
+
+    def _padded_shape(self, batch: int, events: int) -> tuple[int, int] | None:
+        """The compile bucket for a batch, or None to run eager."""
+        if self.compile_buckets is None:
+            return None
+        padded_batch = _fit(self.compile_buckets.batch, batch)
+        padded_events = _fit(self.compile_buckets.events, events)
+        if padded_batch is None or padded_events is None:
+            return None
+        return padded_batch, padded_events
+
+    def _run(self, host: Tensor, compiled: bool) -> Tensor:
+        """Packed host tensor -> (B, behavior_dim) behaviour, synchronised, on the device."""
         on_cuda = self._stream is not None
         if on_cuda:
             host = host.pin_memory()
         stream = torch.cuda.stream(self._stream) if on_cuda else contextlib.nullcontext()
         with stream, torch.inference_mode():
-            behavior = self.model(*host.to(self.device, non_blocking=on_cuda))["behavior"]
+            dev = host.to(self.device, non_blocking=on_cuda)
+            if compiled and self._compiled is not None:  # always set when compiled
+                # One inference step per call: the previous step's graph outputs
+                # were copied to the host already, so their memory can be reused.
+                torch.compiler.cudagraph_mark_step_begin()  # type: ignore[no-untyped-call]
+                behavior = self._compiled(dev)
+            else:
+                behavior = self.model(*dev)["behavior"]
+        FORWARD_PASSES.labels(path="compiled" if compiled else "eager").inc()
 
         if self._stream is not None:
             self._stream.synchronize()
@@ -267,9 +392,31 @@ class InferenceWorker:
             GPU_MEMORY_USED.set(torch.cuda.memory_allocated(self.device))
         elif self.device.type == "mps":
             torch.mps.synchronize()
-
-        result: list[list[float]] = behavior.float().cpu().tolist()
-        return result
+        return behavior
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False)
+
+
+def _compile_padded(
+    model: nn.Module, config: CortexConfig, buckets: CompileBuckets
+) -> Callable[[Tensor], Tensor]:
+    """torch.compile(mode="reduce-overhead") of forward_padded on a packed (4, B, E) tensor."""
+    if config.use_kernels:
+        raise ValueError("compile_buckets and use_kernels are exclusive")
+    if not isinstance(model, CortexModel):
+        raise TypeError(f"compile_buckets needs a CortexModel, got {type(model).__name__}")
+
+    def padded(packed: Tensor) -> Tensor:
+        return model.forward_padded(packed[0], packed[1], packed[2], packed[3].bool())
+
+    from torch._inductor import config as inductor_config  # heavy: compiled path only
+
+    # One CUDA graph per bucket is the intent; silence the "too many graphs" warning.
+    n_graphs = len(buckets.batch) * len(buckets.events)
+    triton_config: Any = inductor_config.triton
+    limit = triton_config.cudagraph_dynamic_shape_warn_limit
+    if limit is not None and limit < n_graphs:
+        triton_config.cudagraph_dynamic_shape_warn_limit = n_graphs
+    compiled: Callable[[Tensor], Tensor] = torch.compile(padded, mode="reduce-overhead")
+    return compiled
