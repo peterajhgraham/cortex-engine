@@ -78,7 +78,7 @@ hypothesis. Quality: mypy, ruff, black, pre-commit.
 2. Write the tests first where possible, especially for kernels (correctness against the reference).
 3. Implement.
 4. Run the benchmarks and record the numbers in the relevant `benchmarks/` markdown.
-5. Record what was completed in `ROADMAP.md` "Status at a glance" and, for new numbers, in `BENCHMARKS.md`. The README's tone and structure stay as they are until the README step in `ROADMAP.md`; until then only fix facts and links in it.
+5. Record what was completed in `ROADMAP.md` "Status at a glance" and, for new numbers, in `BENCHMARKS.md`. The README is written for readers new to neuroscience and machine learning: explain a term where it first appears, and keep technical detail in the fold-out sections.
 6. Commit with a message that names the phase, e.g. `[phase-2] Triton fused tokenizer kernel`.
 
 ## Where to look when stuck
