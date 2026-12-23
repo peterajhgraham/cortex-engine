@@ -54,7 +54,12 @@ from cortex.serve.schemas import (
     StreamResponse,
 )
 from cortex.serve.tracing import configure_tracing, get_tracer, instrument_fastapi
-from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
+from cortex.serve.worker import (
+    CompileBuckets,
+    InferenceWorker,
+    load_model_with_protocol,
+    rebin_factor,
+)
 from cortex.utils.device import select_device
 from cortex.utils.logging import configure_logging, get_logger
 
@@ -80,6 +85,10 @@ class ServerSettings(BaseSettings):
     log_level: str = "INFO"
     input_bin_ms: int = 5  # width of a request time_bin; coarser checkpoints are re-binned
     use_kernels: bool = False  # fused Triton tokenizer; takes effect on CUDA only
+    # torch.compile(mode="reduce-overhead") over padded (batch, events) buckets, CUDA
+    # graphs on CUDA; warmup compiles every bucket. Not combinable with use_kernels.
+    compile: bool = False
+    compile_max_events: int = 2048  # largest event bucket; longer windows run eager
     otel_endpoint: str | None = None
 
 
@@ -124,7 +133,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     checkpoint = s.checkpoint or None
     model, config, protocol = load_model_with_protocol(config, checkpoint, device)
     time_rebin = rebin_factor(protocol, s.input_bin_ms)
-    worker = InferenceWorker(model, config, device, time_rebin=time_rebin)
+    buckets = CompileBuckets.up_to(s.max_batch, s.compile_max_events) if s.compile else None
+    worker = InferenceWorker(model, config, device, time_rebin=time_rebin, compile_buckets=buckets)
     await asyncio.to_thread(worker.warmup, s.warmup_iters)
 
     scheduler = Scheduler(
@@ -156,6 +166,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         model=s.model,
         weights=app.state.weights_source,
         use_kernels=config.use_kernels,
+        compile_buckets=buckets,
     )
 
     yield

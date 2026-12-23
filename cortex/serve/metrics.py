@@ -43,6 +43,11 @@ BATCH_SIZE = Histogram(
     "Size of each batch executed by the inference worker",
     buckets=(1, 2, 4, 8, 16, 32, 64),
 )
+# path="compiled": a bucketed torch.compile forward (CORTEX_COMPILE); path="eager"
+# otherwise, including batches too large for every bucket.
+FORWARD_PASSES = Counter(
+    "cortex_forward_passes_total", "Model forward passes by execution path", ["path"]
+)
 
 # Resources
 GPU_MEMORY_USED = Gauge("cortex_gpu_memory_used_bytes", "GPU memory allocated by tensors")
