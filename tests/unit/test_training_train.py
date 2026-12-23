@@ -488,10 +488,10 @@ def test_masked_spike_head_beats_the_bucket_marginal() -> None:
 def _selection_run(
     monkeypatch: pytest.MonkeyPatch,
     holdout_r2: list[float] | None,
-    val_r2: list[float],
+    val_r2: list[float] | None,
 ) -> tuple[Any, list[dict[str, torch.Tensor]]]:
     """Train 3 evals' worth of steps with scripted holdout / val R²; returns
-    (TrainResult, the model's state at each eval)."""
+    (TrainResult, the model's state at each eval). val_r2=None passes no val loader."""
     from cortex.training import train as train_mod
     from cortex.training.eval import EvalResults
 
@@ -500,11 +500,12 @@ def _selection_run(
     holdout = DataLoader(ds, batch_size=4, shuffle=False, collate_fn=collate_events)
     val = DataLoader(ds, batch_size=4, shuffle=False, collate_fn=collate_events)
     snapshots: list[dict[str, torch.Tensor]] = []
-    scores = {"holdout": iter(holdout_r2 or []), "val": iter(val_r2)}
+    scores = {"holdout": iter(holdout_r2 or []), "val": iter(val_r2 or [])}
+    snapshot_on = "val" if val_r2 is not None else "holdout"
 
     def scripted(model: torch.nn.Module, data: Any, device: torch.device) -> EvalResults:
         kind = "holdout" if data is holdout else "val"
-        if kind == "val":
+        if kind == snapshot_on:
             snapshots.append({k: v.detach().clone() for k, v in model.state_dict().items()})
         return EvalResults(r2_velocity=next(scores[kind]), mse_velocity=0.0, n_samples=1)
 
@@ -531,7 +532,7 @@ def _selection_run(
         optimizer=optimizer,
         scheduler=build_scheduler(optimizer, warmup_steps=1, max_steps=6),
         train_loader=loader,
-        val_loader=val,
+        val_loader=val if val_r2 is not None else None,
         cfg=cfg,  # type: ignore[arg-type]
         state=TrainState(step=0, epoch=0, best_holdout_r2=float("-inf")),
         device=torch.device("cpu"),
@@ -541,6 +542,19 @@ def _selection_run(
         keep_best_state=True,
     )
     return result, snapshots
+
+
+def test_loop_without_val_selects_on_the_holdout_and_reads_no_val(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # training.score_val=false: the scripted evaluate has no val score to give.
+    result, snapshots = _selection_run(monkeypatch, [0.1, 0.5, 0.3], None)
+    assert [e["r2_velocity"] for e in result.eval_log] == [None, None, None]
+    assert (result.best_step, result.best_holdout_r2) == (4, 0.5)
+    assert math.isnan(result.best_val_r2)
+    assert result.best_state is not None
+    for k, v in snapshots[1].items():
+        assert torch.equal(result.best_state[k], v), k
 
 
 def test_loop_selects_the_step_on_the_holdout_not_val(monkeypatch: pytest.MonkeyPatch) -> None:

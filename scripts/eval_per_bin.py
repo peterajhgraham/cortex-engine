@@ -29,6 +29,11 @@ Shares its helpers with eval_sliding_window / eval_ensemble (imported from
 this directory, which Python puts on sys.path when the script is run):
 
     python scripts/eval_per_bin.py --checkpoint a.pt ... --e20-checkpoint b.pt ...
+
+eval_sliding_window's --gru-variant / --extra-checkpoint add rows here too,
+with their sliding and per-bin differences against the committed row they
+would replace; the committed sliding rows must still reproduce exactly (pass
+--out elsewhere so the committed report is not overwritten).
 """
 
 from __future__ import annotations
@@ -88,8 +93,10 @@ def ci(d: np.ndarray, point: float) -> dict[str, float]:
 
 
 def check_sliding(models: dict[str, Any], protocol: dict[str, Any], hardware: str) -> None:
-    """Stop unless the recomputed sliding rows equal the committed report exactly."""
+    """Stop unless the recomputed sliding rows equal the committed report exactly
+    (extra rows, the ones with a "baseline", are not in it)."""
     committed = json.loads(SLIDING_JSON.read_text())
+    models = {n: m for n, m in models.items() if "baseline" not in m}
     ours = json.loads(json.dumps({"models": models, "protocol": protocol}))
     bad = [
         f"{name}.{k}"
@@ -173,6 +180,24 @@ def write_md(res: dict[str, Any], out: Path) -> None:
     pair_rows = [
         f"| {d['a']} − {d['b']} | {interval(d)} |" for d in res["onset_sliding_minus_trial_aligned"]
     ]
+    extra_rows = [
+        f"| {name} − {other} | {interval(m['sliding_this_minus'][other])} | "
+        f"{interval(m['per_bin']['this_minus'][other])} |"
+        for name, m in models.items()
+        if "baseline" in m
+        for other in [m["baseline"]] + [o for o in m["per_bin"]["this_minus"] if o != m["baseline"]]
+    ]
+    extra_md = (  # empty without extra rows, so the committed report is unchanged
+        ""
+        if not extra_rows
+        else f"""
+
+## Extra rows against the committed row they would replace, then every other row (val, mean of seeds)
+
+| Pair | Sliding [95% CI] | Per-bin pooled [95% CI] |
+|---|---|---|
+{chr(10).join(extra_rows)}"""
+    )
     curve_names = [n for n, m in models.items() if "per_bin" in m]
     bands = res["per_offset_bands"]
     band_rows = [
@@ -219,7 +244,7 @@ Holdout: whole-trial / per-bin R² per seed.
 
 | Model | Sliding | Per-bin pooled | Seeds (per-bin) | Cortex − model | Offset mean | Cortex − model | Holdout (whole / per-bin) |
 |---|---|---|---|---|---|---|---|
-{chr(10).join(main_rows)}
+{chr(10).join(main_rows)}{extra_md}
 
 ## At movement onset (trial-aligned targets, {p['n_val_trials']} trials)
 
@@ -388,6 +413,9 @@ def main() -> None:
             r, sl = runs[name], sliding_models[name]
             entry["sliding_r2"] = sl["r2"]
             entry["notes"] = sl["notes"]
+            if "baseline" in r:
+                entry["baseline"] = r["baseline"]
+                entry["sliding_this_minus"] = sl["this_minus"]
             pb = {
                 "r2": pb_point[name],
                 "r2_seeds": [r2_score(torch.from_numpy(y_pb), q) for q in pb_preds[name]],
@@ -402,11 +430,18 @@ def main() -> None:
                     curve_boot[reference] - curve_boot[name],
                     float(np.mean(curve[reference])) - pb["offset_mean_r2"],
                 )
+            if "baseline" in r:
+                pb["this_minus"] = {
+                    o: ci(pb_boot[name] - pb_boot[o], pb_point[name] - pb_point[o])
+                    for o in pb_point
+                    if o != name
+                }
             entry["per_bin"] = pb
             if "per_bin_holdout" in extra[name]:
+                is_cortex = "checkpoints" in r
                 seeds = (
                     range(args.seeds)
-                    if name != reference
+                    if not is_cortex
                     else [
                         int(json.loads(_train_json(c).read_text())["protocol"]["seed"])
                         for c in r["checkpoints"]
@@ -418,7 +453,7 @@ def main() -> None:
                 ]
                 entry["holdout_whole_trial_r2"] = (
                     r["holdout_r2"]
-                    if name != reference
+                    if not is_cortex
                     else [
                         json.loads(_train_json(c).read_text())["selected_holdout_r2"]
                         for c in r["checkpoints"]

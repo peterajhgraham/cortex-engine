@@ -7,6 +7,8 @@ non-I/O code path.
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 import pytest
 import torch
@@ -21,6 +23,7 @@ from cortex.data.nlb import (
     events_from_bin_matrix,
     onset_windows,
     sliding_windows,
+    training_segments,
 )
 
 
@@ -145,6 +148,83 @@ def test_sliding_windows_split_by_trial_and_keep_training_blind() -> None:
                         assert end <= a or start >= b
     # Val and holdout windows may look back into the previous trial.
     assert any(start < spans[k, 0] for start, _, k in w["val"])
+
+
+def _loader_windows(
+    monkeypatch: pytest.MonkeyPatch, session: SessionData, **data: object
+) -> dict[str, NLBDataset]:
+    """build_dataloaders' datasets on `session` for a data config with `data` overrides."""
+    from omegaconf import OmegaConf
+
+    from cortex.data import nlb
+
+    monkeypatch.setattr(nlb, "load_sessions", lambda *a, **k: [session])
+    cfg = OmegaConf.create(
+        {
+            "data_root": "unused",
+            "dandiset_id": "unused",
+            "bin_size_ms": 5,
+            "window_ms": 200,
+            "stride_ms": 50,
+            "max_neurons": 8,
+            "holdout_frac": 0.5,
+            "batch_size": 4,
+            **data,
+        }
+    )
+    loaders = nlb.build_dataloaders(cfg, seed=3)
+    assert loaders[1] is not None
+    return {
+        split: cast(NLBDataset, loader.dataset)
+        for split, loader in zip(("train", "holdout", "val"), loaders, strict=True)
+    }
+
+
+def test_train_stride_changes_train_windows_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    splits = ["train", "val"] * 6
+    session = _trial_session(splits)
+    spans = session.trial_spans
+    assert spans is not None
+    base = _loader_windows(monkeypatch, session)
+    default = _loader_windows(monkeypatch, session, train_stride_ms=None)
+    dense = _loader_windows(monkeypatch, session, train_stride_ms=5)
+    for split in ("train", "holdout", "val"):  # null is the default
+        assert default[split].windows == base[split].windows
+    for split in ("holdout", "val"):  # selection and scoring sets are unchanged
+        assert dense[split].windows == base[split].windows
+        np.testing.assert_array_equal(
+            dense[split].targets_normalized, base[split].targets_normalized
+        )
+    np.testing.assert_array_equal(dense["train"].behavior_std, base["train"].behavior_std)
+    train = set(dense["train"].windows)
+    assert set(base["train"].windows) < train
+    assert len(train) > 8 * len(base["train"].windows)  # ~10 phases per 50 ms
+    held = {k for _, k in base["holdout"].trial_ids}
+    blocked = [(a, b) for k, (a, b) in enumerate(spans) if k in held or splits[k] != "train"]
+    for _, start, end in dense["train"].windows:  # no input bin of a holdout or val trial
+        assert all(end <= a or start >= b for a, b in blocked)
+
+
+def test_training_segments_avoid_holdout_and_val_trials() -> None:
+    splits = ["train", "train", "val", "train"] * 3
+    session = _trial_session(splits)
+    spans = session.trial_spans
+    assert spans is not None
+    length, kw = 150, {"holdout_frac": 0.25, "holdout_seed": 1}
+    starts, train_bin = training_segments(session, length, **kw)
+    held = {k for *_, k in sliding_windows(session, 40, 5, **kw)["holdout"]}
+    assert held
+    T = len(session.bin_counts)
+    blocked = np.zeros(T, dtype=bool)
+    expected_train = np.zeros(T, dtype=bool)
+    for k, (a, b) in enumerate(spans):
+        if k in held or splits[k] != "train":
+            blocked[a:b] = True
+        else:
+            expected_train[a:b] = True
+    clean = [s for s in range(T - length + 1) if not blocked[s : s + length].any()]
+    assert starts.tolist() == clean  # every clean start, and only those
+    np.testing.assert_array_equal(train_bin, expected_train)  # gaps and held trials: no targets
 
 
 def _onset_session(splits: list[str], onset_in_trial: int = 120) -> SessionData:

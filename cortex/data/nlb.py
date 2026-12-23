@@ -341,6 +341,36 @@ def onset_windows(
     return out
 
 
+def training_segments(
+    session: SessionData,
+    length_bins: int,
+    fractions: tuple[float, float, float] = (0.8, 0.1, 0.1),
+    holdout_frac: float = 0.0,
+    holdout_seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Training segments for a streaming (per-step) decoder: (starts, train_bin).
+
+    `starts` are the first bins of every `length_bins` span of the recording
+    that touches no holdout, val or test trial (the rule of sliding train
+    windows, with the same holdout draw); `train_bin` (T,) marks the bins of
+    train trials, the only bins whose velocity may be a target. Inter-trial
+    bins can be input context but are never targets.
+    """
+    spans, labels = _split_labels(session, fractions, holdout_frac, holdout_seed)
+    T = len(session.bin_counts)
+    train_bin = np.zeros(T, dtype=bool)
+    blocked = []
+    for (a, b), label in zip(spans, labels, strict=True):
+        a, b = max(int(a), 0), min(int(b), T)
+        if label == "train":
+            train_bin[a:b] = True
+        else:
+            blocked.append((a, b))
+    n_blocked = _covered_prefix(blocked, T)
+    starts = np.arange(max(T - length_bins + 1, 0), dtype=np.int64)
+    return starts[n_blocked[starts + length_bins] == n_blocked[starts]], train_bin
+
+
 class NLBDataset(Dataset[Sample]):
     """Sliding windows over in-memory sessions (see load_sessions and sliding_windows).
 
@@ -754,15 +784,22 @@ def build_dataloaders(
     The holdout is `cfg.holdout_frac` of the train trials, drawn with `seed`
     (None when that is no trial); the training loop selects its checkpoint on
     it. Train uses a DistributedSampler under torch.distributed.
+
+    `cfg.train_stride_ms` (null = `stride_ms`) strides the train windows only,
+    e.g. 5 ms for ten phase-shifted windows per 50 ms; holdout and val keep
+    `stride_ms`, so selection and scoring see the same windows either way.
+    The holdout draw and the z-score statistics do not depend on the stride,
+    and each train window is still dropped if it touches a holdout or val trial.
     """
     sessions = load_sessions(Path(cfg.data_root), cfg.dandiset_id, cfg.bin_size_ms, cfg.max_neurons)
+    train_stride_ms = cfg.get("train_stride_ms") or cfg.stride_ms
     train_ds, holdout_ds, val_ds = (
         NLBDataset(
             sessions,
             split,
             cfg.bin_size_ms,
             cfg.window_ms,
-            cfg.stride_ms,
+            train_stride_ms if split == "train" else cfg.stride_ms,
             cfg.max_neurons,
             holdout_frac=cfg.get("holdout_frac", 0.0),
             holdout_seed=seed,

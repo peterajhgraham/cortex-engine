@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-22",
+  "hardware": "cpu (Apple M4 Pro, 5 threads)",
+  "torch": "2.16.0",
+  "threads": 5,
+  "n_boot": 2000,
+  "no_val_read": true,
+  "gru_variants": {
+    "uni": "GRU, unidirectional",
+    "stream": "GRU, streaming per-step loss",
+    "stride5": "GRU, 5 ms train stride"
+  },
+  "compute": "matched quantity: GRU cell evaluations in training (one per sample, 50 ms step, layer and direction); G0 = 10 epochs x train windows x 12 steps x 2 layers x 2 directions; G2 gets round(G0 / (32 segments x 64 steps x 2 layers)) steps; G3 G0's optimizer steps and samples; measured CPU and wall seconds of each fit (training plus its 10 holdout evals) reported alongside",
+  "rules": "\n- GRU: an arm replaces G0 iff every arm seed beats every G0 seed on the\n  whole-trial holdout and the paired 95% trial-bootstrap interval of the\n  difference of seed means excludes 0. Among passing arms the highest mean wins.\n- Cortex: C1 seeds 1 and 2 are trained only if C1 seed 0 beats C0 seed 0 on its\n  whole-trial holdout (a necessary condition of the rule). C1 replaces C0 iff\n  C1 seed s beats C0 seed s for every s and the paired interval excludes 0:\n  each seed's holdout trials are resampled independently, and the difference\n  is the mean over seeds of the per-seed differences.\n\n",
+  "holdout": "seed s scored on its own draw s",
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "rows": {
+    "C0": {
+      "checkpoints": [
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed0_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed1_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_sliding_seed2_final.pt"
+      ],
+      "train_stride_ms": [
+        50,
+        50,
+        50
+      ],
+      "whole_trial": [
+        0.8832451940262985,
+        0.8846422649662824,
+        0.8853144224944007
+      ],
+      "per_bin": [
+        0.8866543863620104,
+        0.8878219082440475,
+        0.8891346921696737
+      ]
+    },
+    "C1": {
+      "checkpoints": [
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed1_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed2_final.pt"
+      ],
+      "train_stride_ms": [
+        5,
+        5,
+        5
+      ],
+      "whole_trial": [
+        0.8842132822296994,
+        0.8897927792589726,
+        0.8909219524700147
+      ],
+      "per_bin": [
+        0.8894626622276194,
+        0.896103775847594,
+        0.8942750224499146
+      ]
+    }
+  },
+  "whole_trial_C1_minus_C0": {
+    "point": 0.003908710823901688,
+    "lo": 0.0008980577170741586,
+    "hi": 0.0069613032843344105,
+    "seeds": [
+      0.0009680882034008853,
+      0.0051505142926902,
+      0.0056075299756139785
+    ]
+  },
+  "per_bin_C1_minus_C0": {
+    "point": 0.005410157916465486,
+    "lo": 0.002556515887375314,
+    "hi": 0.008344352403976319,
+    "seeds": [
+      0.0028082758656089446,
+      0.008281867603546544,
+      0.005140330280240968
+    ]
+  },
+  "seed0_screen_passes": true,
+  "passes_rule": true
+}

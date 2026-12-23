@@ -38,9 +38,15 @@ import torch
 from eval_sliding_window import trial_bootstrap
 from torch import Tensor, nn
 
-from cortex.data.nlb import NLBDataset, holdout_trials, load_sessions, rebin
+from cortex.data.nlb import NLBDataset, load_sessions, rebin
 from cortex.models.config import CORTEX_S
-from cortex.training.baselines import dense_loader, dense_windows
+from cortex.training.baselines import (
+    CausalGRU,
+    StreamingSegments,
+    dense_loader,
+    dense_windows,
+    fit_steps_on_holdout,
+)
 from cortex.training.eval import r2_score
 from cortex.utils.device import hardware_name
 from cortex.utils.logging import configure_logging, get_logger
@@ -52,20 +58,6 @@ BIN_MS, TOKEN = 5, 10  # native bin; 50 ms input bins = 10 native bins
 WINDOW = 120  # 600 ms in native bins
 OFFSETS_MS = list(range(-250, 450, BIN_MS))
 OUT = Path("benchmarks/training/experiments/history_probe.json")
-
-
-class CausalGRU(nn.Module):
-    """Unidirectional GRU with a readout at every step: output g sees inputs <= g."""
-
-    def __init__(self, n_neurons: int, hidden: int = 128, layers: int = 2) -> None:
-        super().__init__()
-        self.gru = nn.GRU(n_neurons, hidden, layers, batch_first=True, dropout=0.1)
-        self.head = nn.Linear(hidden, 2)
-
-    def forward(self, x: Tensor) -> Tensor:
-        """(B, T, N) -> (B, T, 2)"""
-        out: Tensor = self.head(self.gru(x)[0])
-        return out
 
 
 @torch.no_grad()
@@ -138,37 +130,21 @@ def train_windowed(
 
 
 def train_streaming(
-    counts: np.ndarray,
-    target: np.ndarray,
-    target_ok: np.ndarray,
-    starts: np.ndarray,
-    steps: int,
-    seg_steps: int,
-    seed: int,
-    evaluate: Any,
-    eval_every: int,
+    segments: StreamingSegments, steps: int, seed: int, evaluate: Any, eval_every: int
 ) -> tuple[CausalGRU, list[float]]:
+    """Budget fixed in advance, last step reported (no selection)."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    model = CausalGRU(counts.shape[1])
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    length = seg_steps * TOKEN
-    last = np.arange(seg_steps) * TOKEN + TOKEN - 1  # target bin of each step, segment-relative
-    curve = []
-    for step in range(steps):
-        model.train()
-        s = rng.choice(starts, size=32)
-        x = np.stack([rebin(counts[a : a + length], TOKEN) for a in s]).astype(np.float32)
-        idx = s[:, None] + last[None, :]
-        y, ok = torch.from_numpy(target[idx]), torch.from_numpy(target_ok[idx])
-        err = (model(torch.from_numpy(x)) - y) ** 2
-        loss = err[ok].mean()
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
-        if (step + 1) % eval_every == 0:
-            curve.append(evaluate(model))
-            log.info("streaming_step", seed=seed, step=step + 1, holdout_per_bin_r2=curve[-1])
+    model = CausalGRU(segments.counts.shape[1])
+    model, _, _, curve = fit_steps_on_holdout(
+        model,
+        lambda: segments.sample(rng, 32),
+        evaluate,
+        lr=1e-3,
+        steps=steps,
+        eval_every=eval_every,
+        select_best=False,
+    )
     return model, curve
 
 
@@ -208,25 +184,12 @@ def main() -> None:
     # Streaming training data: z-scored velocity (train-trial statistics, as
     # every NLBDataset), targets only in train trials, starts only where the
     # whole segment avoids holdout / val / test trials.
-    spans, splits = session.trial_spans, session.trial_splits
-    assert spans is not None and splits is not None
-    T = len(session.bin_counts)
-    held = holdout_trials(np.flatnonzero(splits == "train").tolist(), 0, 0.1)
-    blocked_bin = np.zeros(T, bool)
-    train_bin = np.zeros(T, bool)
-    for k, (a, b) in enumerate(spans):
-        if splits[k] == "train" and k not in held:
-            train_bin[a:b] = True
-        else:
-            blocked_bin[a:b] = True
-    assert not (train_bin & blocked_bin).any()
-    target = ((session.behavior - train.behavior_mean) / train.behavior_std).astype(np.float32)
-    target_ok = train_bin[:, None] & np.isfinite(target)
-    target = np.nan_to_num(target)
+    spans = session.trial_spans
+    assert spans is not None
+    segments = StreamingSegments.from_session(
+        session, train.behavior_mean, train.behavior_std, args.segment_steps, TOKEN, **common
+    )
     length = args.segment_steps * TOKEN
-    n_blocked = np.concatenate([[0], np.cumsum(blocked_bin)])
-    starts = np.arange(T - length + 1)
-    starts = starts[n_blocked[starts + length] == n_blocked[starts]]
 
     trial_start = {int(k): int(spans[k, 0]) for k in np.unique(trials_ho)}
     wins = [(a, b, k) for (_, a, b), (_, k) in zip(hold.windows, hold.trial_ids, strict=True)]
@@ -263,12 +226,8 @@ def main() -> None:
         curves["windowed"].append(curve)
         t1 = time.time()
         model, curve = train_streaming(
-            session.bin_counts,
-            target,
-            target_ok,
-            starts,
+            segments,
             args.streaming_steps,
-            args.segment_steps,
             seed,
             lambda m: r2(from_start.predict(m, len(hold))),
             max(1, args.streaming_steps // 8),
@@ -317,7 +276,7 @@ def main() -> None:
                 f"{args.streaming_steps} steps of 32 segments x {args.segment_steps} steps "
                 f"({length * BIN_MS} ms), random clean starts, loss at every step"
             ),
-            "n_streaming_starts": len(starts),
+            "n_streaming_starts": len(segments.starts),
             "reported": "last epoch / step, no selection; no val target read",
             "decision_rule": (
                 "gain beyond seed noise iff every streaming seed beats every windowed seed "
