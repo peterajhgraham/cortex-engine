@@ -173,7 +173,8 @@ x86 ones (val 0.7069 / 0.7077 / 0.6927, `trial_aligned_causal.json`).
 | 1 | [sm5snx48](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine/runs/sm5snx48) | 1,000 | 0.686 | 0.708 |
 | 2 | [8iq5mmhf](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine/runs/8iq5mmhf) | 750 | 0.733 | 0.699 |
 
-Project: [pajhg-me/cortex-engine](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine).
+Project: [pajhg-me/cortex-engine](https://forge.coreweave.com/wandb/pajhg-me/cortex-engine)
+(private; the links open only for the project owner).
 
 ## Cortex-M
 

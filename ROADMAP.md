@@ -7,7 +7,7 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** the README in Peter's voice (step 6), then the A10 session (step 7).
+**Next:** the A10 session (step 7).
 Steps 1, 1b and 2 are done, including the dense-training follow-up
 ([report](benchmarks/training/dense_training.md)). A 5 ms train stride at the
 same compute is now the sliding recipe. Cortex reaches 0.897 per-bin (0.892
@@ -45,15 +45,14 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    (316 MB compressed), CUDA 9.5 GB (3.29 GB) ([runbook](docs/runbook.md#image-sizes)).
 5. ~~W&B run links, on the Mac~~: done. Three e20 seeds logged
    ([links](benchmarks/training/results.md#wb-runs)).
-6. README in Peter's voice as a computational neuroscience researcher (he gives
-   his website URL). README tone stays as it is until this step.
+6. ~~README in Peter's voice as a computational neuroscience researcher~~: done
+   (#42). Science first, then the engineering; the hero figure is the
+   per-bin result with paired intervals. No website link.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#40, W&B run links, and #41, dense training at matched compute, merged)
-
-| PR | What | Blocks |
-|---|---|---|
-| #43 | Real INT8 GEMM (item 6) and a bucketed `torch.compile` serving path (item 4), both opt-in, with their A10 commands (session steps 5b and 8); the A10 list is now complete | the A10 session |
+**In flight (open PRs):** none. Last merged: #42 (README, step 6) and #43 (opt-in INT8
+GEMM, item 6, and bucketed `torch.compile` serving, item 4, with their A10 commands,
+session steps 8 and 5b; the A10 list is now complete).
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
