@@ -49,7 +49,11 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none (#40, W&B run links, and #41, dense training at matched compute, merged).
+**In flight (open PRs)** (#40, W&B run links, and #41, dense training at matched compute, merged)
+
+| PR | What | Blocks |
+|---|---|---|
+| #43 | Real INT8 GEMM (item 6) and a bucketed `torch.compile` serving path (item 4), both opt-in, with their A10 commands (session steps 5b and 8); the A10 list is now complete | the A10 session |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -159,6 +163,28 @@ until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
 } 2>&1 | tee benchmarks/serving/a10/cold_start.txt
 kill $SERVER
 
+# 5b. Batch-1 and c=8 latency, eager vs torch.compile(mode="reduce-overhead") with padded
+#     (batch, events) buckets and CUDA graphs (item 4). Pairs run back to back;
+#     forward_passes in each .json must show "eager": 0 for the compiled runs.
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c1_eager.md
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
+    --compile --output benchmarks/serving/a10/cortex_s_c1_compiled.md
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
+    --output benchmarks/serving/a10/cortex_s_c8_eager.md
+python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
+    --compile --output benchmarks/serving/a10/cortex_s_c8_compiled.md
+# Server with CORTEX_COMPILE: startup time (compile warmup of every bucket) and no eager fallback
+CORTEX_DEVICE=cuda CORTEX_MODEL=s CORTEX_CHECKPOINT=$CKPT CORTEX_COMPILE=1 \
+    uvicorn cortex.serve.app:app --port 8080 > benchmarks/serving/a10/compile_server.log 2>&1 & SERVER=$!
+until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
+{ nvidia-smi -L
+  grep worker_compile_warmup_complete benchmarks/serving/a10/compile_server.log
+  python scripts/load_test.py --url http://localhost:8080 --requests 200 --concurrency 1
+  curl -s localhost:8080/metrics/ | grep -E '^cortex_forward_passes_total'
+} 2>&1 | tee benchmarks/serving/a10/compile_server.txt
+kill $SERVER
+
 # 6. First CUDA section profile, written beside (not over) the MPS baseline_report.md
 python scripts/profile_inference.py --device cuda --out-dir benchmarks/profiling/cuda
 
@@ -171,7 +197,14 @@ docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . \
     && docker images cortex-engine:cuda --format '{{.Size}}' | tee -a benchmarks/serving/a10/gpu.txt
 docker rm -f ce
 
-# 8. Cortex-M, never trained (Phase 1: all three sizes train to convergence).
+# 8. Real INT8 GEMM (item 6): torch._int_mm vs fp32 / bf16 / dequant / fake-quant at serving
+#    shapes (Cortex-S and the shipped Cortex-XS, batch 1-32, 256 events); records the GPU name.
+mkdir -p benchmarks/quantization/a10
+python scripts/bench_int8_gemm.py --device cuda \
+    --models $CKPT benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt --whole-model $CKPT \
+    --out benchmarks/quantization/a10/int8_gemm.md
+
+# 9. Cortex-M, never trained (Phase 1: all three sizes train to convergence).
 #    DEVICE=cuda trains in bf16 autocast (fp32 weights and optimizer; BF16= for fp32).
 #    First a 20-step bf16 smoke run, and a check that its JSON says so:
 python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --per-dim-readout \
@@ -189,11 +222,6 @@ git commit -m "[a10] GPU session results" && git push -u origin a10-session
 Back on the Mac, after merging the session branch: `make eval` scores Cortex-M with
 the other checkpoints on CPU. Running `make eval` on the A10 would overwrite the CPU
 reference report, and every accuracy number so far comes from CPU.
-
-Not yet runnable; each one's command lands with the PR that writes its code:
-
-- Batch-1 latency with CUDA graphs / `torch.compile(mode="reduce-overhead")` (item 4).
-- Real INT8 GEMM speed and memory (item 6).
 
 Optional, only if every accuracy number should come from one machine: rerun the
 decoding baselines and Cortex on the A10 with
@@ -266,14 +294,19 @@ Open:
 
 At serving shapes, launch overhead rather than FLOPs is the cost, which is why every
 Triton kernel loses to vendor libraries there. Try `torch.compile(mode="reduce-overhead")` /
-CUDA graphs with bucketed event counts before writing more kernels. A pipelined
-scheduler (form batch N+1 while batch N runs) would give the CUDA streams something to overlap.
+CUDA graphs with bucketed event counts before writing more kernels. Code: opt-in
+`CORTEX_COMPILE` / `load_test.py --compile` (#43); measured in the A10 session,
+step 5b. A pipelined scheduler (form batch N+1 while batch N runs) would give the
+CUDA streams something to overlap.
 
 ## 6. True INT8 matmul
 
 W8A8 accuracy is now measurable through fake-quantization
 ([results](benchmarks/quantization/results.md)). An INT8 GEMM (Triton or
-`torch._int_mm`) would turn that into actual speed and memory wins.
+`torch._int_mm`) would turn that into actual speed and memory wins. Code: opt-in
+`convert_model(..., int8_gemm=True)`, `eval_quantization.py --int8-gemm` and
+`scripts/bench_int8_gemm.py` (#43). Val R² on CPU matches fake-quant (Cortex-XS
+0.7072, Cortex-S 0.6317); speed and memory are measured in the A10 session, step 8.
 
 ## 7. GPU CI
 
