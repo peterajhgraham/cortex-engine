@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 192" width="880" height="192" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>From brain cells to a predicted hand movement</title>
+<rect x="1.5" y="2" width="190" height="188" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5" />
+<line x1="46.5" y1="35" x2="146.5" y2="35" stroke="#d1d9e0" stroke-width="1" stroke-linecap="round" />
+<line x1="49.5" y1="25" x2="49.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="58.5" y1="25" x2="58.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="80.5" y1="25" x2="80.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="85.5" y1="25" x2="85.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="107.5" y1="25" x2="107.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="129.5" y1="25" x2="129.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="134.5" y1="25" x2="134.5" y2="34" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="46.5" y1="51" x2="146.5" y2="51" stroke="#d1d9e0" stroke-width="1" stroke-linecap="round" />
+<line x1="54.5" y1="41" x2="54.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="73.5" y1="41" x2="73.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="93.5" y1="41" x2="93.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="98.5" y1="41" x2="98.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="103.5" y1="41" x2="103.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="141.5" y1="41" x2="141.5" y2="50" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="46.5" y1="67" x2="146.5" y2="67" stroke="#d1d9e0" stroke-width="1" stroke-linecap="round" />
+<line x1="63.5" y1="57" x2="63.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="68.5" y1="57" x2="68.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="89.5" y1="57" x2="89.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="115.5" y1="57" x2="115.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="120.5" y1="57" x2="120.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="125.5" y1="57" x2="125.5" y2="66" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="46.5" y1="83" x2="146.5" y2="83" stroke="#d1d9e0" stroke-width="1" stroke-linecap="round" />
+<line x1="51.5" y1="73" x2="51.5" y2="82" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="82.5" y1="73" x2="82.5" y2="82" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="110.5" y1="73" x2="110.5" y2="82" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="137.5" y1="73" x2="137.5" y2="82" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<line x1="142.5" y1="73" x2="142.5" y2="82" stroke="#257de0" stroke-width="2.25" stroke-linecap="round" />
+<text x="96.5" y="121" fill="#1f2328" font-size="17" font-weight="600" text-anchor="middle">Brain cells fire</text>
+<text x="96.5" y="146" fill="#59636e" font-size="14.5" text-anchor="middle">recorded by</text>
+<text x="96.5" y="166" fill="#59636e" font-size="14.5" text-anchor="middle">electrodes</text>
+<rect x="230.5" y="2" width="190" height="188" rx="14" fill="#fff3ec" stroke="#f47230" stroke-width="1.5" />
+<path d="M279.5 32C325.5 32 330.5 33 351.5 33" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M279.5 32C325.5 32 330.5 61 351.5 61" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M287.5 48C325.5 48 330.5 47 351.5 47" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M287.5 48C325.5 48 330.5 75 351.5 75" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M277.5 62C325.5 62 330.5 61 351.5 61" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M277.5 62C325.5 62 330.5 33 351.5 33" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M289.5 76C325.5 76 330.5 75 351.5 75" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M289.5 76C325.5 76 330.5 47 351.5 47" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M297.5 36C325.5 36 330.5 33 351.5 33" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M297.5 36C325.5 36 330.5 61 351.5 61" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M301.5 62C325.5 62 330.5 47 351.5 47" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M301.5 62C325.5 62 330.5 75 351.5 75" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M280.5 46C325.5 46 330.5 61 351.5 61" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M280.5 46C325.5 46 330.5 33 351.5 33" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M295.5 81C325.5 81 330.5 75 351.5 75" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<path d="M295.5 81C325.5 81 330.5 47 351.5 47" fill="none" stroke="#f47230" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+<circle cx="279.5" cy="32" r="3" fill="#257de0" />
+<circle cx="287.5" cy="48" r="3" fill="#257de0" />
+<circle cx="277.5" cy="62" r="3" fill="#257de0" />
+<circle cx="289.5" cy="76" r="3" fill="#257de0" />
+<circle cx="297.5" cy="36" r="3" fill="#257de0" />
+<circle cx="301.5" cy="62" r="3" fill="#257de0" />
+<circle cx="280.5" cy="46" r="3" fill="#257de0" />
+<circle cx="295.5" cy="81" r="3" fill="#257de0" />
+<rect x="352.5" y="28" width="18" height="10" rx="3" fill="#f47230" stroke="#f47230" stroke-width="1.5" />
+<rect x="352.5" y="42" width="18" height="10" rx="3" fill="#f47230" stroke="#f47230" stroke-width="1.5" />
+<rect x="352.5" y="56" width="18" height="10" rx="3" fill="#f47230" stroke="#f47230" stroke-width="1.5" />
+<rect x="352.5" y="70" width="18" height="10" rx="3" fill="#f47230" stroke="#f47230" stroke-width="1.5" />
+<text x="325.5" y="121" fill="#1f2328" font-size="17" font-weight="600" text-anchor="middle">Cortex-Engine</text>
+<text x="325.5" y="146" fill="#59636e" font-size="14.5" text-anchor="middle">reads the last</text>
+<text x="325.5" y="166" fill="#59636e" font-size="14.5" text-anchor="middle">0.6 seconds</text>
+<line x1="198.5" y1="96" x2="222.5" y2="96" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" />
+<path d="M216.9 91.8L222.5 96L216.9 100.2" fill="none" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="459.5" y="2" width="190" height="188" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5" />
+<path d="M510.5 76C520.5 42 540.5 78 554.5 58" fill="none" stroke="#818b98" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="0.1 6"/>
+<circle cx="554.5" cy="58" r="9" fill="#f47230" opacity="0.2"/>
+<circle cx="554.5" cy="58" r="4.5" fill="#f47230" />
+<line x1="559.5" y1="54" x2="594.5" y2="30" stroke="#f47230" stroke-width="1.75" stroke-linecap="round" />
+<path d="M587.5 29.7L594.5 30L592.3 36.6" fill="none" stroke="#f47230" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+<text x="554.5" y="121" fill="#1f2328" font-size="17" font-weight="600" text-anchor="middle">Prediction</text>
+<text x="554.5" y="146" fill="#59636e" font-size="14.5" text-anchor="middle">how fast the hand</text>
+<text x="554.5" y="166" fill="#59636e" font-size="14.5" text-anchor="middle">moves, and which way</text>
+<line x1="427.5" y1="96" x2="451.5" y2="96" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" />
+<path d="M445.9 91.8L451.5 96L445.9 100.2" fill="none" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="688.5" y="2" width="190" height="188" rx="14" fill="none" stroke="#818b98" stroke-width="1.5" stroke-dasharray="5 5"/>
+<path d="M741.5 39v26l7 -6.5l4.5 10.5l5 -2.2l-4.5 -10.3h9.5z" fill="#59636e" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M795.5 74L791.5 48L815.5 36" fill="none" stroke="#59636e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+<line x1="784.5" y1="79" x2="806.5" y2="79" stroke="#59636e" stroke-width="4" stroke-linecap="round" />
+<path d="M827.5 30L819.5 31L815.5 36L820.5 42L828.5 41" fill="none" stroke="#59636e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<circle cx="795.5" cy="74" r="3.5" fill="#f6f8fa" stroke="#59636e" stroke-width="2"/>
+<circle cx="791.5" cy="48" r="3.5" fill="#f6f8fa" stroke="#59636e" stroke-width="2"/>
+<text x="783.5" y="121" fill="#1f2328" font-size="17" font-weight="600" text-anchor="middle">What it could drive</text>
+<text x="783.5" y="146" fill="#59636e" font-size="14.5" text-anchor="middle">a cursor or</text>
+<text x="783.5" y="166" fill="#59636e" font-size="14.5" text-anchor="middle">a robotic arm</text>
+<line x1="656.5" y1="96" x2="680.5" y2="96" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" />
+<path d="M674.9 91.8L680.5 96L674.9 100.2" fill="none" stroke="#818b98" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

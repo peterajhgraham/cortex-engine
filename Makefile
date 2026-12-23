@@ -41,7 +41,7 @@ help:
 	@echo "    bench-serving-http  k6 against a running server (CORTEX_BASE=http://localhost:8080)"
 	@echo "    bench-quant    INT8 R² on a trained checkpoint, one report per checkpoint (CKPT=path)"
 	@echo "    verify-serving Serving R² on MC_Maze val matches the offline eval (CKPT=e20 seed 0)"
-	@echo "    figures        Render the README hero figure from the eval JSON"
+	@echo "    figures        Render the README hero figure (from the eval JSON) and flowcharts"
 	@echo ""
 	@echo "  Serving:"
 	@echo "    demo           Start server, send REST + WebSocket requests, stop"
@@ -218,6 +218,7 @@ verify-serving:
 # Hero figure: every point is read from the per-bin eval JSON written by `make eval-dense`.
 figures:
 	python scripts/render_hero_figure.py
+	python scripts/render_diagrams.py
 
 demo:
 	python scripts/demo.py
