@@ -607,6 +607,49 @@ Optional C2, **not compute-matched**: C1's recipe for 24,000 steps, seed 0
 only, holdout only (never scored on val, not adopted). Holdout 0.8855 at step
 15,000, against C1's 0.8842. That is a single seed and within seed noise.
 
+## Longer spike history for Cortex (2026-12-23, CPU)
+
+The history probe found nothing to gain from more than 600 ms for a GRU. This is
+the same question for Cortex: H1 is C1 (`make train-sliding`) with a 1,200 ms
+window (`data.window_ms=1200`, 24 token bins instead of 12). Everything else is
+C1's: model, 12,000 steps × 128 samples, 5 ms train stride. Target onset comes
+about 1 s before movement onset, so the longer window often contains the
+response to it at movement onset. Raw numbers:
+[`long_history_cortex_holdout.json`](long_history_cortex_holdout.json), training
+logs `cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed{0,1,2}_train.json`.
+Apple M4 Pro, 5 threads, torch 2.16.
+
+Fixed before any run: H1 replaces C1 only if every seed beats its C1 seed on the
+whole-trial holdout and the paired 95% interval excludes 0 (the C1 rule). Val is
+read only if H1 passes. All three seeds were trained, with no seed-0 screen.
+
+The runs are matched in samples, not in compute: each window holds about twice
+the spike tokens. H1 has ~7% fewer distinct train windows (805,237 against
+865,837 for seed 0), because a longer window touches a holdout or val trial more
+often. Both models are scored on identical targets: every whole-trial holdout
+target, and the per-bin ones whose 1,200 ms window fits inside the trial (96–98%).
+
+| Holdout R² | Seed 0 | Seed 1 | Seed 2 | H1 − C1, mean [95% CI] |
+|---|---|---|---|---|
+| C1, 600 ms, whole-trial | 0.8842 | 0.8898 | 0.8909 | — |
+| H1, 1,200 ms, whole-trial | 0.8881 | 0.8900 | 0.8925 | +0.0019 [−0.0016, +0.0052] |
+| C1, per-bin (logged only) | 0.8896 | 0.8960 | 0.8944 | — |
+| H1, per-bin (logged only) | 0.8933 | 0.8950 | 0.8959 | +0.0014 [−0.0020, +0.0048] |
+
+**H1 does not pass.** Every seed is above its C1 seed, seed 1 by only 0.0002, but
+the interval contains 0. A gain, if there is one, is too small to resolve on
+these holdouts. C1 stays the recipe, and H1 was never scored on val.
+
+Reproduce with the `train-sliding` command plus `data.window_ms=1200` and an
+`experiment_name` of its own (24–34 min per seed), then:
+
+```bash
+python scripts/screen_dense_training.py cortex --names C1 H1 --threads 5 \
+  --out benchmarks/training/experiments/long_history_cortex_holdout.json \
+  $(for s in 0 1 2; do echo --baseline benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed${s}_final.pt \
+    --arm checkpoints/sliding/cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed${s}/selected.pt; done)
+```
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

@@ -23,7 +23,7 @@ help:
 	@echo ""
 	@echo "  Data + training (DEVICE=cpu unless overridden):"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (216 MB)"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (245 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
 	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output;"
 	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"

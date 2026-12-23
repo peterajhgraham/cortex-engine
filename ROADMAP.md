@@ -35,8 +35,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    gave +0.004 [−0.004, +0.014]. For Cortex, a 5 ms train stride at the same
    samples won on all three holdouts and is now `make train-sliding`. On val
    it scores +0.006 [+0.004, +0.008] over the old recipe and halves the GRU
-   gap (per-bin −0.006 [−0.010, −0.002]). The long-context Cortex step and
-   the per-step Cortex readout (D1, no cheaper per target) were not started.
+   gap (per-bin −0.006 [−0.010, −0.002]). Doubling Cortex's history to 1,200 ms
+   did not pass on the holdout (+0.002 [−0.002, +0.005],
+   [log](benchmarks/training/experiments/README.md#longer-spike-history-for-cortex-2026-12-23-cpu)).
+   The per-step Cortex readout (D1, no cheaper per target) was not started.
 3. ~~Optional: multi-session Tiers B and C~~: not run (2026-12-22). Tier A gave no
    gain, Tiers B and C need a GPU for the pretraining and 7.5–20 GB of downloads.
    Revisit only if a GPU result makes multi-session the next lever.
@@ -50,9 +52,12 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    per-bin result with paired intervals. No website link.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs):** none. Last merged: #42 (README, step 6) and #43 (opt-in INT8
-GEMM, item 6, and bucketed `torch.compile` serving, item 4, with their A10 commands,
-session steps 8 and 5b; the A10 list is now complete).
+**In flight (open PRs)** (#42, README, and #43, opt-in INT8 GEMM and bucketed
+`torch.compile` serving with their A10 commands, merged)
+
+| PR | What | Blocks |
+|---|---|---|
+| #44 | Longer spike history for Cortex (item 2): does not pass on the holdout, recipe unchanged. The A10 list overlaps its untimed setup work | the A10 session |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -90,17 +95,23 @@ measured against SDPA / cuBLAS on an A10 in 2026-05, on older code, and only the
 "27×" headline (against an eager reference) is superseded; the rerun refreshes them
 and fills `sdpa_masked_ms`.
 
-The session, top to bottom (the box needs git-lfs, Python 3.12, docker with
-nvidia-container-toolkit, a driver for CUDA 13, and push access to the repo):
+The session, top to bottom, on one box: a full VM (step 7 needs docker) with one A10
+(not the A10G, a different card), git-lfs, Python 3.12, docker with
+nvidia-container-toolkit, a driver for CUDA 13, and push access to the repo.
+The box bills by the hour, so the untimed work overlaps: the downloads and the
+image build start together, and the correctness tests run while the image builds.
+Steps 2–6 and 8 are timed and run alone, with nothing else on the GPU or the CPU.
 
 ```bash
 # Setup
 git lfs install                        # before the clone, so the new Cortex-M weights are stored in LFS
 git clone https://github.com/peterajhgraham/cortex-engine.git && cd cortex-engine
-make checkpoints                       # trained weights from git-lfs; the load tests serve Cortex-S
+make checkpoints > /tmp/checkpoints.log 2>&1 & LFS=$!   # trained weights from git-lfs; the load tests serve Cortex-S
+docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . > /tmp/docker_build.log 2>&1 & IMAGE=$!   # for step 7
 python3.12 -m venv .venv && . .venv/bin/activate     # constraints.txt pins wheels for Python 3.12
 pip install -c constraints.txt -e ".[dev,train]"     # the committed runs' versions; torch is the CUDA build here
 make data                              # MC_Maze, ~690 MB; Cortex-M training needs it
+wait $LFS && echo "checkpoints ok" || tail /tmp/checkpoints.log     # before any other git command: both write the index
 git config user.name "Peter Alexander 捷虎 Graham" && git config user.email peterajhgraham@gmail.com
 git switch -c a10-session
 mkdir -p benchmarks/serving/a10
@@ -122,6 +133,9 @@ python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --p
 # use_kernels: training takes the differentiable PyTorch path (embeddings get gradients),
 # inference takes the fused kernel with the same output:
 python -c "import torch; from cortex.models import CortexModel; from cortex.models.config import CORTEX_XS; m = CortexModel(CORTEX_XS.model_copy(update={'use_kernels': True})).cuda().train(); n, t, v = (torch.randint(1, 8, (256,), device='cuda') for _ in range(3)); b = torch.arange(256, device='cuda') // 64; m(n, t, v, b)['behavior'].sum().backward(); assert m.tokenizer.neuron_emb.weight.grad.abs().sum() > 0; m.eval(); x = torch.no_grad()(lambda: m(n, t, v, b)['behavior'])(); m.tokenizer.use_kernels = False; y = torch.no_grad()(lambda: m(n, t, v, b)['behavior'])(); torch.testing.assert_close(x, y, rtol=1e-5, atol=1e-5); print('ok')"
+
+# Everything timed starts here: the image build must be over first.
+wait $IMAGE && echo "image ok" || tail /tmp/docker_build.log
 
 # 2. Kernel sweeps against SDPA / cuBLAS (fills the sdpa_masked_ms column)
 make bench-kernels
@@ -187,10 +201,9 @@ kill $SERVER
 # 6. First CUDA section profile, written beside (not over) the MPS baseline_report.md
 python scripts/profile_inference.py --device cuda --out-dir benchmarks/profiling/cuda
 
-# 7. CUDA serving image (needs docker + nvidia-container-toolkit): sees the GPU, passes
-#    /ready, and its size goes into gpu.txt
-docker build -f ops/docker/Dockerfile -t cortex-engine:cuda . \
-    && docker run -d --name ce --gpus all -p 8080:8080 cortex-engine:cuda \
+# 7. CUDA serving image, built during setup: sees the GPU, passes /ready, and its size
+#    goes into gpu.txt
+docker run -d --name ce --gpus all -p 8080:8080 cortex-engine:cuda \
     && until curl -sf localhost:8080/ready; do sleep 2; done \
     && docker exec ce python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())" \
     && docker images cortex-engine:cuda --format '{{.Size}}' | tee -a benchmarks/serving/a10/gpu.txt
@@ -242,8 +255,9 @@ gain from the same bins and the GRU still leads. The selected recipe since
 preset on val with half the parameters. Tested and rejected: target-offset
 jitter, dropout / event dropout / weight decay, masked-spike pretraining and an
 auxiliary masked-spike loss, weight EMA, learning-rate and schedule changes, a
-50 ms hyperparameter sweep of the XS preset, refitting on all train trials, and
-a larger Cortex-S. Done or decided within this item:
+50 ms hyperparameter sweep of the XS preset, refitting on all train trials, a
+larger Cortex-S, and 1,200 ms of spike history instead of 600. Done or decided
+within this item:
 
 - **Early-phase optimisation: done (2026-12-07).** The loss plateau that drove
   most of the seed variance came from the behaviour head's shared readout for vx

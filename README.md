@@ -87,7 +87,8 @@ The full log, with every run, is in
 - **Capacity did not help.** Cortex-S (24.8 M) scored 0.631, below the 2.4 M XS. With 1,549
   training trials, model size is not the constraint.
 - **These did not help:** masked-spike pretraining on MC_Maze alone (0.699), an auxiliary
-  masked-spike loss, weight EMA, and a first, small multi-session pretraining tier
+  masked-spike loss, weight EMA, twice the spike history (1,200 ms; its small gain on
+  held-out trials is not resolvable), and a first, small multi-session pretraining tier
   ([design](docs/multi_session_pretraining.md)). The latent bottleneck makes the model
   independent of electrode count. That's where a Perceiver should have an edge over a GRU:
   pretraining across sessions and animals, as POYO does

@@ -1,4 +1,5 @@
-"""Holdout screens for dense training (benchmarks/training/dense_training.md). No val target is read.
+"""Holdout screens for dense training (benchmarks/training/dense_training.md) and
+longer Cortex history (experiments/README.md). No val target is read.
 
 Arms (eval_sliding_window.GRU_VARIANTS / fit_neural):
 - gru (G0): the committed windowed BiGRU;
@@ -24,9 +25,16 @@ Rules, fixed before any arm ran:
   C1 seed s beats C0 seed s for every s and the paired interval excludes 0:
   each seed's holdout trials are resampled independently, and the difference
   is the mean over seeds of the per-seed differences.
+- H1 (C1 with 1,200 ms of history) against C1: the same rule. All three seeds
+  are trained without a seed-0 screen.
 
     python scripts/screen_dense_training.py gru --arms gru uni stream stride5
     python scripts/screen_dense_training.py cortex --baseline c0_s0.pt --arm c1_s0.pt
+
+Each Cortex checkpoint reads the window length it was trained with. Two lengths
+are compared on the target bins both can reach, which is every whole-trial
+target; the per-bin windows must fit inside their trial, so a longer window
+drops some of those. --names labels the two rows (default C0 C1).
 """
 
 from __future__ import annotations
@@ -69,6 +77,7 @@ def split(
     name: str,
     holdout_seed: int,
     per_bin: bool = False,
+    window_ms: int | None = None,
 ) -> NLBDataset:
     """One split of the sliding protocol (eval_sliding_window.datasets builds val
     too, which the screens never touch), or its per-bin windows."""
@@ -76,13 +85,24 @@ def split(
         sessions,
         name,
         BIN_MS,
-        args.window_ms,
+        window_ms or args.window_ms,
         args.stride_ms,
         CORTEX_S.max_neurons,
         holdout_frac=args.holdout_frac,
         holdout_seed=holdout_seed,
         target_offsets_ms=OFFSETS_MS if per_bin else None,
     )
+
+
+def common_targets(a: NLBDataset, b: NLBDataset) -> tuple[np.ndarray, np.ndarray]:
+    """Indices into two datasets of one session whose windows end at the same bins."""
+    ends = [np.array([end for _, _, end in d.windows]) for d in (a, b)]
+    ia, ib = (np.flatnonzero(np.isin(e, other)) for e, other in (ends, ends[::-1]))
+    if not len(ia):
+        raise ValueError("no common targets: the window lengths must differ by whole strides")
+    np.testing.assert_array_equal(ends[0][ia], ends[1][ib])
+    np.testing.assert_array_equal(a.targets_normalized[ia], b.targets_normalized[ib])
+    return ia, ib
 
 
 def ci(d: np.ndarray, point: float) -> dict[str, float]:
@@ -175,17 +195,21 @@ def screen_cortex(sessions: list[SessionData], args: argparse.Namespace) -> dict
     device = select_device(preference=args.device)
     if len(args.baseline) != len(args.arm):
         raise ValueError("one baseline checkpoint per arm checkpoint (the same seeds, in order)")
-    rows: dict[str, dict[str, list[Any]]] = {"C0": {}, "C1": {}}
+    base, arm = args.names
+    if base == arm:
+        raise ValueError(f"--names must be two different labels, got {base!r} twice")
+    rows: dict[str, dict[str, list[Any]]] = {base: {}, arm: {}}
     diffs: dict[str, list[np.ndarray]] = {"whole_trial": [], "per_bin": []}
     points: dict[str, list[float]] = {"whole_trial": [], "per_bin": []}
+    n_targets: dict[str, list[int]] = {"whole_trial": [], "per_bin": []}
     seeds: list[int] = []
     for c0, c1 in zip(args.baseline, args.arm, strict=True):
         protocols = {
             name: torch.load(c, map_location="cpu", weights_only=False)["protocol"]
-            for name, c in (("C0", c0), ("C1", c1))
+            for name, c in ((base, c0), (arm, c1))
         }
-        seed = int(protocols["C0"]["seed"])
-        if int(protocols["C1"]["seed"]) != seed:
+        seed = int(protocols[base]["seed"])
+        if int(protocols[arm]["seed"]) != seed:
             raise ValueError(f"{c1} is not seed {seed}, the seed of its baseline {c0}")
         for name, p in protocols.items():
             # The holdout rebuilt below must be the one this checkpoint selected on.
@@ -195,43 +219,53 @@ def screen_cortex(sessions: list[SessionData], args: argparse.Namespace) -> dict
                     f"not --holdout-frac {args.holdout_frac}"
                 )
         seeds.append(seed)
-        ho = split(sessions, args, "holdout", seed)
-        pb = split(sessions, args, "holdout", seed, per_bin=True)
-        preds: dict[str, dict[str, list[Tensor]]] = {"whole_trial": {}, "per_bin": {}}
-        for name, ckpt in (("C0", c0), ("C1", c1)):
-            # The lambda runs inside this call, so it always sees this seed's pb.
+        sets = {
+            s: {
+                name: split(sessions, args, "holdout", seed, s == "per_bin", int(p["window_ms"]))
+                for name, p in protocols.items()
+            }
+            for s in diffs
+        }
+        preds: dict[str, dict[str, Tensor]] = {"whole_trial": {}, "per_bin": {}}
+        for name, ckpt in ((base, c0), (arm, c1)):
+            pb = sets["per_bin"][name]
+            # The lambda runs inside this call, so it always sees this row's pb.
             extra = lambda _: [pb]  # noqa: B023, E731
-            whole, (per_bin,), *_ = cortex_predictions(ho, Path(ckpt), device, extra)
-            preds["whole_trial"][name], preds["per_bin"][name] = [whole], [per_bin]
+            whole, (per_bin,), *_ = cortex_predictions(
+                sets["whole_trial"][name], Path(ckpt), device, extra
+            )
+            preds["whole_trial"][name], preds["per_bin"][name] = whole, per_bin
             r = rows[name]
             r.setdefault("checkpoints", []).append(ckpt)
             p = protocols[name]
+            r.setdefault("window_ms", []).append(p["window_ms"])
             r.setdefault("train_stride_ms", []).append(p.get("train_stride_ms", p["stride_ms"]))
-        for s, d in (("whole_trial", ho), ("per_bin", pb)):
-            y = d.targets_normalized
-            trials = np.array([t for _, t in d.trial_ids])
-            point, boot = trial_bootstrap(y, preds[s], trials, args.n_boot, seed=seed)
+        for s, by_name in sets.items():
+            i0, i1 = common_targets(by_name[base], by_name[arm])
+            y = by_name[base].targets_normalized[i0]
+            trials = np.array([t for _, t in by_name[base].trial_ids])[i0]
+            paired = {base: [preds[s][base][i0]], arm: [preds[s][arm][i1]]}
+            point, boot = trial_bootstrap(y, paired, trials, args.n_boot, seed=seed)
             for name in rows:
                 rows[name].setdefault(s, []).append(point[name])
-            diffs[s].append(boot["C1"] - boot["C0"])
-            points[s].append(point["C1"] - point["C0"])
+            diffs[s].append(boot[arm] - boot[base])
+            points[s].append(point[arm] - point[base])
+            n_targets[s].append(len(y))
         log.info(
-            "cortex_seed_done",
-            seed=seed,
-            C0=rows["C0"]["whole_trial"][-1],
-            C1=rows["C1"]["whole_trial"][-1],
+            "cortex_seed_done", seed=seed, **{n: r["whole_trial"][-1] for n, r in rows.items()}
         )
     out: dict[str, Any] = {
         "holdout": "seed s scored on its own draw s",
         "seeds": seeds,
+        "n_targets": n_targets,
         "rows": rows,
     }
     for s in diffs:
-        out[f"{s}_C1_minus_C0"] = {
+        out[f"{s}_{arm}_minus_{base}"] = {
             **ci(np.mean(diffs[s], axis=0), float(np.mean(points[s]))),
             "seeds": points[s],
         }
-    w = out["whole_trial_C1_minus_C0"]
+    w = out[f"whole_trial_{arm}_minus_{base}"]
     if 0 in seeds:
         out["seed0_screen_passes"] = bool(w["seeds"][seeds.index(0)] > 0)
     out["passes_rule"] = bool(sorted(seeds) == [0, 1, 2] and min(w["seeds"]) > 0 and w["lo"] > 0)
@@ -245,6 +279,7 @@ def main() -> None:
     p.add_argument("--arms", nargs="+", choices=list(ARMS), default=list(ARMS))
     p.add_argument("--baseline", action="append", default=[], help="C0 checkpoint per seed")
     p.add_argument("--arm", action="append", default=[], help="C1 checkpoint per seed")
+    p.add_argument("--names", nargs=2, default=["C0", "C1"], metavar=("BASELINE", "ARM"))
     p.add_argument("--threads", type=int, default=5)
     p.add_argument("--cache", type=Path, help="keep each arm-seed's predictions here (resumable)")
     p.add_argument("--out", type=Path)
