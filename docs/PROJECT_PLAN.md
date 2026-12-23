@@ -62,7 +62,7 @@ and its benchmarks are recorded.
 
 - [ ] All three Cortex sizes (XS, S, M) train to convergence on MC_Maze
 - [ ] The best Cortex size beats all three baselines on R² for hand velocity decoding, on the causal protocol and against baselines given the same input binning (the original plan said Cortex-S by at least 0.05)
-- [ ] W&B run links pasted into `benchmarks/training/results.md`
+- [x] W&B run links pasted into `benchmarks/training/results.md`
 - [ ] Sharded checkpoints saved and loadable
 - [ ] `make train-xs` / `make train-s` produce trained checkpoints reproducibly (bit for bit on the same CPU and thread count; other CPUs give different floating-point trajectories)
 - [ ] All unit tests pass; integration smoke test passes
