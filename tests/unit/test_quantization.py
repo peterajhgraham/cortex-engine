@@ -23,6 +23,10 @@ Structure:
   Group 5 — model_weight_bytes:
       Verify that INT8 model uses less memory than float32.
       Verify the reduction is approximately 4x for linear layers.
+
+  Group 6 — int8 GEMM:
+      Verify the torch._int_mm path matches fake-quant W8A8, including the
+      zero-padded shapes CUDA needs, and that it keeps weights and bytes.
 """
 
 from __future__ import annotations
@@ -326,3 +330,121 @@ def test_w8a8_fake_quant_uses_activation_scale() -> None:
     # Exactly equals weight-only applied to the fake-quantized input
     xq = (x / act_scale).round().clamp(-127, 127) * act_scale
     torch.testing.assert_close(w8a8(x), w8(xq))
+
+
+# ── Group 6: int8 GEMM (W8A8 through torch._int_mm) ──────────────────────────
+
+
+def _w8a8_pair(in_f: int, out_f: int, bias: bool) -> tuple[QuantizedLinear, QuantizedLinear]:
+    """(fake-quant, int8 GEMM) layers sharing weights and scales."""
+    torch.manual_seed(0)
+    lin = nn.Linear(in_f, out_f, bias=bias)
+    scales = LayerScales(
+        weight_scale=lin.weight.detach().abs().amax(dim=1).clamp(min=1e-8) / 127,
+        act_scale=3.0 / 127,  # inputs below are N(0, 1): a few clip at +-3
+    )
+    fake = QuantizedLinear.from_linear(lin, scales, quantize_activations=True)
+    gemm = QuantizedLinear.from_linear(lin, scales, quantize_activations=True, int8_gemm=True)
+    return fake, gemm
+
+
+# (in, out, leading input dims): Cortex shapes plus every case CUDA pads
+# (rows <= 16, in or out not a multiple of 8), incl. the behaviour readout (d -> 1).
+_GEMM_SHAPES = [
+    (64, 32, (32,)),
+    (256, 768, (2, 128)),
+    (512, 1, (2, 2)),
+    (256, 256, (2,)),
+    (63, 5, (3,)),
+    (24, 40, (2, 7)),
+    (100, 9, (17,)),
+]
+
+
+@pytest.mark.parametrize("pad", [False, True])
+@pytest.mark.parametrize("in_f,out_f,lead", _GEMM_SHAPES)
+@pytest.mark.parametrize("bias", [False, True])
+def test_int8_gemm_matches_fake_quant(
+    monkeypatch: pytest.MonkeyPatch,
+    in_f: int,
+    out_f: int,
+    lead: tuple[int, ...],
+    bias: bool,
+    pad: bool,
+) -> None:
+    """Same ints in, exact int32 sums: only float rounding separates the two paths.
+    pad=True forces the zero-padding CUDA needs, so it is checked on CPU too."""
+    from functools import partial
+
+    from cortex.quantization import calibrate
+
+    monkeypatch.setattr(calibrate, "int8_mm", partial(calibrate.int8_mm, pad=pad))
+    fake, gemm = _w8a8_pair(in_f, out_f, bias)
+    x = torch.randn(*lead, in_f)
+    ref, out = fake(x), gemm(x)
+    assert out.shape == (*lead, out_f) and out.dtype == x.dtype
+    torch.testing.assert_close(out, ref, rtol=1e-5, atol=1e-5 * float(ref.abs().max()))
+
+
+@pytest.mark.parametrize("m,k,n", [(1, 8, 8), (16, 63, 5), (17, 64, 1), (40, 100, 9), (0, 8, 8)])
+def test_int8_mm_padding_is_exact(m: int, k: int, n: int) -> None:
+    from cortex.quantization.calibrate import int8_mm
+
+    g = torch.Generator().manual_seed(0)
+    a = torch.randint(-127, 128, (m, k), generator=g, dtype=torch.int8)
+    b = torch.randint(-127, 128, (n, k), generator=g, dtype=torch.int8).t()  # (k, n) view
+    ref = a.int() @ b.int()
+    for pad in (False, True):
+        out = int8_mm(a, b, pad=pad)
+        assert out.dtype == torch.int32
+        assert torch.equal(out, ref)
+
+
+def test_int8_gemm_keeps_weights_and_bytes() -> None:
+    """Holding weight_int8 transposed in memory changes neither its values nor the
+    reported bytes, and the int8 GEMM output stays in the input's dtype."""
+    fake, gemm = _w8a8_pair(64, 48, bias=True)
+    assert torch.equal(gemm.weight_int8, fake.weight_int8)
+    assert gemm.weight_int8.t().is_contiguous()
+    assert model_weight_bytes(gemm) == model_weight_bytes(fake)
+    assert "int8 GEMM" in repr(gemm)
+    gemm.load_state_dict(fake.state_dict())  # checkpoints are interchangeable
+    x = torch.randn(32, 64)
+    torch.testing.assert_close(gemm(x), fake(x), rtol=1e-5, atol=1e-5)
+    assert gemm(x.to(torch.bfloat16)).dtype == torch.bfloat16
+
+
+def test_convert_model_int8_gemm() -> None:
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(16, 32), nn.GELU(), nn.Linear(32, 8))
+    hooks = attach_calibration_hooks(model)
+    with torch.no_grad():
+        for _ in range(3):
+            model(torch.randn(4, 16))
+    remove_calibration_hooks(hooks)
+    scales = derive_scales(model, hooks)
+
+    with pytest.raises(ValueError, match="quantize_activations"):
+        convert_model(model, scales, inplace=False, int8_gemm=True)
+    fake = convert_model(model, scales, inplace=False, quantize_activations=True)
+    gemm = convert_model(model, scales, inplace=False, quantize_activations=True, int8_gemm=True)
+    layers = [m for m in gemm.modules() if isinstance(m, QuantizedLinear)]
+    assert len(layers) == 2 and all(m.int8_gemm for m in layers)
+    assert not any(m.int8_gemm for m in fake.modules() if isinstance(m, QuantizedLinear))
+    x = torch.randn(8, 16)
+    with torch.no_grad():
+        torch.testing.assert_close(gemm(x), fake(x), rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("in_f,out_f,lead", _GEMM_SHAPES)
+def test_int8_gemm_matches_fake_quant_cuda(in_f: int, out_f: int, lead: tuple[int, ...]) -> None:
+    """cuBLASLt path, including the shapes it only takes after padding."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    fake, gemm = _w8a8_pair(in_f, out_f, bias=True)
+    fake, gemm = fake.cuda(), gemm.cuda()
+    assert gemm.weight_int8.t().is_contiguous()  # .cuda() keeps the transposed layout
+    x = torch.randn(*lead, in_f, device="cuda")
+    ref = fake(x)
+    torch.testing.assert_close(gemm(x), ref, rtol=1e-5, atol=1e-5 * float(ref.abs().max()))

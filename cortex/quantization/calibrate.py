@@ -12,6 +12,11 @@ without the kernel); weight-only mode needs no calibration data at all.
 
 Embeddings and LayerNorms stay in float. Dequantization happens in each
 forward pass, so this saves storage, not compute or peak memory.
+
+Opt-in int8 GEMM (W8A8 only, int8_gemm=True): inputs are quantized to int8
+with act_scale, multiplied by the int8 weights with torch._int_mm into an
+exact int32 sum, then rescaled by act_scale * scale_w. Same numerics as the
+fake-quant path up to float rounding, without the dequantized weight copy.
 """
 
 from __future__ import annotations
@@ -23,6 +28,35 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.utils.hooks import RemovableHandle
+
+# torch._int_mm on CUDA (cuBLASLt) needs more than 16 rows and inner and output
+# dims that are multiples of 8; CPU and MPS take any shape.
+_CUDA_MIN_ROWS = 17
+_CUDA_DIM_MULTIPLE = 8
+
+
+def int8_mm(a: Tensor, b: Tensor, pad: bool | None = None) -> Tensor:
+    """(M, K) int8 @ (K, N) int8 -> (M, N) int32, exact, via torch._int_mm.
+
+    pad (default: on CUDA) makes both operands row-major and zero-pads them to
+    the shapes CUDA accepts, then slices the result back; zero rows and columns
+    add nothing to an integer sum.
+    """
+    if pad is None:
+        pad = a.is_cuda
+    if not pad:
+        return torch._int_mm(a, b)
+    a, b = a.contiguous(), b.contiguous()  # no-ops for QuantizedLinear's operands
+    m, k = a.shape
+    n = b.shape[1]
+    pad_m = max(_CUDA_MIN_ROWS - m, 0)
+    pad_k = -k % _CUDA_DIM_MULTIPLE
+    pad_n = -n % _CUDA_DIM_MULTIPLE
+    if pad_m or pad_k:
+        a = F.pad(a, (0, pad_k, 0, pad_m))
+    if pad_k or pad_n:
+        b = F.pad(b, (0, pad_n, 0, pad_k))
+    return torch._int_mm(a, b)[:m, :n]
 
 
 @dataclass
@@ -105,7 +139,13 @@ def derive_scales(model: nn.Module, hooks: dict[str, CalibrationHook]) -> dict[s
 
 
 class QuantizedLinear(nn.Module):
-    """nn.Linear with INT8 weights (buffers), dequantized on the fly."""
+    """nn.Linear with INT8 weights (buffers), dequantized on the fly.
+
+    With int8_gemm (W8A8 only) it runs a real int8 x int8 -> int32 matmul
+    instead. weight_int8 is then held transposed in memory (same shape and
+    values), so weight_int8.t() is the contiguous (in, out) operand
+    torch._int_mm wants, without a copy per call.
+    """
 
     weight_int8: Tensor
     weight_scale: Tensor
@@ -117,33 +157,61 @@ class QuantizedLinear(nn.Module):
         weight_scale: Tensor,  # (out,) float32
         bias: Tensor | None,
         act_scale: float | None = None,  # None = weight-only; float = W8A8
+        int8_gemm: bool = False,
     ) -> None:
         super().__init__()
+        if int8_gemm and act_scale is None:
+            raise ValueError("int8_gemm needs act_scale (W8A8)")
         self.out_features, self.in_features = weight_int8.shape
         self.act_scale = act_scale
+        self.int8_gemm = int8_gemm
+        if int8_gemm:
+            weight_int8 = weight_int8.t().contiguous().t()
         self.register_buffer("weight_int8", weight_int8)
         self.register_buffer("weight_scale", weight_scale)
         self.register_buffer("bias", bias)
 
     @classmethod
     def from_linear(
-        cls, linear: nn.Linear, scales: LayerScales, quantize_activations: bool = False
+        cls,
+        linear: nn.Linear,
+        scales: LayerScales,
+        quantize_activations: bool = False,
+        int8_gemm: bool = False,
     ) -> QuantizedLinear:
         w = linear.weight.detach().float()
         scale = scales.weight_scale.to(w.device)
         w_int8 = (w / scale[:, None]).round().clamp(-127, 127).to(torch.int8)
         bias = None if linear.bias is None else linear.bias.detach().clone()
-        return cls(w_int8, scale, bias, scales.act_scale if quantize_activations else None)
+        act_scale = scales.act_scale if quantize_activations else None
+        return cls(w_int8, scale, bias, act_scale, int8_gemm)
 
     def forward(self, x: Tensor) -> Tensor:
         """(..., in_features) -> (..., out_features), in x.dtype."""
+        if self.int8_gemm:
+            return self._int8_gemm(x)
         if self.act_scale is not None:
             x = (x / self.act_scale).round().clamp(-127, 127) * self.act_scale
         w = self.weight_int8.float() * self.weight_scale[:, None]
         return F.linear(x, w.to(x.dtype), self.bias)
 
+    def _int8_gemm(self, x: Tensor) -> Tensor:
+        assert self.act_scale is not None
+        # Quantized exactly as the fake-quant path does, so both see the same ints.
+        x_int8 = (x / self.act_scale).round().clamp(-127, 127).to(torch.int8)
+        acc = int8_mm(x_int8.reshape(-1, self.in_features), self.weight_int8.t())
+        out = acc * (self.weight_scale * self.act_scale)  # int32 * float32 -> float32
+        if self.bias is not None:
+            out = out + self.bias
+        return out.reshape(*x.shape[:-1], self.out_features).to(x.dtype)
+
     def extra_repr(self) -> str:
-        mode = "INT8 W8A8" if self.act_scale is not None else "INT8 weight-only"
+        if self.int8_gemm:
+            mode = "INT8 W8A8 (int8 GEMM)"
+        elif self.act_scale is not None:
+            mode = "INT8 W8A8"
+        else:
+            mode = "INT8 weight-only"
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
             f"bias={self.bias is not None}, quantized={mode}"
@@ -155,11 +223,15 @@ def convert_model(
     scales: dict[str, LayerScales],
     inplace: bool = True,
     quantize_activations: bool = False,
+    int8_gemm: bool = False,
 ) -> nn.Module:
     """Replace each nn.Linear that has scales with a QuantizedLinear.
 
-    quantize_activations selects W8A8 instead of weight-only.
+    quantize_activations selects W8A8 instead of weight-only. int8_gemm runs
+    W8A8 as a real int8 matmul (torch._int_mm) instead of fake-quant.
     """
+    if int8_gemm and not quantize_activations:
+        raise ValueError("int8_gemm needs quantize_activations=True")
     if not inplace:
         model = copy.deepcopy(model)
     for name, module in list(model.named_modules()):
@@ -169,7 +241,7 @@ def convert_model(
             setattr(
                 parent,
                 child,
-                QuantizedLinear.from_linear(module, scales[name], quantize_activations),
+                QuantizedLinear.from_linear(module, scales[name], quantize_activations, int8_gemm),
             )
     return model
 
