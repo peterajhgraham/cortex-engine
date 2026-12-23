@@ -88,7 +88,7 @@ Cortex-XS (4.8 M), Cortex-S (24.8 M) and Cortex-M (83.5 M).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/flow_request_dark.svg">
-  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="figures/flow_request_light.svg">
+  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="figures/flow_request_light.svg" width="100%">
 </picture>
 
 The scheduler is torch-free and owns batching, deadlines and failure isolation. The

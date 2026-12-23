@@ -6,12 +6,12 @@ live, and a careful test of both.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_overview_dark.svg">
-  <img alt="Flowchart. Brain cells fire and electrodes record them. Cortex-Engine reads the last 0.6 seconds. It predicts how fast the hand moves, and which way. That prediction could drive a cursor or a robotic arm, which is outside this project." src="docs/figures/flow_overview_light.svg">
+  <img alt="Flowchart. Brain cells fire and electrodes record them. Cortex-Engine reads the last 0.6 seconds. It predicts how fast the hand moves, and which way. That prediction could drive a cursor or a robotic arm, which is outside this project." src="docs/figures/flow_overview_light.svg" width="100%">
 </picture>
 
 You don't need to know any neuroscience or machine learning to follow this page. New words are
 explained as they come up and collected in the [word list](#word-list). Each numbered section
-opens with a short summary, so you can read only those and still get the whole story.
+opens with a summary in bold, so you can read only those and still get the whole story.
 
 ## At a glance
 
@@ -35,8 +35,8 @@ opens with a short summary, so you can read only those and still get the whole s
 
 ## 1. The problem
 
-> **In short:** brain cells signal a movement with tiny electrical pulses. Turning those pulses
-> into a prediction has to be fast, and the pulses arrive in no neat order.
+**Brain cells signal a movement with tiny electrical pulses. Turning those pulses into a
+prediction has to be fast, and the pulses arrive in no neat order.**
 
 ### What brain cells tell us
 
@@ -65,14 +65,14 @@ on-screen mazes. It comes from the [Neural Latents Benchmark](https://neurallate
 
 ## 2. How it works
 
-> **In short:** a neural network called Cortex boils the spikes down to a short summary and
-> predicts the movement from it. A server runs that network live.
+**A neural network called Cortex boils the spikes down to a short summary and predicts the
+movement from it. A server runs that network live.**
 
 ### The model: from spikes to movement
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_steps_dark.svg">
-  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots compare notes, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg">
+  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots compare notes, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
 </picture>
 
 1. **List the spikes.** Time is cut into steps of 50 milliseconds. Each cell that fired in a
@@ -114,8 +114,8 @@ far past it once requests queue.</sub>
 
 ## 3. Results
 
-> **In short:** Cortex predicts hand movement well, just behind the best decoder I tested. On an
-> ordinary processor it typically answers in about 14 milliseconds.
+**Cortex predicts hand movement well, just behind the best decoder I tested. On an ordinary
+processor it typically answers in about 14 milliseconds.**
 
 ### Accuracy
 
@@ -152,8 +152,9 @@ is very unlikely to be luck. Drawn from
 
 I don't guess the graphics card numbers. They will come from one rented session at the end.
 
-Shrinking the model costs no accuracy. Storing its numbers in 8 bits each, called **INT8**, cuts
-the file from 9.8 MB to 3.7 MB with the same score. It saves storage but not yet time.
+The model can also be made smaller. Storing its numbers in 8 bits each, called **INT8**, cuts it
+from 9.8 MB to 3.7 MB. That cost no accuracy on an earlier version of Cortex of the same size. I
+haven't repeated the check on the version scored above. INT8 saves storage but not yet time.
 
 ### What helped, and what didn't
 
@@ -161,21 +162,22 @@ the file from 9.8 MB to 3.7 MB with the same score. It saves storage but not yet
 |---|---|---|
 | **Longer time steps:** 50 milliseconds instead of 5 | 0.617 → 0.705 on an earlier test\*. The other decoders gained too | Yes |
 | **More varied examples:** ten times as many overlapping pieces of the recording, for the same amount of computing | Added 0.006 and halved the gap to the GRU ([report](benchmarks/training/dense_training.md)) | Yes |
-| **A bigger model:** ten times the size | 0.702 → 0.631 on the earlier test\*. The limit is the amount of data, not the size of the model | No |
+| **A bigger model:** ten times the size | 0.702 → 0.631 on the earlier test\*. This suggests the limit is the amount of data, not the size of the model | No |
 | **A longer look back:** 1.2 seconds of spikes instead of 0.6 | No difference I could tell apart from luck | No |
 | **Practice on a guessing game:** hide some spikes and learn to fill them in first | No better on this recording | No |
 | **Averaging** the model's settings over the course of training | No better | No |
 
-<sub>\* The earlier test scores a single moment per reach and gives lower scores overall. Every
-experiment, including the failed ones, is in the
+<sub>\* The earlier test scores a single moment per reach and gives lower scores overall. On it, the
+bigger model and the 5 millisecond version were each trained once; the versions they are compared
+with average three runs. Every experiment, including the failed ones, is in the
 [experiment log](benchmarks/training/experiments/README.md).</sub>
 
 ---
 
 ## 4. Why you can trust the numbers
 
-> **In short:** every score comes from reaches the model never learned from. I repeat each
-> training run, and I check small gaps against luck.
+**Every score comes from reaches the model never learned from. The main scores average three
+training runs, and I check small gaps against luck.**
 
 It is easy to fool yourself with results like these. These are the rules I follow:
 
@@ -183,7 +185,7 @@ It is easy to fool yourself with results like these. These are the rules I follo
 |---|---|
 | **Looking into the future** | The model only gets the past 0.6 seconds of spikes, as it would in a live system |
 | **Scoring on practice questions** | The models learn from about 1,550 reaches. I choose between versions on about 170 others. The scores come from a further 574 |
-| **Trusting a lucky run** | Training starts from random numbers, so I train each network three times and report the average |
+| **Trusting a lucky run** | Training starts from random numbers, so every network in the accuracy table is trained three times and scored by its average |
 | **Calling noise a win** | I redraw the 574 reaches at random 2,000 times. I call a gap real only if the same decoder stays ahead across the middle 95% of those redraws |
 
 **Two of my early results were wrong.** In one, the spikes and the hand movement had slipped out
@@ -195,7 +197,7 @@ replaced, in the [training results](benchmarks/training/results.md).
 
 ## 5. Try it
 
-> **In short:** two commands, and no graphics card needed.
+**Two commands, and no graphics card needed.**
 
 ### Run the demo
 
@@ -237,7 +239,8 @@ the load test and the full server stack.
 
 ## 6. What is still open
 
-> **In short:** speed on a graphics card, and whether many recordings let Cortex pass the GRU.
+**Two questions: how fast Cortex is on a graphics card, and whether learning from many recordings
+lets it pass the GRU.**
 
 - **Speed on a graphics card.** One rented session will measure response times on the NVIDIA A10,
   time the custom GPU code, and train the largest model for the first time. The commands are
@@ -287,7 +290,7 @@ the differences measurable.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_layers_dark.svg">
-  <img alt="Flowchart of the layers. Spike events (neuron_id, time_bin, value), then SpikeTokenizer (3 embedding lookups, summed; fused Triton kernel optional) giving E tokens, then cross-attention (L latent queries read the E spike tokens, SDPA) giving L latents, then N self-attention blocks (LayerNorm, QKV, SDPA, MLP), then the behavior head (one learned query per output) giving velocity x and y." src="docs/figures/flow_model_layers_light.svg">
+  <img alt="Flowchart of the layers. Spike events (neuron_id, time_bin, value), then SpikeTokenizer (3 embedding lookups, summed; fused Triton kernel optional) giving E tokens, then cross-attention (L latent queries read the E spike tokens, SDPA) giving L latents, then N self-attention blocks (LayerNorm, QKV, SDPA, MLP), then the behavior head (one learned query per output) giving velocity x and y." src="docs/figures/flow_model_layers_light.svg" width="100%">
 </picture>
 
 Nothing is cached between streaming windows. Tokens carry window-relative time bins, so a
@@ -304,7 +307,7 @@ would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier embedding cac
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_request_dark.svg">
-  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="docs/figures/flow_request_light.svg">
+  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="docs/figures/flow_request_light.svg" width="100%">
 </picture>
 
 </details>
@@ -371,7 +374,7 @@ references (`tests/unit/test_kernel_*.py`).
 
 Per-channel ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)): weight-only
 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS, in 3.7 MB instead of
-9.8 MB fp32. The default forward pass still dequantizes, so it is no faster. A real INT8 GEMM is
+9.8 MB fp32. Not yet repeated on the sliding-window checkpoint. The default forward pass still dequantizes, so it is no faster. A real INT8 GEMM is
 available as an opt-in; its GPU speed is measured in the A10 session.
 
 </details>
