@@ -57,7 +57,7 @@ A10 setup, merged)
 
 | PR | What | Blocks |
 |---|---|---|
-| #45 | README rebuilt for readers new to neuroscience and machine learning: six numbered parts, technical detail together at the end, drawn flowcharts instead of Mermaid. The A10 list starts with a driver and docker check | nothing |
+| #45 | README rewritten for readers new to neuroscience and machine learning, with the technical detail together near the end and drawn flowcharts instead of Mermaid. The A10 list starts with a driver and docker check | nothing |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)

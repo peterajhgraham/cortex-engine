@@ -259,7 +259,7 @@ def model_steps(t: Theme) -> tuple[int, str]:
         (
             ("1. List the spikes", "which cell, when,", "how many", tokens, "plain"),
             ("2. Summarize", "32 slots each collect", "what matters", funnel, "plain"),
-            ("3. Combine", "the slots compare", "notes, twice", mesh, "plain"),
+            ("3. Combine", "the slots share what", "they found, twice", mesh, "plain"),
             ("4. Predict", "hand speed", "and direction", velocity, "plain"),
         ),
         t,

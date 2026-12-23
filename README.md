@@ -1,127 +1,100 @@
 # Cortex-Engine
 
-**Cortex-Engine reads the electrical activity of brain cells and predicts how a hand is
-moving.** This repository holds the whole path: the neural network, the server that runs it
-live, and a careful test of both.
+Cortex-Engine reads the electrical activity of brain cells and predicts how a hand is moving. It
+includes the neural network that makes the prediction, the server that runs it live, and all of
+the testing I did to find out how well both of them work.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_overview_dark.svg">
   <img alt="Flowchart. Brain cells fire and electrodes record them. Cortex-Engine reads the last 0.6 seconds. It predicts how fast the hand moves, and which way. That prediction could drive a cursor or a robotic arm, which is outside this project." src="docs/figures/flow_overview_light.svg" width="100%">
 </picture>
 
-You don't need to know any neuroscience or machine learning to follow this page. New words are
-explained as they come up and collected in the [word list](#word-list). Each numbered section
-opens with a summary in bold, so you can read only those and still get the whole story.
-
-## At a glance
+If a term is new to you, there is a [word list](#word-list) near the bottom. If you already work in
+ML, the right side of this table is the short version and the full numbers are under
+[Technical details](#technical-details).
 
 | | In plain words | For machine learning readers |
 |---|---|---|
 | **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.4 M-parameter Perceiver-style spike decoder behind a deadline-aware batching scheduler |
 | **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002 |
-| **Speed** | A typical answer takes **13.6 milliseconds** on an ordinary processor | `/stream` round trip on a 4-core CPU: p50 13.6 ms, p99 21.3 ms. GPU not measured yet |
+| **Speed** | A typical answer takes **13.6 milliseconds** on an ordinary processor | `/stream` round trip on 4 CPU threads, earlier XS checkpoint: p50 13.6 ms, p99 21.3 ms. GPU pending |
 | **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes | MC_Maze, 3 seeds, paired bootstrap over 574 val trials |
 
-**Contents:** [1. The problem](#1-the-problem) ·
-[2. How it works](#2-how-it-works) ·
-[3. Results](#3-results) ·
-[4. Why you can trust the numbers](#4-why-you-can-trust-the-numbers) ·
-[5. Try it](#5-try-it) ·
-[6. What is still open](#6-what-is-still-open) ·
-[Technical details](#technical-details) ·
-[Word list](#word-list)
+## The problem
 
----
+When you reach for a cup, cells in a part of your brain called the **motor cortex** send out tiny
+electrical pulses called **spikes**. One cell on its own does not tell you much, but if you record
+a hundred or so of them at once, the way the whole group changes over time shows where the hand is
+going ([Churchland et al., 2012](https://doi.org/10.1038/nature11129)). A program that turns those
+spikes into a predicted movement is called a **decoder**, and decoders are what allow a person with
+paralysis to move a cursor or a robotic arm by thinking about the movement.
 
-## 1. The problem
+I worked on this kind of technology during my senior year at Brown, as a product manager on
+Neuralace, a brain-computer interface at Blackrock Neurotech, while writing my honors thesis on
+detecting brain waves in EEG recordings. I built Cortex-Engine to work through the decoding problem
+end to end.
 
-**Brain cells signal a movement with tiny electrical pulses. Turning those pulses into a
-prediction has to be fast, and the pulses arrive in no neat order.**
+Decoding is hard for two reasons. It has to be fast, because if the prediction comes late the cursor
+lags behind what the person meant to do. The spikes also arrive one at a time, at irregular moments,
+from whichever cells the electrodes happened to pick up that day, so there is no neat table of
+numbers to hand to a network.
 
-### What brain cells tell us
-
-When you reach for a cup, cells in a part of your brain called the **motor cortex** send out
-tiny electrical pulses, called **spikes**. No single cell tells you much. But if you record a
-hundred or so at once, the way the whole group changes over time shows where the hand is going
-([Churchland et al., 2012](https://doi.org/10.1038/nature11129)).
-
-A program that turns spikes into a predicted movement is called a **decoder**. Decoders are what
-make **brain-computer interfaces** possible: systems that let a person move a cursor or a robotic
-arm by thinking about the movement.
-
-### What makes it hard
-
-- **It has to be fast.** If the prediction comes late, the cursor lags behind what the person
-  meant to do.
-- **Spikes are messy input.** They don't come as a neat table. They come one at a time, at
-  irregular moments, from whichever cells the electrodes picked up that day.
-
-I built Cortex-Engine to work through that problem end to end, on real recordings. The data is a
-public set called **MC_Maze**: 137 motor cortex cells, recorded while a monkey reached through
-on-screen mazes. It comes from the [Neural Latents Benchmark](https://neurallatents.github.io/)
+To test on real data I used MC_Maze, a public recording of 137 motor cortex cells in a monkey
+reaching through on-screen mazes, which comes from the
+[Neural Latents Benchmark](https://neurallatents.github.io/)
 ([Pei et al., 2021](https://arxiv.org/abs/2109.04463)).
 
----
+## How it works
 
-## 2. How it works
-
-**A neural network called Cortex boils the spikes down to a short summary and predicts the
-movement from it. A server runs that network live.**
-
-### The model: from spikes to movement
+### The model
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_steps_dark.svg">
-  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots compare notes, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
+  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots share what they found, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
 </picture>
 
-1. **List the spikes.** Time is cut into steps of 50 milliseconds. Each cell that fired in a
-   step becomes one entry, called a **token**: which cell, when, and how many times. Quiet
-   moments make fewer tokens, so they cost less to process.
-2. **Summarize.** The number of tokens changes from moment to moment, so the model has 32 fixed
-   slots, called **latents**. Each one looks over all the tokens and collects what matters.
-3. **Combine.** The slots exchange information with each other, in two rounds.
-4. **Predict.** The result becomes two numbers: how fast the hand is moving sideways, and how
+The model, which I call Cortex, goes from spikes to a movement in four steps:
+
+1. It lists the spikes. Time is cut into steps of 50 milliseconds, and each cell that fired during a
+   step becomes one entry, called a **token**, that says which cell it was, when it fired and how
+   many times. Quiet moments make fewer tokens, so they take less work to process.
+2. It summarizes them. The number of tokens changes from one moment to the next, so Cortex has 32
+   fixed slots, called **latents**, and each one looks over all of the tokens and collects what
+   matters.
+3. It combines the summaries by having the slots exchange information with each other, in two rounds.
+4. It predicts two numbers from the result, which are how fast the hand is moving sideways and how
    fast it is moving up or down.
 
-### Why I chose this design
+This design is called a **Perceiver** ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)). I
+chose it because the summary stays the same size no matter how many cells were recorded, while a
+GRU is built for one fixed set of cells. That should give a Perceiver the edge when it learns from
+many recordings and many animals at once, as an earlier model called POYO does
+([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)). I have not been able to show
+that here, since my first small attempt with several recordings did not help and I have not run the
+larger ones, which need a graphics card.
 
-This design is a **Perceiver** ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)). Its
-summary stays the same size however many cells were recorded, while a GRU is built for one fixed
-set of cells. So a Perceiver should have the edge when it learns from many recordings and many
-animals at once, as POYO does ([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)).
-
-I haven't shown that here. My first small attempt with several recordings didn't help, and the
-larger ones need a graphics card and were not run.
-
-### The server: answering live
+### The server
 
 The server loads the trained model, takes in spikes and sends predictions back. When several
-requests arrive together, it groups them and puts the most urgent first. If one group fails, the
-others carry on.
+requests come in together, it groups them and puts the most urgent ones first, and if one group
+fails the others still go through.
 
-It also reports on itself: how many requests arrive, how long each one takes and how hard the
-machine is working. That way you can see trouble before the user does. Here I raised the load
-step by step until the server couldn't keep up:
+It also reports how many requests are arriving, how long each one takes and how hard the machine is
+working, so that you can see a problem before the person using it does. To find out where it
+breaks, I raised the load step by step until the server could not keep up:
 
 ![Response times over 13 minutes: they climb as requests start to queue](docs/figures/grafana_latency.png)
 
-<sub>Response times on an ordinary 4-core processor with Cortex-S, a larger version of the
-model. The dashed line is my 30 ms target, which is set for a graphics card. This processor goes
-far past it once requests queue.</sub>
+<sub>Response times on an ordinary 4-core processor with Cortex-S, a larger version of the model.
+The dashed line is my 30 ms target, which is meant for a graphics card, so this processor goes far
+past it once requests start to queue.</sub>
 
----
-
-## 3. Results
-
-**Cortex predicts hand movement well, just behind the best decoder I tested. On an ordinary
-processor it typically answers in about 14 milliseconds.**
+## Results
 
 ### Accuracy
 
-The score is called **R²**. A score of 1 is a perfect prediction. A score of 0 is no better than
-always guessing the average movement. I compared Cortex with three other decoders on the same
-data:
+The score is called **R²**. A perfect prediction scores 1, and always guessing the average movement
+scores 0. I compared Cortex with three other decoders on the same data:
 
 | Decoder | What it is | Size | Score (R²) |
 |---|---|---|---|
@@ -130,129 +103,110 @@ data:
 | Transformer | The general design behind modern chatbots, applied to the same data | 3.2 M | 0.884 |
 | Wiener filter | A classic formula with no neural network, long used for this task | — | 0.697 |
 
-<sub>"Size" is how many numbers the model learns during training, in millions.</sub>
+<sub>Size is how many numbers the model learns during training, in millions.</sub>
 
-Cortex beats the Transformer, and it beats the classic formula by a wide margin. **It does not
-beat the GRU.** That gap is small, 0.006, but it is real:
+Cortex beats the Transformer, and it beats the classic formula by a wide margin, but it does not
+beat the GRU, which is ahead by 0.006 at about a fifth of the size. The gap is small, but the GRU
+stays ahead when I redraw the test reaches at random, which I explain under
+[How I tested it](#how-i-tested-it).
 
 ![Left: scores of Cortex, the GRU and the Transformer. Right: the difference between Cortex and each of them, with its 95% range](docs/figures/hero_r2.png)
 
-<sub>**Left:** each large dot is a decoder's average score, and the small dots are its three
-training runs. Further right is better. **Right:** how far Cortex is ahead of each decoder (right
-of the dashed line) or behind it (left). If the bar doesn't touch the dashed line, the difference
-is very unlikely to be luck. Drawn from
+<sub>On the left, each large dot is a decoder's average score and the small dots are its three
+training runs, so further right is better. On the right is how far Cortex is ahead of each decoder
+(right of the dashed line) or behind it (left). If the bar does not touch the dashed line, the
+difference is unlikely to come from which reaches happened to be in the test. Drawn from
 [`dense_training_val.json`](benchmarks/training/dense_training_val.json) by `make figures`.</sub>
 
 ### Speed
 
-| Where it runs | Typical answer | 99 out of 100 answers within |
+With one live stream on 4 threads of an ordinary processor, Cortex typically answers in 13.6
+milliseconds, and 99 out of 100 answers arrive within 21.3. I measured this on an earlier trained
+version of Cortex. My target on a graphics card, an NVIDIA A10, is 30 milliseconds for 99 out of 100
+answers. I tested that once and withdrew the result because the test skipped part of the server, so
+I will be measuring it again.
+
+I also tried making the model smaller by storing its numbers in 8 bits each, which is called
+**INT8**. That took it from 9.8 MB to 3.7 MB without losing accuracy, although I measured this on an
+earlier version of Cortex of the same size and have not repeated it on the one scored above. By
+default the numbers are converted back before they are used, so the smaller model takes up less space
+but does not run any faster.
+
+### What I tried along the way
+
+| What I tried | Did it help? | What happened |
 |---|---|---|
-| Ordinary 4-core processor, one live stream | 13.6 ms | 21.3 ms |
-| Graphics card (NVIDIA A10) | not measured yet | not measured yet; my target is 30 ms |
+| Grouping spikes into steps of 50 milliseconds instead of 5 | Yes | The score went from 0.617 to 0.705 on an earlier test\*, and the other decoders gained too |
+| Cutting the recording into ten times as many overlapping pieces, for the same amount of computing | Yes | It added 0.006, which halved the gap to the GRU ([report](benchmarks/training/dense_training.md)) |
+| A model ten times the size | No | The score dropped from 0.702 to 0.631 on the earlier test\*, which suggests I am limited by the amount of data and not the size of the model |
+| Looking back over 1.2 seconds of spikes instead of 0.6 | No | I could not tell the difference apart from luck |
+| Hiding some spikes and having the model learn to fill them in first | No | It was no better on this recording |
+| Averaging the numbers the model learns over the course of training | No | It was no better |
 
-I don't guess the graphics card numbers. They will come from one rented session at the end.
-
-The model can also be made smaller. Storing its numbers in 8 bits each, called **INT8**, cuts it
-from 9.8 MB to 3.7 MB. That cost no accuracy on an earlier version of Cortex of the same size. I
-haven't repeated the check on the version scored above. INT8 saves storage but not yet time.
-
-### What helped, and what didn't
-
-| What I tried | What happened | Helped? |
-|---|---|---|
-| **Longer time steps:** 50 milliseconds instead of 5 | 0.617 → 0.705 on an earlier test\*. The other decoders gained too | Yes |
-| **More varied examples:** ten times as many overlapping pieces of the recording, for the same amount of computing | Added 0.006 and halved the gap to the GRU ([report](benchmarks/training/dense_training.md)) | Yes |
-| **A bigger model:** ten times the size | 0.702 → 0.631 on the earlier test\*. This suggests the limit is the amount of data, not the size of the model | No |
-| **A longer look back:** 1.2 seconds of spikes instead of 0.6 | No difference I could tell apart from luck | No |
-| **Practice on a guessing game:** hide some spikes and learn to fill them in first | No better on this recording | No |
-| **Averaging** the model's settings over the course of training | No better | No |
-
-<sub>\* The earlier test scores a single moment per reach and gives lower scores overall. On it, the
-bigger model and the 5 millisecond version were each trained once; the versions they are compared
-with average three runs. Every experiment, including the failed ones, is in the
+<sub>\* The earlier test scores a single moment per reach, so its scores are lower overall. On it, the
+bigger model and the 5 millisecond version were each trained once, while the versions they are
+compared with average three runs. Every experiment, including the failed ones, is in the
 [experiment log](benchmarks/training/experiments/README.md).</sub>
 
----
+## How I tested it
 
-## 4. Why you can trust the numbers
+The model only sees the past 0.6 seconds of spikes, because a live system would not have the future
+either. It learns from about 1,550 reaches, I choose between versions using about 170 others, and
+the scores in the accuracy table come from a further 574 that it never learned from.
 
-**Every score comes from reaches the model never learned from. The main scores average three
-training runs, and I check small gaps against luck.**
+Training starts from random numbers, which means a single run can get lucky. This is why every
+network in the accuracy table was trained three times and scored by its average. For small gaps,
+like the one with the GRU, I also redraw the 574 reaches at random 2,000 times and see how much the
+gap moves, and I only count it if the same decoder stays ahead across the middle 95% of those
+redraws.
 
-It is easy to fool yourself with results like these. These are the rules I follow:
+I got two results wrong early on and have since fixed them. In one, the spikes and the hand movement
+had slipped out of step by up to 128 seconds, and in the other I had set up the classic formula
+badly, which made Cortex look better than it was. The old numbers are still in the
+[training results](benchmarks/training/results.md), marked as replaced.
 
-| Easy mistake | What I do instead |
-|---|---|
-| **Looking into the future** | The model only gets the past 0.6 seconds of spikes, as it would in a live system |
-| **Scoring on practice questions** | The models learn from about 1,550 reaches. I choose between versions on about 170 others. The scores come from a further 574 |
-| **Trusting a lucky run** | Training starts from random numbers, so every network in the accuracy table is trained three times and scored by its average |
-| **Calling noise a win** | I redraw the 574 reaches at random 2,000 times. I call a gap real only if the same decoder stays ahead across the middle 95% of those redraws |
+## Try it
 
-**Two of my early results were wrong.** In one, the spikes and the hand movement had slipped out
-of step by up to 128 seconds. In the other, I had set up the classic formula badly, which made
-Cortex look better than it was. Both are fixed. The old numbers are still listed, marked as
-replaced, in the [training results](benchmarks/training/results.md).
-
----
-
-## 5. Try it
-
-**Two commands, and no graphics card needed.**
-
-### Run the demo
-
-You need Python 3.12.
+You need Python 3.12, and you do not need a graphics card.
 
 ```bash
 pip install -c constraints.txt -e ".[dev,train]"   # install
 make demo                                          # start the server and send it spikes
 ```
 
-The demo shows the path of a request: spikes go in, a hand velocity comes out, and the server
-reports how long each step took. It sends made-up spikes to an untrained model, so the
-predictions themselves mean nothing.
+The demo sends spikes to the server and prints the hand velocity that comes back, along with how
+long each step took. The spikes are made up and the model is untrained, so it shows you how a
+request moves through the system and not a real prediction.
 
 ![The demo in a terminal: the server starts, receives spikes and returns hand velocity](docs/figures/demo.gif)
 
-<sub>Recorded on a 4-core CPU with the trained Cortex-XS loaded (trial-aligned recipe, 2.4 M
-params, 50 ms tokens); re-record with `make demo-gif`.</sub>
+<sub>For this recording I loaded a trained copy of Cortex-XS, the 2.4 M version of the model, on a
+4-core CPU. You can record it again with `make demo-gif`.</sub>
 
-### Use the trained models, or train your own
-
-Install [Git LFS](https://git-lfs.com/) first. A normal clone does not download the trained
-models.
+To use the trained models or train your own, install [Git LFS](https://git-lfs.com/) first, because
+a normal clone does not download the models.
 
 ```bash
-# Get the trained models and the data
 make checkpoints                    # trained checkpoints (245 MB)
 make data                           # download MC_Maze (~690 MB)
-
-# Reproduce the scores on this page
 make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
 make eval-dense                     # score Cortex and the baselines at every 5 ms bin
 ```
 
-`make help` lists every other command, including the tests, the larger models, multi-GPU training,
-the load test and the full server stack.
+`make help` lists the rest, including the tests, the larger models, multi-GPU training, the load
+test and the full server stack.
 
----
+## What comes next
 
-## 6. What is still open
-
-**Two questions: how fast Cortex is on a graphics card, and whether learning from many recordings
-lets it pass the GRU.**
-
-- **Speed on a graphics card.** One rented session will measure response times on the NVIDIA A10,
-  time the custom GPU code, and train the largest model for the first time. The commands are
-  ready, in order, in [the roadmap](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu).
-- **The gap to the GRU.** On one recording, the small GRU is still the better decoder. The open
-  question is whether learning from many recordings changes that.
-
----
+The next step is one rented session on an NVIDIA A10, where I will measure response times, time the
+code I wrote specifically for graphics cards and train the largest model for the first time. The
+commands are in order in [the roadmap](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu). The
+open question after that is whether learning from many recordings would let Cortex pass the GRU,
+since on one recording the GRU is still the better decoder.
 
 ## Technical details
 
-For machine learning and systems readers. Click a line to open it.
+These are for machine learning and systems readers. Click a line to open it.
 
 <details>
 <summary><b>Accuracy: every score, its uncertainty, and a second test</b></summary>
@@ -323,7 +277,7 @@ Measured through the real scheduler, warm-up discarded
 |---|---|---|---|
 | 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
 | 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×), p99 307 ms |
-| 4-core CPU | Cortex-XS | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
+| 4-core CPU | Cortex-XS, earlier checkpoint | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
 | NVIDIA A10 | Cortex-S | p99 through the scheduler (target < 30 ms) | pending |
 
 The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new default
@@ -374,8 +328,9 @@ references (`tests/unit/test_kernel_*.py`).
 
 Per-channel ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)): weight-only
 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS, in 3.7 MB instead of
-9.8 MB fp32. Not yet repeated on the sliding-window checkpoint. The default forward pass still dequantizes, so it is no faster. A real INT8 GEMM is
-available as an opt-in; its GPU speed is measured in the A10 session.
+9.8 MB fp32. I have not repeated this on the sliding-window checkpoint. The default forward pass
+still dequantizes, so it is no faster. A real INT8 GEMM is available as an opt-in, and its GPU
+speed will be measured in the A10 session.
 
 </details>
 
