@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-23",
+  "hardware": "cpu (Apple M4 Pro, 5 threads)",
+  "torch": "2.16.0",
+  "threads": 5,
+  "n_boot": 2000,
+  "no_val_read": true,
+  "gru_variants": {
+    "uni": "GRU, unidirectional",
+    "stream": "GRU, streaming per-step loss",
+    "stride5": "GRU, 5 ms train stride"
+  },
+  "compute": "matched quantity: GRU cell evaluations in training (one per sample, 50 ms step, layer and direction); G0 = 10 epochs x train windows x 12 steps x 2 layers x 2 directions; G2 gets round(G0 / (32 segments x 64 steps x 2 layers)) steps; G3 G0's optimizer steps and samples; measured CPU and wall seconds of each fit (training plus its 10 holdout evals) reported alongside",
+  "rules": "\n- GRU: an arm replaces G0 iff every arm seed beats every G0 seed on the\n  whole-trial holdout and the paired 95% trial-bootstrap interval of the\n  difference of seed means excludes 0. Among passing arms the highest mean wins.\n- Cortex: C1 seeds 1 and 2 are trained only if C1 seed 0 beats C0 seed 0 on its\n  whole-trial holdout (a necessary condition of the rule). C1 replaces C0 iff\n  C1 seed s beats C0 seed s for every s and the paired interval excludes 0:\n  each seed's holdout trials are resampled independently, and the difference\n  is the mean over seeds of the per-seed differences.\n- H1 (C1 with 1,200 ms of history) against C1: the same rule. All three seeds\n  are trained without a seed-0 screen.\n\n",
+  "holdout": "seed s scored on its own draw s",
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "n_targets": {
+    "whole_trial": [
+      10197,
+      10009,
+      10210
+    ],
+    "per_bin": [
+      23557,
+      23186,
+      23499
+    ]
+  },
+  "rows": {
+    "C1": {
+      "checkpoints": [
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed1_final.pt",
+        "benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed2_final.pt"
+      ],
+      "window_ms": [
+        600,
+        600,
+        600
+      ],
+      "train_stride_ms": [
+        5,
+        5,
+        5
+      ],
+      "whole_trial": [
+        0.8842132822296994,
+        0.8897927792589726,
+        0.8909219524700147
+      ],
+      "per_bin": [
+        0.8895530667570588,
+        0.8959534924427883,
+        0.894444443692673
+      ]
+    },
+    "H1": {
+      "checkpoints": [
+        "checkpoints/sliding/cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed0/selected.pt",
+        "checkpoints/sliding/cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed1/selected.pt",
+        "checkpoints/sliding/cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed2/selected.pt"
+      ],
+      "window_ms": [
+        1200,
+        1200,
+        1200
+      ],
+      "train_stride_ms": [
+        5,
+        5,
+        5
+      ],
+      "whole_trial": [
+        0.8881088863378639,
+        0.890018417860331,
+        0.8924531951680951
+      ],
+      "per_bin": [
+        0.8933485429113818,
+        0.8950294797386626,
+        0.8959175940100473
+      ]
+    }
+  },
+  "whole_trial_H1_minus_C1": {
+    "point": 0.0018841618025344047,
+    "lo": -0.0016130669053805705,
+    "hi": 0.005207925506875591,
+    "seeds": [
+      0.0038956041081644743,
+      0.00022563860135838,
+      0.0015312426980803595
+    ]
+  },
+  "per_bin_H1_minus_C1": {
+    "point": 0.0014482045891905566,
+    "lo": -0.001969530286850112,
+    "hi": 0.00478857624292584,
+    "seeds": [
+      0.003795476154322963,
+      -0.0009240127041256763,
+      0.0014731503173743832
+    ]
+  },
+  "seed0_screen_passes": true,
+  "passes_rule": false
+}
