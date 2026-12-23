@@ -42,11 +42,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    his website URL). README tone stays as it is until this step.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
+**In flight (open PRs)** (#40, W&B run links, merged)
 
 | PR | What | Blocks |
 |---|---|---|
-| #40 | W&B run links for the three e20 seeds (step 5); multi-session Tiers B and C recorded as not run; train_benchmark records the CPU model in `hardware` | nothing |
 | #41 | Dense training at matched compute: a 5 ms train stride lifts Cortex to 0.897 per-bin / 0.892 sliding (+0.006 [+0.004, +0.008]) and becomes the sliding recipe; still trails the GRU (−0.006 [−0.010, −0.002]); no GRU variant passes | nothing |
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
