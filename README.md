@@ -1,52 +1,219 @@
 # Cortex-Engine
 
-A transformer decoder for motor cortex spikes, and the real-time serving system around it.
+Cortex-Engine reads the electrical activity of brain cells and predicts how a hand is moving. It
+includes the neural network that makes the prediction, the server that runs it live, and all of
+the testing I did to find out how well both of them work.
 
-A few hundred neurons in motor cortex carry enough information to say where a hand is
-moving. What matters is how the population evolves together over time
-([Churchland et al., 2012](https://doi.org/10.1038/nature11129)), not what any one cell
-does. A closed-loop brain-computer interface has to read that code fast. If the decoder
-misses its deadline, the cursor lags behind the user's intent. And the input doesn't arrive
-as a fixed tensor: it arrives as a stream of asynchronous spikes from whichever electrodes
-picked something up that day.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_overview_dark.svg">
+  <img alt="Flowchart. Brain cells fire and electrodes record them. Cortex-Engine reads the last 0.6 seconds. It predicts how fast the hand moves, and which way. That prediction could drive a cursor or a robotic arm, which is outside this project." src="docs/figures/flow_overview_light.svg" width="100%">
+</picture>
 
-I built Cortex-Engine to work through that problem end to end. It has three parts:
+If a term is new to you, there is a [word list](#word-list) near the bottom. If you already work in
+ML, the right side of this table is the short version and the full numbers are under
+[Technical details](#technical-details).
 
-- **Decoder.** A Perceiver-style model that compresses a variable-length set of spike
-  events into a fixed set of latents ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)).
-- **Serving stack.** A deadline-aware scheduler behind FastAPI (REST + WebSocket), with
-  Triton kernels, INT8 quantization, and Prometheus / Grafana / OpenTelemetry.
-- **Evaluation.** Every model is trained and scored on real macaque recordings, MC_Maze from
-  the [Neural Latents Benchmark](https://neurallatents.github.io/)
-  ([Pei et al., 2021](https://arxiv.org/abs/2109.04463)), under a causal protocol: a model
-  only ever sees spikes from the past.
+| | In plain words | For machine learning readers |
+|---|---|---|
+| **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.4 M-parameter Perceiver-style spike decoder behind a deadline-aware batching scheduler |
+| **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002 |
+| **Speed** | A typical answer takes **13.6 milliseconds** on an ordinary processor | `/stream` round trip on 4 CPU threads, earlier XS checkpoint: p50 13.6 ms, p99 21.3 ms. GPU pending |
+| **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes | MC_Maze, 3 seeds, paired bootstrap over 574 val trials |
 
-Every number below links to the script that produced it. When a result is negative,
-unresolved or still waiting on a GPU, I say so.
+## The problem
 
-![Per-bin val R² for Cortex-XS, GRU and Transformer on MC_Maze, with paired 95% intervals of Cortex minus each model](docs/figures/hero_r2.png)
+When you reach for a cup, cells in a part of your brain called the **motor cortex** send out tiny
+electrical pulses called **spikes**. One cell on its own does not tell you much, but if you record
+a hundred or so of them at once, the way the whole group changes over time shows where the hand is
+going ([Churchland et al., 2012](https://doi.org/10.1038/nature11129)). A program that turns those
+spikes into a predicted movement is called a **decoder**, and decoders are what allow a person with
+paralysis to move a cursor or a robotic arm by thinking about the movement.
 
-<sub>Rendered from [`dense_training_val.json`](benchmarks/training/dense_training_val.json) by `make figures`.</sub>
+I worked on this kind of technology during my senior year at Brown, as a product manager on
+Neuralace, a brain-computer interface at Blackrock Neurotech, while writing my honors thesis on
+detecting brain waves in EEG recordings. I built Cortex-Engine to work through the decoding problem
+end to end.
 
-## The short version
+Decoding is hard for two reasons. It has to be fast, because if the prediction comes late the cursor
+lags behind what the person meant to do. The spikes also arrive one at a time, at irregular moments,
+from whichever cells the electrodes happened to pick up that day, so there is no neat table of
+numbers to hand to a network.
 
-- **Cortex-XS decodes hand velocity at R² 0.897** from 600 ms of past spikes, scored at
-  every 5 ms bin of 574 held-out reaches.
-- **It beats a vanilla Transformer** by +0.014 (95% CI +0.010 to +0.017), **and a Wiener
-  filter** with spike history by +0.20.
-- **It does not beat a 0.5 M-parameter GRU.** The GRU leads by 0.006 (95% CI 0.002 to
-  0.010). The gap is small, but it is real on this val set.
-- **INT8 costs nothing in accuracy:** R² 0.7071 against 0.7067 in bf16, in 3.7 MB instead of
-  9.8 MB. The saving is storage only for now.
-- **GPU latency is not measured yet.** On a 4-core CPU, a streaming window round-trips in
-  13.6 ms p50 / 21.3 ms p99. The A10 numbers (p99 through the scheduler, kernel timings)
-  come from one session at the end; none of them are estimated.
+To test on real data I used MC_Maze, a public recording of 137 motor cortex cells in a monkey
+reaching through on-screen mazes, which comes from the
+[Neural Latents Benchmark](https://neurallatents.github.io/)
+([Pei et al., 2021](https://arxiv.org/abs/2109.04463)).
 
-## Decoding results
+## How it works
 
-**Continuous decoding** (MC_Maze, causal 600 ms windows, 3 seeds, val R²; intervals are
-paired bootstraps over whole val trials, so an interval that excludes 0 is a real
-difference; [per-bin report](benchmarks/training/dense_training_val.md),
+### The model
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_steps_dark.svg">
+  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots share what they found, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
+</picture>
+
+The model, which I call Cortex, goes from spikes to a movement in four steps:
+
+1. It lists the spikes. Time is cut into steps of 50 milliseconds, and each cell that fired during a
+   step becomes one entry, called a **token**, that says which cell it was, when it fired and how
+   many times. Quiet moments make fewer tokens, so they take less work to process.
+2. It summarizes them. The number of tokens changes from one moment to the next, so Cortex has 32
+   fixed slots, called **latents**, and each one looks over all of the tokens and collects what
+   matters.
+3. It combines the summaries by having the slots exchange information with each other, in two rounds.
+4. It predicts two numbers from the result, which are how fast the hand is moving sideways and how
+   fast it is moving up or down.
+
+This design is called a **Perceiver** ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)). I
+chose it because the summary stays the same size no matter how many cells were recorded, while a
+GRU is built for one fixed set of cells. That should give a Perceiver the edge when it learns from
+many recordings and many animals at once, as an earlier model called POYO does
+([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)). I have not been able to show
+that here, since my first small attempt with several recordings did not help and I have not run the
+larger ones, which need a graphics card.
+
+### The server
+
+The server loads the trained model, takes in spikes and sends predictions back. When several
+requests come in together, it groups them and puts the most urgent ones first, and if one group
+fails the others still go through.
+
+It also reports how many requests are arriving, how long each one takes and how hard the machine is
+working, so that you can see a problem before the person using it does. To find out where it
+breaks, I raised the load step by step until the server could not keep up:
+
+![Response times over 13 minutes: they climb as requests start to queue](docs/figures/grafana_latency.png)
+
+<sub>Response times on an ordinary 4-core processor with Cortex-S, a larger version of the model.
+The dashed line is my 30 ms target, which is meant for a graphics card, so this processor goes far
+past it once requests start to queue.</sub>
+
+## Results
+
+### Accuracy
+
+The score is called **R²**. A perfect prediction scores 1, and always guessing the average movement
+scores 0. I compared Cortex with three other decoders on the same data:
+
+| Decoder | What it is | Size | Score (R²) |
+|---|---|---|---|
+| GRU | A small network that reads the signal step by step and keeps a running memory | 0.5 M | **0.903** |
+| **Cortex (this project)** | Boils the spikes down to a short summary, then predicts from it | 2.4 M | **0.897** |
+| Transformer | The general design behind modern chatbots, applied to the same data | 3.2 M | 0.884 |
+| Wiener filter | A classic formula with no neural network, long used for this task | — | 0.697 |
+
+<sub>Size is how many numbers the model learns during training, in millions.</sub>
+
+Cortex beats the Transformer, and it beats the classic formula by a wide margin, but it does not
+beat the GRU, which is ahead by 0.006 at about a fifth of the size. The gap is small, but the GRU
+stays ahead when I redraw the test reaches at random, which I explain under
+[How I tested it](#how-i-tested-it).
+
+![Left: scores of Cortex, the GRU and the Transformer. Right: the difference between Cortex and each of them, with its 95% range](docs/figures/hero_r2.png)
+
+<sub>On the left, each large dot is a decoder's average score and the small dots are its three
+training runs, so further right is better. On the right is how far Cortex is ahead of each decoder
+(right of the dashed line) or behind it (left). If the bar does not touch the dashed line, the
+difference is unlikely to come from which reaches happened to be in the test. Drawn from
+[`dense_training_val.json`](benchmarks/training/dense_training_val.json) by `make figures`.</sub>
+
+### Speed
+
+With one live stream on 4 threads of an ordinary processor, Cortex typically answers in 13.6
+milliseconds, and 99 out of 100 answers arrive within 21.3. I measured this on an earlier trained
+version of Cortex. My target on a graphics card, an NVIDIA A10, is 30 milliseconds for 99 out of 100
+answers. I tested that once and withdrew the result because the test skipped part of the server, so
+I will be measuring it again.
+
+I also tried making the model smaller by storing its numbers in 8 bits each, which is called
+**INT8**. That took it from 9.8 MB to 3.7 MB without losing accuracy, although I measured this on an
+earlier version of Cortex of the same size and have not repeated it on the one scored above. By
+default the numbers are converted back before they are used, so the smaller model takes up less space
+but does not run any faster.
+
+### What I tried along the way
+
+| What I tried | Did it help? | What happened |
+|---|---|---|
+| Grouping spikes into steps of 50 milliseconds instead of 5 | Yes | The score went from 0.617 to 0.705 on an earlier test\*, and the other decoders gained too |
+| Cutting the recording into ten times as many overlapping pieces, for the same amount of computing | Yes | It added 0.006, which halved the gap to the GRU ([report](benchmarks/training/dense_training.md)) |
+| A model ten times the size | No | The score dropped from 0.702 to 0.631 on the earlier test\*, which suggests I am limited by the amount of data and not the size of the model |
+| Looking back over 1.2 seconds of spikes instead of 0.6 | No | I could not tell the difference apart from luck |
+| Hiding some spikes and having the model learn to fill them in first | No | It was no better on this recording |
+| Averaging the numbers the model learns over the course of training | No | It was no better |
+
+<sub>\* The earlier test scores a single moment per reach, so its scores are lower overall. On it, the
+bigger model and the 5 millisecond version were each trained once, while the versions they are
+compared with average three runs. Every experiment, including the failed ones, is in the
+[experiment log](benchmarks/training/experiments/README.md).</sub>
+
+## How I tested it
+
+The model only sees the past 0.6 seconds of spikes, because a live system would not have the future
+either. It learns from about 1,550 reaches, I choose between versions using about 170 others, and
+the scores in the accuracy table come from a further 574 that it never learned from.
+
+Training starts from random numbers, which means a single run can get lucky. This is why every
+network in the accuracy table was trained three times and scored by its average. For small gaps,
+like the one with the GRU, I also redraw the 574 reaches at random 2,000 times and see how much the
+gap moves, and I only count it if the same decoder stays ahead across the middle 95% of those
+redraws.
+
+I got two results wrong early on and have since fixed them. In one, the spikes and the hand movement
+had slipped out of step by up to 128 seconds, and in the other I had set up the classic formula
+badly, which made Cortex look better than it was. The old numbers are still in the
+[training results](benchmarks/training/results.md), marked as replaced.
+
+## Try it
+
+You need Python 3.12, and you do not need a graphics card.
+
+```bash
+pip install -c constraints.txt -e ".[dev,train]"   # install
+make demo                                          # start the server and send it spikes
+```
+
+The demo sends spikes to the server and prints the hand velocity that comes back, along with how
+long each step took. The spikes are made up and the model is untrained, so it shows you how a
+request moves through the system and not a real prediction.
+
+![The demo in a terminal: the server starts, receives spikes and returns hand velocity](docs/figures/demo.gif)
+
+<sub>For this recording I loaded a trained copy of Cortex-XS, the 2.4 M version of the model, on a
+4-core CPU. You can record it again with `make demo-gif`.</sub>
+
+To use the trained models or train your own, install [Git LFS](https://git-lfs.com/) first, because
+a normal clone does not download the models.
+
+```bash
+make checkpoints                    # trained checkpoints (245 MB)
+make data                           # download MC_Maze (~690 MB)
+make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
+make eval-dense                     # score Cortex and the baselines at every 5 ms bin
+```
+
+`make help` lists the rest, including the tests, the larger models, multi-GPU training, the load
+test and the full server stack.
+
+## What comes next
+
+The next step is one rented session on an NVIDIA A10, where I will measure response times, time the
+code I wrote specifically for graphics cards and train the largest model for the first time. The
+commands are in order in [the roadmap](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu). The
+open question after that is whether learning from many recordings would let Cortex pass the GRU,
+since on one recording the GRU is still the better decoder.
+
+## Technical details
+
+These are for machine learning and systems readers. Click a line to open it.
+
+<details>
+<summary><b>Accuracy: every score, its uncertainty, and a second test</b></summary>
+<br>
+
+MC_Maze, causal 600 ms windows, 3 seeds, val R². Intervals are paired bootstraps over whole val
+trials ([per-bin report](benchmarks/training/dense_training_val.md),
 [sliding-window report](benchmarks/training/sliding_window.md)):
 
 | Model | Params | Sliding windows | Every 5 ms bin | Cortex − model, every bin |
@@ -56,65 +223,92 @@ difference; [per-bin report](benchmarks/training/dense_training_val.md),
 | Vanilla Transformer | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
 | Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.201 [+0.191, +0.211] |
 
-"Sliding windows" scores the velocity at the end of a window placed every 50 ms through
-each trial. "Every 5 ms bin" scores each bin from 250 ms before movement onset to 450 ms
-after. Neither is the NLB leaderboard metric, which decodes acausally with a 100 ms lag.
+"Sliding windows" scores the velocity at the end of a window placed every 50 ms through each
+trial. "Every 5 ms bin" scores each bin from 250 ms before movement onset to 450 ms after, and
+is the score quoted above. Neither is the NLB leaderboard metric, which decodes acausally with a
+100 ms lag.
 
 **One target per trial** (velocity at movement onset, 574 targets;
 [report](benchmarks/training/trial_aligned_causal.md)): Wiener 0.671, GRU 0.725 ± 0.007,
-Transformer 0.711 ± 0.012, Cortex-XS 0.702 ± 0.007. With one target per trial the val set
-is too small to rank these models: the Cortex − GRU interval is −0.051 to +0.007, and every
+Transformer 0.711 ± 0.012, Cortex-XS 0.702 ± 0.007. With one target per trial the val set is too
+small to rank these models: the Cortex − GRU interval is −0.051 to +0.007, and every
 seed-ensemble comparison with the GRU also contains 0
-([ensembles](benchmarks/training/ensemble_causal.md)). Scoring many bins per trial is what
-made the differences measurable.
+([ensembles](benchmarks/training/ensemble_causal.md)). Scoring many bins per trial is what made
+the differences measurable.
 
-### What moved the numbers, and what didn't
+</details>
 
-The full log, with every run, is in
-[`benchmarks/training/experiments/README.md`](benchmarks/training/experiments/README.md).
+<details>
+<summary><b>Model: the layers</b></summary>
+<br>
 
-- **Two early results were wrong, and I've retracted them.** A velocity/spike alignment bug
-  (up to 128 s of drift) made every sliding-window model score R² ≈ 0. An early
-  "Cortex 0.60 vs Wiener 0.48" came from a Wiener filter with no intercept and too strong a
-  ridge penalty. Both are fixed, and the old numbers are kept in the
-  [training results](benchmarks/training/results.md) as superseded.
-- **Input representation mattered most.** Grouping spikes into 50 ms tokens instead of 5 ms
-  took Cortex-XS from 0.617 to 0.705 on the onset protocol. The baselines gained from the
-  same 50 ms bins.
-- **More varied training data helped.** Training windows every 5 ms instead of every 50 ms,
-  at the same compute, added +0.006 [+0.004, +0.008] and halved the gap to the GRU
-  ([dense training](benchmarks/training/dense_training.md)).
-- **Capacity did not help.** Cortex-S (24.8 M) scored 0.631, below the 2.4 M XS. With 1,549
-  training trials, model size is not the constraint.
-- **These did not help:** masked-spike pretraining on MC_Maze alone (0.699), an auxiliary
-  masked-spike loss, weight EMA, twice the spike history (1,200 ms; its small gain on
-  held-out trials is not resolvable), and a first, small multi-session pretraining tier
-  ([design](docs/multi_session_pretraining.md)). The latent bottleneck makes the model
-  independent of electrode count. That's where a Perceiver should have an edge over a GRU:
-  pretraining across sessions and animals, as POYO does
-  ([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)). The larger multi-session tiers
-  need a GPU and were not run.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_layers_dark.svg">
+  <img alt="Flowchart of the layers. Spike events (neuron_id, time_bin, value), then SpikeTokenizer (3 embedding lookups, summed; fused Triton kernel optional) giving E tokens, then cross-attention (L latent queries read the E spike tokens, SDPA) giving L latents, then N self-attention blocks (LayerNorm, QKV, SDPA, MLP), then the behavior head (one learned query per output) giving velocity x and y." src="docs/figures/flow_model_layers_light.svg" width="100%">
+</picture>
 
-## Systems results
+Nothing is cached between streaming windows. Tokens carry window-relative time bins, so a
+spike's cross-attention K/V changes every time the window slides. An exact per-token K/V table
+would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier embedding cache
+([profile](benchmarks/profiling/stream_cache.md)). The engineering decisions are written up in
+[`docs/writeup.md`](docs/writeup.md).
 
-**Serving** (through the real scheduler, warm-up discarded;
-[details](benchmarks/serving/results.md)):
+</details>
+
+<details>
+<summary><b>Server: how a request moves through it</b></summary>
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_request_dark.svg">
+  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="docs/figures/flow_request_light.svg" width="100%">
+</picture>
+
+</details>
+
+<details>
+<summary><b>Server: speed and throughput</b></summary>
+<br>
+
+Measured through the real scheduler, warm-up discarded
+([details](benchmarks/serving/results.md)):
 
 | Hardware | Model | Measurement | Result |
 |---|---|---|---|
 | 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
 | 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×), p99 307 ms |
-| 4-core CPU | Cortex-XS | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
+| 4-core CPU | Cortex-XS, earlier checkpoint | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
 | NVIDIA A10 | Cortex-S | p99 through the scheduler (target < 30 ms) | pending |
 
-The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new
-default is 0 ms, which measured 173–185 req/s for XS in a paired run
-([batch timeout](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)). An earlier A10
-report (255 req/s, "p99 ≈ 28 ms") came from a harness that never called the scheduler, so I
-withdrew it.
+The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new default
+is 0 ms, which measured 173–185 req/s for XS in a paired run
+([batch timeout](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0)). An earlier A10 report
+(255 req/s, "p99 ≈ 28 ms") came from a harness that never called the scheduler, so I withdrew it.
 
-**Kernels** (NVIDIA A10, against the baseline the model actually runs;
-[details](benchmarks/kernels/results.md)):
+</details>
+
+<details>
+<summary><b>Server: dashboards</b></summary>
+<br>
+
+`make docker-up` (NVIDIA GPU) or `make docker-up-cpu` starts the engine with Prometheus and
+Grafana; dashboards are at `localhost:3000` (admin / admin). The captures show 13 minutes of
+closed-loop load stepping from 4 to 40 clients, through saturation and a burst that times out
+(`scripts/grafana_screenshots.py` drives the traffic and takes them). The GPU panels fill during
+the A10 session.
+
+![Grafana traffic dashboard: request rate, error rate, queue depth, requests in flight](docs/figures/grafana_traffic.png)
+
+![Grafana resources dashboard: process CPU and memory; GPU panels empty on a CPU deployment](docs/figures/grafana_resources.png)
+
+</details>
+
+<details>
+<summary><b>GPU: custom Triton kernels</b></summary>
+<br>
+
+NVIDIA A10, against the baseline the model actually runs
+([details](benchmarks/kernels/results.md)):
 
 | Kernel | Result at serving shapes | Used by model |
 |---|---|---|
@@ -122,105 +316,27 @@ withdrew it.
 | Block-sparse cross-attention | 0.27–0.53× vs SDPA; 1.57× only at E=2048 / 25% density | no |
 | Fused RMSNorm + linear | 0.78–1.87×; model uses LayerNorm | no |
 
-At these small shapes, FlashAttention and cuBLAS win. The earlier "27×" was measured against
-an eager reference, not SDPA. All three kernels have CUDA correctness tests against PyTorch
+At these small shapes, FlashAttention and cuBLAS win. The earlier "27×" was measured against an
+eager reference, not SDPA. All three kernels have CUDA correctness tests against PyTorch
 references (`tests/unit/test_kernel_*.py`).
 
-**INT8** (per-channel; [details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)):
-weight-only 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS,
-in 3.7 MB instead of 9.8 MB fp32. The default forward pass still dequantizes, so it is no
-faster. A real INT8 GEMM is available as an opt-in; its GPU speed is measured in the A10
-session.
+</details>
 
-## Architecture
+<details>
+<summary><b>Size: INT8</b></summary>
+<br>
 
-```mermaid
-flowchart TD
-    A["Spike events<br/>(neuron_id, time_bin, value)"]
-    B["<b>SpikeTokenizer</b><br/>3 embedding lookups, summed → (E, D) tokens<br/>(fused Triton kernel available, off by default)"]
-    C["<b>Cross-attention</b><br/>L latent queries × E spike tokens (SDPA)"]
-    D["<b>Self-attention × N</b><br/>LayerNorm → QKV → SDPA → MLP"]
-    E["<b>Behavior head</b><br/>hand velocity (x, y)"]
-    A --> B --> C --> D --> E
-```
+Per-channel ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)): weight-only
+0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS, in 3.7 MB instead of
+9.8 MB fp32. I have not repeated this on the sliding-window checkpoint. The default forward pass
+still dequantizes, so it is no faster. A real INT8 GEMM is available as an opt-in, and its GPU
+speed will be measured in the A10 session.
 
-```mermaid
-flowchart LR
-    client(["client"])
-    validate["<b>validate</b><br/>(bounds, schema)"]
-    sched["<b>Scheduler</b><br/>EDF queue, batch ≤ 32"]
-    worker["<b>InferenceWorker</b><br/>1 thread, 1 GPU stream<br/>pinned H2D → forward → split per request"]
-    errors["<b>422 / 429 / 503 / 504</b><br/>per-batch failure isolation, request timeout"]
-    client -- "REST /decode" --> validate
-    client -- "WS /stream" --> validate
-    validate --> sched --> worker
-    validate -.-> errors
-    sched -.-> errors
-    worker -.-> errors
-    errors -.-> client
-```
+</details>
 
-Each active (neuron, time bin) pair becomes one token, so a quiet window costs less than a
-busy one. Nothing is cached between streaming windows. Tokens carry window-relative time
-bins, so a spike's cross-attention K/V changes every time the window slides. An exact
-per-token K/V table would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier
-embedding cache ([profile](benchmarks/profiling/stream_cache.md)). The engineering
-decisions are written up in [`docs/writeup.md`](docs/writeup.md).
-
-## Quickstart
-
-Install [Git LFS](https://git-lfs.com/) before `make checkpoints`; a normal clone does not
-download the weights.
-
-```bash
-pip install -c constraints.txt -e ".[dev,train]"   # Python 3.12; or: make dev-install
-make test-fast                      # CPU test suite
-make demo                           # start the server, send REST + WebSocket requests
-make data                           # download MC_Maze (~690 MB)
-make checkpoints                    # trained checkpoints (245 MB)
-make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
-make eval-dense                     # score Cortex and the baselines at every 5 ms bin
-make train-xs                       # trial-aligned recipe (also train-s, train-m)
-make eval                           # onset protocol: Wiener + every trained checkpoint
-make train-fsdp MODEL=s NPROC=2     # multi-GPU FSDP2 via torchrun
-make bench-serving                  # naive vs scheduler load test
-make docker-up                      # engine + Prometheus + Grafana (docker-up-cpu without a GPU)
-```
-
-![make demo on CPU with the trained Cortex-XS checkpoint](docs/figures/demo.gif)
-
-<sub>`make demo` on a 4-core CPU with `make checkpoints` weights (Cortex-XS trial-aligned recipe, 2.4 M params, 50 ms tokens); re-record with `make demo-gif`.</sub>
-
-`make help` lists every target.
-
-## Monitoring
-
-`make docker-up` (NVIDIA GPU) or `make docker-up-cpu` starts the engine with Prometheus and
-Grafana; dashboards are at `localhost:3000` (admin / admin). Below: Cortex-S on a 4-core CPU
-under 13 minutes of closed-loop load stepping from 4 to 40 clients, through saturation and a
-burst that times out (`scripts/grafana_screenshots.py` drives the traffic and takes the captures).
-
-![Grafana traffic dashboard: request rate, error rate, queue depth, requests in flight](docs/figures/grafana_traffic.png)
-
-![Grafana latency dashboard: p50 to p99.9 latency on a log scale, queue wait vs inference, SLO burn, batch sizes](docs/figures/grafana_latency.png)
-
-![Grafana resources dashboard: process CPU and memory; GPU panels empty on a CPU deployment](docs/figures/grafana_resources.png)
-
-<sub>CPU numbers, not the A10 SLO: p99 sits far above the 30 ms line (dashed) once requests
-queue. The GPU panels fill during the A10 session.</sub>
-
-## What is still open
-
-- **The A10 session.** Serving p99 through the scheduler, batch timeout 0 vs 5 ms, kernel
-  timings against SDPA, batch-1 latency, real INT8 GEMM speed, and Cortex-M training. The
-  commands, in order, are in [ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu).
-- **The GRU gap.** On one session, a small recurrent model is still the better decoder.
-  The open question is whether multi-session pretraining changes that.
-
-Everything is tracked in [`ROADMAP.md`](ROADMAP.md); every number is collected in
-[`BENCHMARKS.md`](BENCHMARKS.md).
-
-## Layout
+<details>
+<summary><b>Code: what is in each folder</b></summary>
+<br>
 
 ```
 cortex/
@@ -235,6 +351,35 @@ benchmarks/      per-concern results + raw JSON
 ops/             Dockerfile, docker-compose, Grafana dashboards, Helm, k6
 docs/            writeup, runbook, SLOs
 ```
+
+</details>
+
+## Word list
+
+| Word | Meaning |
+|---|---|
+| **Spike** | One short electrical pulse from a brain cell |
+| **Motor cortex** | The part of the brain that helps plan and control movement |
+| **Decoder** | A program that turns brain activity into a prediction, here hand movement |
+| **R²** | The score. 1 is perfect; 0 is no better than always guessing the average |
+| **95% interval (CI)** | The range a result stays in when the test reaches are redrawn at random. If it excludes 0, I call the difference real |
+| **Parameters** | The numbers a model learns during training. More parameters means a bigger model |
+| **Token** | One entry in the model's input: which cell, when, how many spikes |
+| **Latents** | The model's fixed set of summary slots |
+| **Seed** | The random starting point of a training run |
+| **Millisecond (ms)** | One thousandth of a second |
+| **p50 / p99** | Half of all answers are faster than p50; 99 out of 100 are faster than p99 |
+| **GPU** | A graphics card, which can run neural networks much faster than an ordinary processor (**CPU**) |
+
+## Read more
+
+| If you want | Read |
+|---|---|
+| Every number in one place | [`BENCHMARKS.md`](BENCHMARKS.md) |
+| The full story and the engineering decisions | [`docs/writeup.md`](docs/writeup.md) |
+| Every experiment, including the failed ones | [Experiment log](benchmarks/training/experiments/README.md) |
+| What happens next | [`ROADMAP.md`](ROADMAP.md) |
+| How to run and fix the server | [`docs/runbook.md`](docs/runbook.md) |
 
 ## License
 

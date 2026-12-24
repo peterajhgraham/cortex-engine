@@ -52,12 +52,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    per-bin result with paired intervals. No website link.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#42, README, and #43, opt-in INT8 GEMM and bucketed
-`torch.compile` serving with their A10 commands, merged)
+**In flight (open PRs)** (#45, README rewritten for readers new to neuroscience and
+machine learning, and a driver and docker check at the start of the A10 list, merged)
 
-| PR | What | Blocks |
-|---|---|---|
-| #44 | Longer spike history for Cortex (item 2): does not pass on the holdout, recipe unchanged. The A10 list overlaps its untimed setup work | the A10 session |
+None.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -97,12 +95,17 @@ and fills `sdpa_masked_ms`.
 
 The session, top to bottom, on one box: a full VM (step 7 needs docker) with one A10
 (not the A10G, a different card), git-lfs, Python 3.12, docker with
-nvidia-container-toolkit, a driver for CUDA 13, and push access to the repo.
+nvidia-container-toolkit, NVIDIA driver 580 or newer (CUDA 13), and push access to the repo.
 The box bills by the hour, so the untimed work overlaps: the downloads and the
 image build start together, and the correctness tests run while the image builds.
 Steps 2–6 and 8 are timed and run alone, with nothing else on the GPU or the CPU.
 
 ```bash
+# Check the box before downloading anything: an NVIDIA A10, driver 580 or newer, docker without sudo
+nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+docker info > /dev/null && echo "docker ok"     # if denied: sudo usermod -aG docker $USER, then log in again
+sudo apt-get update && sudo apt-get install -y git-lfs python3.12-venv
+
 # Setup
 git lfs install                        # before the clone, so the new Cortex-M weights are stored in LFS
 git clone https://github.com/peterajhgraham/cortex-engine.git && cd cortex-engine

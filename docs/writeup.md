@@ -86,18 +86,10 @@ Cortex-XS (4.8 M), Cortex-S (24.8 M) and Cortex-M (83.5 M).
 
 **Serving.** One request is one decode window:
 
-```mermaid
-flowchart LR
-    C[Client] -->|POST /decode or WS frame| V[Validate: schema + embedding bounds]
-    V -->|422 if invalid| C
-    V --> Q[Scheduler: deadline-ordered queue]
-    Q -->|429 if full| C
-    Q --> B[Collect batch: everything queued, up to 32]
-    B --> W[Worker thread: pack events, forward on CUDA stream]
-    W --> R[Split results per request]
-    R -->|504 on timeout, 500 on failure| C
-    R --> C
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/flow_request_dark.svg">
+  <img alt="Flowchart of a request. The client calls REST /decode or WebSocket /stream. Validation checks the schema and embedding bounds. The scheduler takes the earliest deadline first, in batches of up to 32. The inference worker runs one thread and one GPU stream, and splits the result per request. The hand velocity goes back to the client. Errors also go back: 422 invalid, 429 queue full, 503 not running, 504 timed out, 500 batch failed. A failed batch does not stop the next one." src="figures/flow_request_light.svg" width="100%">
+</picture>
 
 The scheduler is torch-free and owns batching, deadlines and failure isolation. The
 worker owns the model and runs every forward pass on a single thread, so the event

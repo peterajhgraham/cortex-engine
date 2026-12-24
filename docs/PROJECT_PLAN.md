@@ -177,7 +177,7 @@ and its benchmarks are recorded.
 
 - Top-level README polished to 90-second readability (hero figure, headline, results table, links)
 - Long-form writeup in `docs/writeup.md` (~4000 words, engineering-postmortem tone)
-- Architecture diagrams (mermaid)
+- Architecture diagrams (SVG, drawn by `make figures`)
 - Demo gif or video of the inference engine in action
 
 ### Tasks
