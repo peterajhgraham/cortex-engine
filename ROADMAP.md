@@ -52,12 +52,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    per-bin result with paired intervals. No website link.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#44, longer Cortex history, does not pass, and the overlapped
-A10 setup, merged)
+**In flight (open PRs)** (#45, README rewritten for readers new to neuroscience and
+machine learning, and a driver and docker check at the start of the A10 list, merged)
 
-| PR | What | Blocks |
-|---|---|---|
-| #45 | README rewritten for readers new to neuroscience and machine learning, with the technical detail together near the end and drawn flowcharts instead of Mermaid. The A10 list starts with a driver and docker check | nothing |
+None.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
