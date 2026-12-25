@@ -63,11 +63,9 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    Not run: the same schedule and sample budget for the GRU, whose lead may be understated.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)**
+**In flight (open PRs)** (#46, the paced speed test, and #47, the tuned Transformer, merged)
 
-- #46: the paced speed test, the two serving fixes it led to, the 10 ms target, and the
-  serving steps of the item 1 list rebuilt around it.
-- #47 (on top of #46): the tuned Transformer, and every claim it changes.
+None.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
