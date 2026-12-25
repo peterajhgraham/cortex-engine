@@ -145,7 +145,9 @@ for every model and column. Full report:
 C1 beats C0 on val in both protocols, and the intervals exclude 0. It closes
 about half of the gap to the GRU (sliding −0.013 → −0.007, per-bin −0.012 →
 −0.006). The gap is still resolvable: Cortex trails the GRU. The intervals
-cover which trials are in val, not which seeds were trained.
+cover which trials are in val, not which seeds were trained. The Transformer row
+is the untuned recipe; a tuned one scores 0.895 / 0.900, level with C1
+([log](experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
 
 Val was read by two runs of `make eval-dense` on the same final models. The
 first run stored only C1 − C0. The second added C1 − every other row, which

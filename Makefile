@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
-        eval-per-bin eval-dense \
+        eval-per-bin eval-dense tune-transformer eval-tuned-transformer \
         bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -23,7 +23,7 @@ help:
 	@echo ""
 	@echo "  Data + training (DEVICE=cpu unless overridden):"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (245 MB)"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (284 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
 	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output;"
 	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"
@@ -34,6 +34,9 @@ help:
 	@echo "    eval-per-bin   Per-bin eval (every 5 ms around onset) of the sliding models + onset"
 	@echo "                   comparison with the trial-aligned ones, 10 threads"
 	@echo "    eval-dense     eval-per-bin plus the 5 ms train-stride Cortex row and its intervals"
+	@echo "    tune-transformer  Holdout sweep of the Transformer baseline (18 settings, about"
+	@echo "                   20 CPU hours; JOBS=8 single-thread fits at a time)"
+	@echo "    eval-tuned-transformer  eval-dense plus the tuned Transformer row"
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
@@ -185,6 +188,27 @@ eval-dense:
 	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
 	    --out benchmarks/training/dense_training_val.md
 
+# Tuned Transformer (benchmarks/training/experiments/README.md, "Tuning the
+# Transformer"). The sweep reads the holdout only: T0 at the 10 threads of
+# sliding_window.json, which it must reproduce, then every arm at one thread.
+# It resumes: finished fits in checkpoints/tune_transformer are skipped.
+JOBS ?= 8
+tune-transformer:
+	for s in 0 1 2; do OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 \
+	    python scripts/tune_transformer.py fit T0 --seed $$s --threads 10 || exit 1; done
+	for s in 1 2 3; do python scripts/tune_transformer.py stage $$s --jobs $(JOBS) || exit 1; done
+	python scripts/tune_transformer.py report
+	python scripts/tune_transformer.py export
+
+TUNED_TRANSFORMER_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/transformer_tuned_sliding_seed$(s)_final.pt)
+eval-tuned-transformer:
+	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
+	    $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f)) \
+	    $(foreach f,$(DENSE_CKPTS),--extra-checkpoint $(f)) \
+	    $(foreach f,$(TUNED_TRANSFORMER_CKPTS),--transformer-checkpoint $(f)) \
+	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
+	    --out benchmarks/training/tuned_transformer_val.md
+
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).
 eval:
@@ -224,7 +248,7 @@ bench-quant:
 verify-serving:
 	python scripts/verify_serving.py $(or $(CKPT),$(SHIPPED))
 
-# Hero figure: every point is read from the per-bin eval JSON written by `make eval-dense`.
+# Hero figure: every point is read from the JSON written by `make eval-tuned-transformer`.
 figures:
 	python scripts/render_hero_figure.py
 	python scripts/render_diagrams.py

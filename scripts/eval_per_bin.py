@@ -187,12 +187,17 @@ def write_md(res: dict[str, Any], out: Path) -> None:
         if "baseline" in m
         for other in [m["baseline"]] + [o for o in m["per_bin"]["this_minus"] if o != m["baseline"]]
     ]
+    recipes = "\n".join(f"- {name}: {m['notes']}" for name, m in models.items() if "baseline" in m)
     extra_md = (  # empty without extra rows, so the committed report is unchanged
         ""
         if not extra_rows
         else f"""
 
 ## Extra rows against the committed row they would replace, then every other row (val, mean of seeds)
+
+The Models and Selection lines above describe the committed rows. The extra rows:
+
+{recipes}
 
 | Pair | Sliding [95% CI] | Per-bin pooled [95% CI] |
 |---|---|---|

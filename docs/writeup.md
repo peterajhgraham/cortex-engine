@@ -138,9 +138,15 @@ protocol ([report](../benchmarks/training/sliding_window.md)) every model decode
 GRU **0.899**, Cortex-XS 0.886, Transformer 0.878, Wiener 0.572. The 574 val
 trials now give 33,650 targets, so the paired intervals are narrow and the
 ranking is resolvable. Cortex first scored 0.861; a lower learning rate and a
-larger batch, chosen on the holdout, brought it to 0.886. It beats the
-Transformer by 0.008 (95% CI 0.004 to 0.012) and trails the GRU by 0.013 (95% CI
-0.009 to 0.017). Tuning the GRU the same way did not improve it.
+larger batch, chosen on the holdout, brought it to 0.886, and a denser training
+stride to 0.892. It trails the GRU by 0.007 (95% CI 0.003 to 0.012), and tuning
+the GRU the same way did not improve it.
+
+For a while it also beat the Transformer, by 0.014. That lead came from tuning:
+Cortex had been given about 17 settings and the Transformer one. With 18 settings of
+its own, chosen on the same holdout, the Transformer reached 0.895 and the two can no
+longer be ranked (Cortex − Transformer −0.003, 95% CI −0.007 to +0.000,
+[log](../benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
 
 ### Trial alignment, and a window that saw the future
 

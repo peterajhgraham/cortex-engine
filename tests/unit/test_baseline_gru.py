@@ -172,6 +172,29 @@ def test_fit_steps_on_holdout_keeps_the_best_eval_and_masks_the_loss() -> None:
         assert torch.equal(a, b)
 
 
+def test_fit_steps_on_holdout_schedule_scales_the_updates() -> None:
+    """A schedule that drops to 0 after step 2 freezes the weights from there on."""
+    torch.manual_seed(0)
+    x, y = torch.poisson(torch.full((8, 5, 4), 0.5)), torch.randn(8, 5, 2)
+    states = []
+
+    def score(m: CausalGRU) -> float:
+        states.append(m.head.weight.detach().clone())
+        return 0.0
+
+    fit_steps_on_holdout(
+        CausalGRU(4, hidden=8),
+        lambda: (x, y, None),
+        score,
+        1e-2,
+        4,
+        1,
+        make_scheduler=lambda opt: torch.optim.lr_scheduler.LambdaLR(opt, lambda s: float(s < 2)),
+    )
+    assert not torch.equal(states[0], states[1])
+    assert torch.equal(states[1], states[2]) and torch.equal(states[2], states[3])
+
+
 def test_fit_on_holdout_returns_the_best_holdout_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
     from cortex.training import baselines
 

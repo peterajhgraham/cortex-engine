@@ -98,8 +98,13 @@ the first recipe scored 0.861.
 |---|---|---|
 | Cortex-XS, e20 architecture (2.44 M), 50 ms tokens | 0.886 | — |
 | GRU, 50 ms bins | **0.899** | −0.013 [−0.017, −0.009] |
-| Transformer, 50 ms bins | 0.878 | +0.008 [+0.004, +0.012] |
+| Transformer, 50 ms bins, untuned | 0.878 | +0.008 [+0.004, +0.012] |
 | Wiener, 12×50 ms history (1 fit) | 0.572 | +0.313 [+0.303, +0.324] |
+
+Two later recipes score higher: Cortex with a 5 ms train stride, 0.892
+([dense training](dense_training.md)), and a tuned Transformer, 0.895
+([log](experiments/README.md#tuning-the-transformer-2026-12-24-cpu)). The gap between
+those two is not resolvable.
 
 ## Cortex under the causal protocol, 5 ms tokens (the original recipe)
 

@@ -16,7 +16,7 @@ ML, the right side of this table is the short version and the full numbers are u
 | | In plain words | For machine learning readers |
 |---|---|---|
 | **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.4 M-parameter Perceiver-style spike decoder behind a deadline-aware batching scheduler |
-| **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002 |
+| **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002. Cortex − tuned Transformer: −0.003, 95% CI −0.006 to +0.001 |
 | **Speed** | A laptop can run it live for **18 people at once**, with 99 out of 100 answers back within 10 milliseconds | `/stream`, 100 requests/s per session sent on a fixed clock, 2 threads of an Apple M4 Pro: p50 5.4 to 5.5 ms, p99 7.7 to 8.2 ms over 3 servers. GPU pending |
 | **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes | MC_Maze, 3 seeds, paired bootstrap over 574 val trials |
 
@@ -98,16 +98,16 @@ scores 0. I compared Cortex with three other decoders on the same data:
 | Decoder | What it is | Size | Score (R²) |
 |---|---|---|---|
 | GRU | A small network that reads the signal step by step and keeps a running memory | 0.5 M | **0.903** |
+| Transformer | The general design behind modern chatbots, applied to the same data | 3.2 M | 0.900 |
 | **Cortex (this project)** | Boils the spikes down to a short summary, then predicts from it | 2.4 M | **0.897** |
-| Transformer | The general design behind modern chatbots, applied to the same data | 3.2 M | 0.884 |
 | Wiener filter | A classic formula with no neural network, long used for this task | — | 0.697 |
 
 <sub>Size is how many numbers the model learns during training, in millions.</sub>
 
-Cortex beats the Transformer, and it beats the classic formula by a wide margin, but it does not
-beat the GRU, which is ahead by 0.006 at about a fifth of the size. The gap is small, but the GRU
-stays ahead when I redraw the test reaches at random, which I explain under
-[How I tested it](#how-i-tested-it).
+Cortex beats the classic formula by a wide margin, but it does not beat the GRU, which is ahead by
+0.006 at about a fifth of the size. That gap is small, but the GRU stays ahead when I redraw the
+test reaches at random, which I explain under [How I tested it](#how-i-tested-it). The Transformer
+is ahead by 0.003, and there the lead changes hands between redraws, so I count the two as level.
 
 ![Left: scores of Cortex, the GRU and the Transformer. Right: the difference between Cortex and each of them, with its 95% range](docs/figures/hero_r2.png)
 
@@ -115,7 +115,7 @@ stays ahead when I redraw the test reaches at random, which I explain under
 training runs, so further right is better. On the right is how far Cortex is ahead of each decoder
 (right of the dashed line) or behind it (left). If the bar does not touch the dashed line, the
 difference is unlikely to come from which reaches happened to be in the test. Drawn from
-[`dense_training_val.json`](benchmarks/training/dense_training_val.json) by `make figures`.</sub>
+[`tuned_transformer_val.json`](benchmarks/training/tuned_transformer_val.json) by `make figures`.</sub>
 
 ### Speed
 
@@ -176,6 +176,11 @@ had slipped out of step by up to 128 seconds, and in the other I had set up the 
 badly, which made Cortex look better than it was. The old numbers are still in the
 [training results](benchmarks/training/results.md), marked as replaced.
 
+I also used to say that Cortex beat the Transformer. That comparison was unfair, because I had tried
+about 17 settings for Cortex and only one for the Transformer. When I gave the Transformer 18
+settings of its own, its score went from 0.884 to 0.900 and the lead was gone
+([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
+
 ## Try it
 
 You need Python 3.12, and you do not need a graphics card.
@@ -198,10 +203,10 @@ To use the trained models or train your own, install [Git LFS](https://git-lfs.c
 a normal clone does not download the models.
 
 ```bash
-make checkpoints                    # trained checkpoints (245 MB)
+make checkpoints                    # trained checkpoints (284 MB)
 make data                           # download MC_Maze (~690 MB)
 make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
-make eval-dense                     # score Cortex and the baselines at every 5 ms bin
+make eval-tuned-transformer         # score Cortex and the baselines at every 5 ms bin
 ```
 
 `make help` lists the rest, including the tests, the larger models, multi-GPU training, the load
@@ -224,14 +229,15 @@ These are for machine learning and systems readers. Click a line to open it.
 <br>
 
 MC_Maze, causal 600 ms windows, 3 seeds, val R². Intervals are paired bootstraps over whole val
-trials ([per-bin report](benchmarks/training/dense_training_val.md),
+trials ([per-bin report](benchmarks/training/tuned_transformer_val.md),
 [sliding-window report](benchmarks/training/sliding_window.md)):
 
 | Model | Params | Sliding windows | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|---|
 | **Cortex-XS** (`make train-sliding`) | 2.4 M | 0.892 | **0.897** | reference |
 | GRU | 0.5 M | **0.899** | **0.903** | −0.006 [−0.010, −0.002] |
-| Vanilla Transformer | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
+| Transformer, tuned (18 settings) | 3.2 M | 0.895 | 0.900 | −0.003 [−0.006, +0.001] |
+| Transformer, first recipe | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
 | Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.201 [+0.191, +0.211] |
 
 "Sliding windows" scores the velocity at the end of a window placed every 50 ms through each

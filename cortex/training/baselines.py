@@ -17,6 +17,7 @@ from typing import Protocol, TypeVar, cast
 import numpy as np
 import torch
 from torch import Tensor, nn
+from torch.optim.lr_scheduler import LRScheduler
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from cortex.data.nlb import SessionData, rebin, training_segments
@@ -125,6 +126,7 @@ class VanillaTransformer(nn.Module):
         num_heads: int,
         max_time_bins: int,
         behavior_dim: int,
+        dropout: float = 0.1,
     ) -> None:
         super().__init__()
         self.input_proj = nn.Linear(n_neurons, hidden_dim)
@@ -134,6 +136,7 @@ class VanillaTransformer(nn.Module):
             hidden_dim,
             num_heads,
             dim_feedforward=4 * hidden_dim,
+            dropout=dropout,
             batch_first=True,
             norm_first=True,
             activation="gelu",
@@ -435,16 +438,23 @@ def fit_steps_on_holdout(
     steps: int,
     eval_every: int,
     select_best: bool = True,
+    weight_decay: float = 0.01,
+    grad_clip: float | None = None,
+    make_scheduler: Callable[[torch.optim.Optimizer], LRScheduler] | None = None,
 ) -> tuple[M, int, float, list[float]]:
     """AdamW on MSE for `steps` optimizer steps (masked to the scored targets
     when the batch has a mask), calling `score` every `eval_every` steps and at
     the last one. Returns the model at the best-scoring eval (the last one if
     not `select_best`), that eval's step and score, and every eval's score.
+    By default the learning rate is constant and gradients are not clipped;
+    `grad_clip` is a maximum gradient norm and `make_scheduler` builds a
+    per-step schedule around `lr`.
 
     The step-count analogue of fit_on_holdout, for budgets set in samples or
     compute rather than epochs. CPU only.
     """
-    opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler = make_scheduler(opt) if make_scheduler else None
     best: tuple[float, int, dict[str, Tensor]] = (float("-inf"), 0, {})
     curve: list[float] = []
     for step in range(steps):
@@ -454,7 +464,11 @@ def fit_steps_on_holdout(
         loss = nn.functional.mse_loss(out, y) if ok is None else ((out - y) ** 2)[ok].mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
+        if grad_clip is not None:
+            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
         opt.step()
+        if scheduler is not None:
+            scheduler.step()
         if (step + 1) % eval_every == 0 or step + 1 == steps:
             curve.append(score(model))
             log.info("baseline_step_eval", model=type(model).__name__, step=step + 1, r2=curve[-1])

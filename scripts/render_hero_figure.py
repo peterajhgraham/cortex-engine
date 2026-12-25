@@ -1,8 +1,8 @@
 """Render the README hero figure from the per-bin eval JSON.
 
-Every number is read from benchmarks/training/dense_training_val.json (written
-by `make eval-dense`), so re-running that eval and then this script keeps the
-figure true to the data.
+Every number is read from benchmarks/training/tuned_transformer_val.json (written
+by `make eval-tuned-transformer`), so re-running that eval and then this script
+keeps the figure true to the data.
 
     make figures
 
@@ -27,17 +27,17 @@ import numpy as np
 from matplotlib.ticker import MaxNLocator
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_JSON = ROOT / "benchmarks" / "training" / "dense_training_val.json"
+DEFAULT_JSON = ROOT / "benchmarks" / "training" / "tuned_transformer_val.json"
 DEFAULT_OUT = ROOT / "docs" / "figures" / "hero_r2.png"
 
 # The sliding recipe (`make train-sliding`), then the baselines it is compared with.
 CORTEX = "Cortex, 5 ms train stride (2.44 M)"
-BASELINES = ("GRU", "Transformer")
+BASELINES = ("GRU", "Transformer, tuned")
 WIENER = "Wiener, 12×50 ms history"
 LABELS = {
     CORTEX: "Cortex-XS\n(2.4 M params)",
     "GRU": "GRU\n(0.5 M params)",
-    "Transformer": "Transformer\n(3.2 M params)",
+    "Transformer, tuned": "Transformer\n(3.2 M params)",
 }
 
 # Reference categorical palette, slots 1-2 (validated adjacent pair).
@@ -101,12 +101,14 @@ def render(d: dict[str, Any], out: Path) -> None:
             capthick=2,
             zorder=3,
         )
-        # Anchor the label on the interval end nearest 0 so it grows away from the 0 line.
+        # Anchor the label on the interval end nearest 0, or just beside 0 if the
+        # interval contains it, so the text grows away from the 0 line.
         right = ci["point"] > 0
+        crosses = ci["lo"] < 0 < ci["hi"]
         ax_diff.annotate(
             f"{_fmt(ci['point'])}  [{_fmt(ci['lo'])}, {_fmt(ci['hi'])}]",
-            (ci["lo"] if right else ci["hi"], y[name]),
-            xytext=(0, 9),
+            (0 if crosses else ci["lo"] if right else ci["hi"], y[name]),
+            xytext=((5 if right else -5) if crosses else 0, 9),
             textcoords="offset points",
             ha="left" if right else "right",
             va="bottom",

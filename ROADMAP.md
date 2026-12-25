@@ -7,13 +7,12 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** a fair tuning sweep for the Transformer baseline on CPU (step 6c), then the
-A10 session (step 7).
+**Next:** the A10 session (step 7).
 Steps 1, 1b and 2 are done, including the dense-training follow-up
 ([report](benchmarks/training/dense_training.md)). A 5 ms train stride at the
 same compute is now the sliding recipe. Cortex reaches 0.897 per-bin (0.892
-sliding) and still trails the GRU 0.903 (−0.006, 95% CI −0.010 to −0.002). It
-beats the Transformer 0.884.
+sliding) and still trails the GRU 0.903 (−0.006, 95% CI −0.010 to −0.002). It is
+level with the tuned Transformer 0.900 (−0.003, 95% CI −0.006 to +0.001).
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the end.
@@ -25,7 +24,9 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    (#35).
 2. ~~Per-time-bin targets (item 2)~~: done, resolved
    ([report](benchmarks/training/per_bin.md)). At every 5 ms bin around onset,
-   Cortex trails the GRU (−0.012 [−0.016, −0.008]) and beats the Transformer.
+   Cortex trails the GRU (−0.012 [−0.016, −0.008]) and beats the untuned
+   Transformer; it trails the tuned one (step 6c, −0.008 [−0.012, −0.005]) until
+   the follow-up below.
    A streaming GRU beat a 600 ms one on the seed-0 holdout (+0.009). The same
    weights on 600 ms windows kept the gain: longer history added only +0.0006
    (unresolved). The gain comes from the streaming training (a loss at every
@@ -55,14 +56,18 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
    waited for each answer before asking again and hid 24 ms garbage-collection freezes.
    With those fixed, the shipped Cortex-XS serves 18 people at once inside 10 ms on a
    laptop CPU ([report](benchmarks/serving/results.md#latency-at-a-live-pace)).
-6c. Tune the Transformer baseline the way Cortex was tuned. It has had one fixed recipe
-   against about 17 settings for Cortex, so "beats the Transformer" needs this check.
+6c. ~~Tune the Transformer baseline the way Cortex was tuned~~: done (#47). 18 settings
+   chosen on the holdout took it from 0.884 to 0.900 per-bin, level with Cortex, so
+   "beats the Transformer" is withdrawn
+   ([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
+   Not run: the same schedule and sample budget for the GRU, whose lead may be understated.
 7. The A10 session: the item 1 list, top to bottom, once.
 
 **In flight (open PRs)**
 
 - #46: the paced speed test, the two serving fixes it led to, the 10 ms target, and the
   serving steps of the item 1 list rebuilt around it.
+- #47 (on top of #46): the tuned Transformer, and every claim it changes.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -70,7 +75,7 @@ other phase deliverable is done)
 | Phase | Item | Where it is handled |
 |---|---|---|
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
-| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008). With a 5 ms train stride (the current recipe), still trails: sliding 0.892 vs 0.899 (−0.007, −0.012 to −0.003), per-bin 0.897 vs 0.903 (−0.006, −0.010 to −0.002) | item 2 |
+| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the untuned Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008). With a 5 ms train stride (the current recipe), still trails: sliding 0.892 vs 0.899 (−0.007, −0.012 to −0.003), per-bin 0.897 vs 0.903 (−0.006, −0.010 to −0.002). The tuned Transformer scores 0.895 sliding and 0.900 per-bin, level with Cortex (per-bin −0.003, −0.006 to +0.001) | item 2 |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
 | 3 | p99 under 10 ms at a live pace, and how many people fit on one GPU | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
@@ -282,7 +287,7 @@ within this item:
   [report](benchmarks/training/sliding_window.md)).** Scoring every 50 ms of the
   same val trials gives intervals narrow enough to rank models. With its recipe
   chosen on the holdout (2026-12-21), Cortex beats the Wiener filter and the
-  Transformer and trails the GRU, every interval excluding 0. The per-bin
+  untuned Transformer and trails the GRU, every interval excluding 0. The per-bin
   protocol below is the trial-aligned version of the same idea.
 - **Hyperparameters for 50 ms tokens: done (2026-12-14, [log](benchmarks/training/experiments/README.md#50-ms-hyperparameter-sweep-2026-12-14-cpu)).**
   No setting beat the default by more than seed noise on the holdout, and every
@@ -301,7 +306,7 @@ Open:
   [report](benchmarks/training/per_bin.md)).** The sliding-trained models were
   scored at every 5 ms bin of [onset − 250, onset + 450) ms with causal inputs
   and lag 0, so the numbers are not NLB leaderboard numbers. Cortex trails the
-  GRU (−0.012 [−0.016, −0.008]) and beats the Transformer. At onset alone, the
+  GRU (−0.012 [−0.016, −0.008]) and beats the untuned Transformer. At onset alone, the
   trial-aligned models stay far ahead of the sliding-trained ones. A history
   probe found no resolvable gain from more than 600 ms of history. It did find
   a gain from streaming training with a loss at every step
