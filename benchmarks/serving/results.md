@@ -1,27 +1,82 @@
 # Serving Benchmarks
 
-Status: **A10 numbers need a rerun.** The CPU numbers below were measured through
-the real scheduler path, before serving began merging repeated (neuron, bin)
-events and dropping zero-count events (2026-12-21); the synthetic payloads contain
-repeats, so a re-run sends fewer tokens per request. The previous A10 numbers came
-from a harness that skipped the scheduler; they are kept at the bottom and labelled
-as such.
+Two questions, two tests. **Is every answer back within 10 ms, and for how many people?**
+is measured at a live pace by `scripts/latency_test.py`. **How many requests per second at
+most?** is measured on a saturated server by `scripts/load_test.py`. GPU numbers are
+pending ([ROADMAP item 1](../../ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu)).
 
-## How to measure
+## Latency at a live pace
+
+2026-12-25, Apple M4 Pro laptop, CPU only, 2 threads for the server, the shipped Cortex-XS
+(2.44 M, seed 0 of the 5 ms-stride sliding recipe). Report:
+[`cpu/latency_xs.md`](cpu/latency_xs.md).
+
+**18 people at once with 99 of 100 answers inside 10 ms**, on each of three freshly started
+servers, also when all 18 requests land at the same instant.
+
+| People | Requests arrive | p50 ms | p99 ms, three servers | Inside 10 ms |
+|---|---|---|---|---|
+| 1 | independently | 4.8 | 6.2, 6.5, 6.8 | on 3 of 3 |
+| 18 | independently | 5.4–5.5 | 7.7, 7.8, 8.2 | on 3 of 3 |
+| 18 | at the same instant | 8.4–8.5 | 9.3, 9.4, 9.4 | on 3 of 3 |
+| 19 | independently | 5.9–6.2 | 8.7, 8.8, 17.0 | on 2 of 3 |
+
+All 400,053 requests were answered, and no answer differed from the same model run offline.
+
+One person alone is slower than four (p50 4.8 against 1.3–1.8 ms). The likely reason is that
+the processor idles between requests and takes time to speed up again, as in
+[in-server worker time](#batch-timeout-5-ms-vs-0) below. This is a laptop with a desktop
+session running, so short interruptions are part of these numbers: one person's single worst
+answer took 211 ms. An earlier run, in which all three servers saw the same arrival pattern,
+gave 19 people, and the harness now varies the pattern.
+
+**Method.** Each person holds one `/stream` connection and sends the last 600 ms of real
+MC_Maze val spikes every 10 ms, on a clock that never waits for the server. An answer is timed
+from when its request was due, so a stall counts against every request it delays. The load
+generator is a separate process and a run is marked invalid if it falls behind its own clock.
+The time covers JSON, validation, queueing, batching and the model, and leaves out recording
+hardware, network and display. The search used 15-second probes; the table is 100,000 answers
+per row. Replaying a recording shows speed, not better control.
+
+### What the paced test found
+
+The old test sent each request only after the last answer, so when the server froze, the test
+stopped asking. At a live pace two costs showed up, both now fixed:
+
+- **Garbage collection.** Every full collection rescanned the loaded model and libraries and
+  froze the server for 24 ms (median), about four times a second with 8 people. The server now
+  marks them permanent after warm-up (`gc.freeze()` in `cortex/serve/app.py`), and the same run
+  had no full collection after startup ([pauses](cpu/gc_pauses.json)).
+- **One object per spike.** Each request built a Pydantic object per event and turned it back
+  into a dictionary. Requests are now validated straight from the JSON.
+
+Both fixes together, same test, same machine, three fresh servers each, 36,000 answers per row
+([before](cpu/latency_before_fixes.md), [after](cpu/latency_after_fixes.md)):
+
+| People | p99 before, ms | p99 after, ms |
+|---|---|---|
+| 1 | 7.5–13.5 | 6.3–7.7 |
+| 4 | 20.9–22.5 | 2.1–3.1 |
+| 8 | 30.1–30.8 | 2.7–3.3 |
+
+## Maximum throughput: how to measure
 
 `python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 --output <report>.md`
 runs the naive batch-1 baseline and the continuous-batching scheduler on the same
 model, device and payloads (`make bench-serving` writes `benchmarks/serving/latest.md`).
-The A10 commands, in order, are in
-[ROADMAP item 1](../../ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu).
 
 The harness ([`scripts/load_test.py`](../../scripts/load_test.py)):
 
 - sends requests through `Scheduler.submit()`, the same path `/decode` uses (HTTP excluded);
-- throws away `--warmup-requests` requests before it starts timing;
+- throws away `--warmup-requests` requests before it starts timing, and builds the measured
+  ones before the clock starts;
 - records the actual batch-size distribution from the worker;
 - puts a hard timeout on every request, so a stall shows up as a failure instead of hanging the run;
 - runs the naive baseline (sequential, batch=1, no scheduler) on the same hardware for the throughput ratio.
+
+The CPU numbers below predate two changes: serving now merges repeated (neuron, bin) events
+and drops zero-count ones (2026-12-21), and the fixes above (2026-12-25). Their latencies come
+from a saturated server and are not evidence for or against the 10 ms goal.
 
 ## CPU (measured, 4-thread x86 container, random weights)
 
@@ -40,9 +95,8 @@ Full reports: [`cpu/cortex_xs.md`](cpu/cortex_xs.md), [`cpu/cortex_s.md`](cpu/co
 **What this shows.** On CPU, batching barely helps throughput (about 1.15×) and makes
 latency much worse. A single request already saturates the cores, so
 batch-8 takes roughly 8× as long as batch-1. Continuous batching pays off when one
-request leaves the hardware idle, which is the GPU case. These CPU numbers are not
-evidence for or against the A10 SLO. They show that the scheduler works
-(no failures, batches of 8 form as expected) and give the per-device
+request leaves the hardware idle, which is the GPU case. These CPU numbers show that the
+scheduler works (no failures, batches of 8 form as expected) and give the per-device
 baseline that a throughput claim has to be measured against.
 
 ## Batch timeout: 5 ms vs 0
@@ -69,8 +123,8 @@ same setting at c=8, so it is not compared there.
 
 So the default is now 0, in the scheduler, the server settings, `load_test.py`, docker-compose
 and the Helm values. A wait only helps when the device would otherwise idle between arrivals,
-which a closed-loop CPU test never shows. The A10 rerun (ROADMAP item 1) should run
-`--batch-timeout-ms 0` and `5` side by side before that default is trusted on GPU.
+which a closed-loop CPU test never shows. The GPU session (ROADMAP item 1) compares 0 and
+5 ms at a live pace before that default is trusted there.
 
 **In-server worker time.** The worker's `cortex_inference_latency_seconds` averaged 12.0–12.4 ms
 per `/stream` frame against 6.7–7.0 ms for the same forward called back-to-back. That is not server
@@ -102,7 +156,5 @@ These numbers still give one rough figure. 500 serial batch-1 requests in 1.96 s
 **about 3.9 ms per Cortex-S request on the A10**: wall time divided by requests, so it
 includes host overhead and the warm-up spike, and the GPU model is from the author.
 The 27 ms p50 was almost all queueing: each request waited behind the other 7
-concurrent requests in the serial executor. So per-request compute is well inside
-the 30 ms budget. The A10 batch-1 rerun replaces this figure. Whether
-p99 stays under 30 ms with real batching at load is the open question the rerun
-above answers.
+concurrent requests in the serial executor. The GPU session replaces this figure and
+answers the open question: how many people Cortex-S can serve inside 10 ms.

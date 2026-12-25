@@ -12,11 +12,12 @@ measured number in [`BENCHMARKS.md`](../BENCHMARKS.md).
 
 **cortex-engine:** production inference infrastructure for transformer-based
 neural decoders. Custom Triton kernels, FSDP training, continuous batching,
-sub-30 ms p99 latency.
+p99 latency under 10 ms.
 
 **Hero targets** (targets, not results):
 
-- p99 latency under 30 ms for Cortex-S streaming inference on a single A10
+- p99 latency under 10 ms for live streaming inference, for as many people as one GPU
+  holds (the plan first said 30 ms for Cortex-S on an A10; [why 10 ms](slo.md#why-10-ms))
 - 5x throughput over a naive PyTorch baseline at saturating load
 - 4x memory reduction via INT8 quantization with less than 1% accuracy regression
 - Greater than 80% GPU utilization at peak throughput
@@ -128,7 +129,7 @@ and its benchmarks are recorded.
 
 ### Definition of Done
 
-- [ ] p99 latency under 30ms for Cortex-S streaming inference
+- [ ] p99 latency under 10 ms for streaming inference, with the number of people served
 - [ ] 5x throughput vs naive PyTorch baseline at saturating load
 - [ ] Greater than 80% GPU utilization at peak throughput
 - [ ] Load test passes k6 SLO threshold; load test reports in `benchmarks/serving/`

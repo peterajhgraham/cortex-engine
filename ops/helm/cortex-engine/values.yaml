@@ -21,7 +21,7 @@ config:
   maxBatchSize: 32
   maxQueueSize: 256  # CORTEX_MAX_QUEUE: requests queued beyond this get 429
   batchTimeoutMs: 0
-  deadlineMs: 30
+  deadlineMs: 10
   device: "cuda"
   logLevel: "INFO"
   useKernels: false  # CORTEX_USE_KERNELS: fused Triton tokenizer

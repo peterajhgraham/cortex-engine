@@ -114,7 +114,7 @@ All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window 
 
 ### High p99 latency (`HighP99Latency` alert)
 
-**Symptoms:** p99 above 50 ms for 2+ minutes.
+**Symptoms:** p99 above 10 ms for 2+ minutes.
 
 **Diagnosis:**
 
@@ -130,7 +130,7 @@ All dashboards auto-refresh every 5 seconds and show a 15-minute rolling window 
 
 | Cause | Fix |
 |---|---|
-| Traffic spike | Horizontal scale or activate rate limiting |
+| More people than the server holds (see [capacity](../benchmarks/serving/results.md)) | Horizontal scale or activate rate limiting |
 | GPU memory pressure | Reduce `CORTEX_MAX_BATCH` |
 | Bad client sending oversized windows | Add per-session rate limiting |
 | Recent bad deploy | Roll back (see below) |
@@ -234,8 +234,9 @@ during the 100 req/s stage; 280–420 req/s served once the offered rate passed
 ~500 req/s; 35% of the run's 87.5 k requests shed with 429.
 
 Results stream to stdout; nothing is written to disk. Watch the Grafana
-**Latency** dashboard for live system behavior under load. For a report with raw
-JSON, use `scripts/load_test.py` (`make bench-serving`).
+**Latency** dashboard for live system behavior under load. For reports with raw JSON,
+use `make bench-latency CKPT=<path>` (is every answer inside 10 ms, and for how many
+people) and `make bench-serving` (maximum throughput).
 
 ### Capture an inference profile
 

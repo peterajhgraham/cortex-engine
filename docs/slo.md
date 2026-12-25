@@ -5,36 +5,59 @@ detecting and responding to SLO burn.
 
 ## Why SLOs
 
-A real-time BCI inference system has hard latency budgets imposed by physiology:
-neural decoders must respond fast enough that the closed-loop interaction feels
-natural to the user. We define SLOs that reflect those constraints and operate
-the system against them.
+Someone steering a cursor with their brain activity corrects its path as they see it
+move. A late answer makes them overshoot and correct again: in one monkey study every
+added 100 ms made a reach about 185 ms slower
+([Willett et al., 2013](https://pmc.ncbi.nlm.nih.gov/articles/PMC4019387)). The decoder
+is one part of that delay, next to recording, binning and the screen, and it is the
+part this project controls.
 
 ## Defined SLOs
 
 | SLO | Target | Measurement window | Error budget |
 |---|---|---|---|
-| **Latency** | 99% of requests complete in <50ms | Rolling 30 days | 1% of requests |
+| **Latency** | 99% of requests complete in < 10 ms, however many people are connected | Rolling 30 days | 1% of requests |
 | **Availability** | 99.9% of requests succeed (no server fault: 500, 503, 504) | Rolling 30 days | 0.1% of requests, about 43 minutes/month of full outage |
-| **Throughput capacity** | Sustain 1000 req/s without degradation | Steady state | n/a (capacity, not SLO) |
+| **Capacity** | Reported, not promised: the most people one server holds inside the latency SLO | Per machine and model | n/a |
 
 "Requests" are `/decode` calls and `/stream` frames. Client errors (422 for an
 invalid event or frame, 429 when the queue is full) do not count against
 availability: they are the server refusing bad or excess input, not failing.
 
-The 50ms latency SLO is set higher than the 30ms target so we have headroom for
-operational drift before customer impact. The k6 load test
-(`ops/k6/load_test.js`) checks the stricter 30 ms target (`p(99)<30`), not the
-50 ms SLO.
+### Why 10 ms
+
+New data arrives every 10 ms in [BRAND](https://pmc.ncbi.nlm.nih.gov/articles/PMC11021878/),
+a decoding system tested with a person with paralysis, so an answer inside 10 ms is ready
+before the next request. It is an engineering budget and not a biological threshold: we
+found no study that tested added delays of 5 to 50 ms in a brain-computer interface. Going
+far below it buys little, because recording, binning and the display add more than that.
+
+The target does not change with load. A person feels the same lag whether the model is slow
+or other people are using the server, so load is reported as capacity: how many people fit
+before the SLO breaks. Until 2026-12-24 the documents used a 30 ms target and a 50 ms alert,
+and neither had a source.
+
+### How it is tested
+
+`scripts/latency_test.py` (`make bench-latency`) replays real recordings as live sessions,
+one request per person every 10 ms on a clock that never waits for the server, and times each
+answer from when its request was due. Results are in
+[`benchmarks/serving/results.md`](../benchmarks/serving/results.md). The k6 script
+(`ops/k6/load_test.js`) checks the same 10 ms on a deployed stack with synthetic requests.
 
 ## How SLOs Are Measured
 
 All SLOs are measured from Prometheus metrics scraped from the inference server
 (`[5m]` below; the burn-rate rules use the windows listed further down):
 
-- Latency, share of slow requests: `1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[5m])) / sum(rate(cortex_request_latency_seconds_count[5m]))`
+- Latency, share of slow requests: `1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.01"}[5m])) / sum(rate(cortex_request_latency_seconds_count[5m]))`
 - Availability, share of failed requests: `sum(rate(cortex_errors_total{error_type=~"inference_error|request_timeout|scheduler_not_running"}[5m])) / sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[5m]))`
 - Throughput: `sum(rate(cortex_requests_total{endpoint=~"decode|stream"}[5m]))`
+
+The server starts its clock when it takes a frame off the connection and handles one
+frame per session at a time, so it can't see how long a frame waited behind the previous
+one. `scripts/latency_test.py` measures from the client and has no such blind spot. Frames
+that end in an error are counted by availability, not here.
 
 `worker_error` is left out of the availability numerator because a failed batch
 already counts once per request as `inference_error`.

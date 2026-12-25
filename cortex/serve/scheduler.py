@@ -85,7 +85,7 @@ class Scheduler:
         max_batch_size: int = 32,
         max_queue_size: int = 256,
         batch_timeout_ms: float = 0.0,
-        default_deadline_ms: float = 30.0,
+        default_deadline_ms: float = 10.0,
         request_timeout_ms: float = 2000.0,
     ) -> None:
         self.worker = worker

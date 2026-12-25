@@ -7,7 +7,8 @@ the "In flight" list below in the same PR.
 
 ## Status at a glance
 
-**Next:** the A10 session (step 7).
+**Next:** a fair tuning sweep for the Transformer baseline on CPU (step 6c), then the
+A10 session (step 7).
 Steps 1, 1b and 2 are done, including the dense-training follow-up
 ([report](benchmarks/training/dense_training.md)). A 5 ms train stride at the
 same compute is now the sliding recipe. Cortex reaches 0.897 per-bin (0.892
@@ -50,12 +51,18 @@ NVIDIA GPU goes on the item 1 list and waits for the single A10 session at the e
 6. ~~README in Peter's voice as a computational neuroscience researcher~~: done
    (#42). Science first, then the engineering; the hero figure is the
    per-bin result with paired intervals. No website link.
+6b. ~~Speed test at a live pace, one 10 ms target for any load~~: done (#46). The old test
+   waited for each answer before asking again and hid 24 ms garbage-collection freezes.
+   With those fixed, the shipped Cortex-XS serves 18 people at once inside 10 ms on a
+   laptop CPU ([report](benchmarks/serving/results.md#latency-at-a-live-pace)).
+6c. Tune the Transformer baseline the way Cortex was tuned. It has had one fixed recipe
+   against about 17 settings for Cortex, so "beats the Transformer" needs this check.
 7. The A10 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#45, README rewritten for readers new to neuroscience and
-machine learning, and a driver and docker check at the start of the A10 list, merged)
+**In flight (open PRs)**
 
-None.
+- #46: the paced speed test, the two serving fixes it led to, the 10 ms target, and the
+  serving steps of the item 1 list rebuilt around it.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -65,7 +72,7 @@ other phase deliverable is done)
 | 1 | Cortex-M trains to convergence | A10 session, item 1 |
 | 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008). With a 5 ms train stride (the current recipe), still trails: sliding 0.892 vs 0.899 (−0.007, −0.012 to −0.003), per-bin 0.897 vs 0.903 (−0.006, −0.010 to −0.002) | item 2 |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | A10 session, item 1 |
-| 3 | p99 under 30 ms for Cortex-S through the scheduler | A10 session, item 1 |
+| 3 | p99 under 10 ms at a live pace, and how many people fit on one GPU | A10 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | A10 session, item 1; item 4 |
 | 3 | GPU utilisation above 80% at peak | A10 session, item 1 |
 
@@ -75,7 +82,7 @@ questions.
 
 ## 1. A10 re-run of the numbers that need a GPU
 
-**Pending: one rented A10 session (~2 hours), done once at the end**, after every
+**Pending: one rented A10 session (~3 hours), done once at the end**, after every
 CPU step in the order above, so it measures the final code and model. Not started:
 there is no GPU yet. Nothing else in this file depends on it.
 
@@ -85,10 +92,13 @@ mid-task: it is added here, with its exact command, in the same PR as the work t
 creates it, and CPU work carries on. Before the session, check that the list is
 complete, ordered and runnable top to bottom.
 
-Why an A10: the latency target is "p99 under 30 ms for Cortex-S on a single A10",
-and the Triton kernels only run on NVIDIA GPUs. The earlier A10 serving numbers are
-superseded (the harness skipped the scheduler), and the serving code has changed
-since (batch timeout default 0, streaming cache removed). The kernel rows were
+Why a GPU: it shows how many people one machine can serve with every answer inside
+the 10 ms target ([why 10 ms](docs/slo.md#why-10-ms)), whether the larger Cortex-S
+meets it at all, and the Triton kernels only run on NVIDIA GPUs. One person on the
+shipped Cortex-XS does not need one
+([CPU result](benchmarks/serving/results.md#latency-at-a-live-pace)). The earlier A10
+serving numbers are superseded (the harness skipped the scheduler), and the serving code
+has changed since (batch timeout default 0, streaming cache removed). The kernel rows were
 measured against SDPA / cuBLAS on an A10 in 2026-05, on older code, and only their
 "27×" headline (against an eager reference) is superseded; the rerun refreshes them
 and fills `sdpa_masked_ms`.
@@ -123,7 +133,9 @@ nvidia-smi --query-gpu=driver_version --format=csv,noheader | tee -a benchmarks/
 # Fails if the driver is too old for torch's CUDA build (torch 2.16.0 from PyPI: CUDA 13).
 python -c "import torch, triton; assert torch.cuda.is_available(); print('torch', torch.__version__, 'cuda', torch.version.cuda, 'triton', triton.__version__)" \
     | tee -a benchmarks/serving/a10/gpu.txt
-# The shipped Cortex-S: 50 ms tokens, so requests take the production re-binning path.
+# The model behind the README's accuracy numbers, and the larger Cortex-S. Both use
+# 50 ms tokens, so requests take the production re-binning path.
+XS=benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt
 CKPT=benchmarks/training/cortex_s_tok50_seed0_final.pt
 
 # 1. Correctness on CUDA, before any sweep. Triton tests, including the model-level
@@ -147,50 +159,46 @@ make bench-kernels
 python -c "import time,torch; from cortex.kernels.tokenizer import fused_tokenizer as f; d='cuda'; t=[torch.randn(n,512,device=d) for n in (512,1024,16)]; [f(*t,*(torch.randint(0,16,(e,),device=d) for _ in range(3))) for e in (600,1200,2400,4800,9600,19200)]; torch.cuda.synchronize(); ts=[]; [ (torch.cuda.synchronize(), s:=time.perf_counter(), f(*t,*(torch.randint(0,16,(e,),device=d) for _ in range(3))), torch.cuda.synchronize(), ts.append((time.perf_counter()-s)*1e3)) for e in range(513,19000,97)]; print(f'max {max(ts):.3f} ms over {len(ts)} new E values')" \
     | tee benchmarks/kernels/autotune_buckets_a10.txt
 
-# 3. Scheduler p99 against the 30 ms SLO, and its gain over the naive baseline
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c8.md
+# 3. The 10 ms goal at a live pace: one person, then the most people that fit. 100,000
+#    answers per load point over three fresh servers. The report names every load at or
+#    below the capacity that missed the target on some server.
+export CORTEX_DEVICE=cuda
+python scripts/latency_test.py --checkpoint $XS --streams 1 --find-capacity \
+    --output benchmarks/serving/a10/latency_xs.md
+python scripts/latency_test.py --model s --checkpoint $CKPT --streams 1 --find-capacity \
+    --output benchmarks/serving/a10/latency_s.md
+
+# 4. The same for Cortex-S under each serving option, shorter: batch timeout 5 ms (the
+#    default 0 was chosen on CPU), the fused Triton tokenizer, and torch.compile with CUDA
+#    graphs (item 4). Compare the capacities with latency_s.
+CORTEX_BATCH_TIMEOUT_MS=5 python scripts/latency_test.py --model s --checkpoint $CKPT --streams 1 \
+    --find-capacity --answers 30000 --output benchmarks/serving/a10/latency_s_bt5.md
+CORTEX_USE_KERNELS=1 python scripts/latency_test.py --model s --checkpoint $CKPT --streams 1 \
+    --find-capacity --answers 30000 --output benchmarks/serving/a10/latency_s_kernels.md
+CORTEX_COMPILE=1 python scripts/latency_test.py --model s --checkpoint $CKPT --streams 1 \
+    --find-capacity --answers 30000 --output benchmarks/serving/a10/latency_s_compiled.md
+
+# 5. Maximum throughput against the naive batch-1 baseline (the 5x target), with GPU
+#    utilisation traced, with timestamps, over a scheduler-only run: --compare spends half
+#    its time in the naive baseline. The naive run also replaces the old ~3.9 ms figure.
 python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
     --output benchmarks/serving/a10/cortex_s_c32.md
-
-# 4. Batch timeout 0 (default, chosen on CPU) vs 5 ms. GPU utilisation at peak is
-#    traced, with timestamps, over the scheduler-only run: --compare above spends
-#    half its time in the naive baseline.
 nvidia-smi dmon -s u -o DT > benchmarks/serving/a10/gpu_util_c32.txt & DMON=$!
-python scripts/load_test.py --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
-    --batch-timeout-ms 0 --output benchmarks/serving/a10/cortex_s_c32_bt0.md
+python scripts/load_test.py --model s --checkpoint $CKPT --concurrency 32 --requests 4000 \
+    --output benchmarks/serving/a10/cortex_s_c32_util.md
 kill $DMON
-python scripts/load_test.py --model s --checkpoint $CKPT --concurrency 32 --requests 2000 \
-    --batch-timeout-ms 5 --output benchmarks/serving/a10/cortex_s_c32_bt5.md
-# Fused tokenizer in the serving path (CORTEX_USE_KERNELS); compare with cortex_s_c32_bt0.
-python scripts/load_test.py --model s --checkpoint $CKPT --use-kernels --concurrency 32 --requests 2000 \
-    --output benchmarks/serving/a10/cortex_s_c32_kernels.md
-
-# 5. Batch-1 latency (replaces the old ~3.9 ms per-request figure)
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c1.md
 # The first request after /ready is warm (warmup runs real forward passes), and the GPU
 # gauges are exported (utilisation sampled off the request path; total memory for the
 # HighGPUMemory alert).
 CORTEX_DEVICE=cuda CORTEX_MODEL=s CORTEX_CHECKPOINT=$CKPT uvicorn cortex.serve.app:app --port 8080 & SERVER=$!
 until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
-{ python scripts/load_test.py --url http://localhost:8080 --requests 1 --concurrency 1
+{ python scripts/load_test.py --url http://localhost:8080 --requests 1 --warmup-requests 0 --concurrency 1
   curl -s localhost:8080/metrics/ | grep -E '^cortex_gpu_(utilization_percent|memory_total_bytes|memory_used_bytes)'
 } 2>&1 | tee benchmarks/serving/a10/cold_start.txt
-kill $SERVER
+kill $SERVER; wait $SERVER     # frees the port before the next server starts
 
-# 5b. Batch-1 and c=8 latency, eager vs torch.compile(mode="reduce-overhead") with padded
-#     (batch, events) buckets and CUDA graphs (item 4). Pairs run back to back;
-#     forward_passes in each .json must show "eager": 0 for the compiled runs.
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c1_eager.md
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 1 --requests 500 \
-    --compile --output benchmarks/serving/a10/cortex_s_c1_compiled.md
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
-    --output benchmarks/serving/a10/cortex_s_c8_eager.md
-python scripts/load_test.py --compare --model s --checkpoint $CKPT --concurrency 8 --requests 500 \
-    --compile --output benchmarks/serving/a10/cortex_s_c8_compiled.md
-# Server with CORTEX_COMPILE: startup time (compile warmup of every bucket) and no eager fallback
+# 5b. Server with CORTEX_COMPILE: startup time (compile warmup of every bucket) and no eager
+#     fallback (cortex_forward_passes_total must show no path="eager" beyond warmup)
 CORTEX_DEVICE=cuda CORTEX_MODEL=s CORTEX_CHECKPOINT=$CKPT CORTEX_COMPILE=1 \
     uvicorn cortex.serve.app:app --port 8080 > benchmarks/serving/a10/compile_server.log 2>&1 & SERVER=$!
 until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
@@ -199,7 +207,7 @@ until curl -sf localhost:8080/ready >/dev/null; do sleep 1; done
   python scripts/load_test.py --url http://localhost:8080 --requests 200 --concurrency 1
   curl -s localhost:8080/metrics/ | grep -E '^cortex_forward_passes_total'
 } 2>&1 | tee benchmarks/serving/a10/compile_server.txt
-kill $SERVER
+kill $SERVER; wait $SERVER
 
 # 6. First CUDA section profile, written beside (not over) the MPS baseline_report.md
 python scripts/profile_inference.py --device cuda --out-dir benchmarks/profiling/cuda
@@ -312,7 +320,7 @@ At serving shapes, launch overhead rather than FLOPs is the cost, which is why e
 Triton kernel loses to vendor libraries there. Try `torch.compile(mode="reduce-overhead")` /
 CUDA graphs with bucketed event counts before writing more kernels. Code: opt-in
 `CORTEX_COMPILE` / `load_test.py --compile` (#43); measured in the A10 session,
-step 5b. A pipelined scheduler (form batch N+1 while batch N runs) would give the
+steps 4 and 5b. A pipelined scheduler (form batch N+1 while batch N runs) would give the
 CUDA streams something to overlap.
 
 ## 6. True INT8 matmul

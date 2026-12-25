@@ -16,12 +16,13 @@ REQUEST_COUNTER = Counter(
 )
 
 # endpoint="decode": every POST /decode; endpoint="stream": each answered
-# WebSocket frame. The SLO alerts and the latency dashboard read this.
+# WebSocket frame. The SLO alerts and the latency dashboard read this; they need
+# a bucket edge at the 10 ms target and enough edges around it to place a p99.
 REQUEST_LATENCY = Histogram(
     "cortex_request_latency_seconds",
     "Server-side request latency: validation, queue wait and inference",
     ["endpoint"],
-    buckets=(0.001, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+    buckets=(0.001, 0.002, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
 )
 
 # Queue and scheduler

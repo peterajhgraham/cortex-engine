@@ -399,8 +399,19 @@ and gains only about 1.15× in throughput over naive batch-1, while p99 grows se
 times ([numbers](../benchmarks/serving/results.md#cpu-measured-4-thread-x86-container-random-weights)).
 On CPU, batching barely helps throughput and hurts latency: one request already
 saturates the cores, so batch 8 takes about 8× as long. Continuous batching pays off when
-one request leaves the hardware idle, which is the GPU case. The A10 rerun through
-the scheduler is the number that settles the 30 ms SLO.
+one request leaves the hardware idle, which is the GPU case.
+
+**Then the load itself was wrong.** Both harnesses sent the next request only after the
+last answer. A live recording doesn't wait: data arrives on a fixed clock. A client that
+waits slows down with the server, so a stall is counted once per client instead of
+once per request it delays. `scripts/latency_test.py` replays real MC_Maze windows as live
+sessions, one request per person every 10 ms, and times each answer from when its request was
+due. It found the server freezing for 24 ms on every full garbage collection, because
+Python rescanned the loaded model and libraries each time. Freezing those objects after
+warm-up and validating requests straight from the JSON took p99 with 8 people from 30 ms to
+3 ms on a laptop CPU, which now holds [18 people inside
+10 ms](../benchmarks/serving/results.md#latency-at-a-live-pace). The target itself moved
+from an unsourced 30 ms to [10 ms at any load](slo.md#why-10-ms).
 
 ---
 
@@ -441,7 +452,7 @@ The status, stated plainly:
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
 | INT8 | ≤ 0.1% R² change vs bf16 on all four checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
-| Serving | ≈3.9 ms per serial batch-1 request (A10, old harness, warm-up included); scheduler p99 on A10 pending | derived / pending |
+| Serving | Cortex-XS: 18 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending | measured / pending |
 | Tests | CPU suite incl. serving integration and 2-process checkpointing (`make test-fast`, run in CI) | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
