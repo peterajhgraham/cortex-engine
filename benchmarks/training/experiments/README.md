@@ -413,7 +413,8 @@ the 5 ms train stride below replaced it), holdout 0.883 / 0.885 /
 | Wiener, 12×50 ms history | 0.572 | +0.313 [+0.303, +0.324] |
 
 The gap to the GRU shrank by two thirds but is still resolvable: Cortex trails
-it. Cortex now beats the Transformer, and that is resolvable too. The GRU and
+it. Cortex now beats the Transformer, and that is resolvable too (this Transformer
+was untuned; see [Tuning the Transformer](#tuning-the-transformer-2026-12-24-cpu)). The GRU and
 Transformer val scores match the #34 run to the last digit (same seeds, same
 machine).
 
@@ -458,7 +459,7 @@ selected step as before the change, bit for bit.
 | Wiener, 12×50 ms history | 0.572 | 0.697 | +0.195 [+0.185, +0.205] |
 
 The per-bin protocol keeps the sliding ranking, and both comparisons resolve:
-Cortex still trails the GRU (by 0.012) and beats the Transformer. Every model
+Cortex still trails the GRU (by 0.012) and beats the untuned Transformer. Every model
 scores a little higher than on sliding windows. The likely reason: the per-bin
 region holds about 97% of the sliding val variance but leaves out most hold
 and inter-trial bins and their residuals.
@@ -649,6 +650,170 @@ python scripts/screen_dense_training.py cortex --names C1 H1 --threads 5 \
   $(for s in 0 1 2; do echo --baseline benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed${s}_final.pt \
     --arm checkpoints/sliding/cortex_xs_l32l2_tok50_stride5_hist1200_sliding_seed${s}/selected.pt; done)
 ```
+
+## Tuning the Transformer (2026-12-24, CPU)
+
+The Transformer row is one fixed recipe, while Cortex got about 17 settings and a
+5 ms train stride and the GRU five variants. This section gives the Transformer
+a comparable search. Script: `scripts/tune_transformer.py`. Apple M4 Pro CPU,
+torch 2.16.0.
+
+**Conclusion.** The tuned Transformer (T1: T0 with Cortex's learning-rate schedule
+and Cortex's 1.536 M training samples) scores 0.895 sliding and 0.900 per-bin on val,
+up from 0.878 and 0.884. Cortex's advantage over the Transformer was a tuning
+advantage. Against Cortex with the 5 ms train stride (0.892 / 0.897) the tuned
+Transformer is 0.003 ahead in both protocols, and both intervals contain 0. So the
+two cannot be ranked, and Cortex can no longer be said to beat the Transformer. The GRU
+(0.899 / 0.903) still has the best score: it is ahead of T1 by 0.004 on sliding
+windows, just resolvable, and by 0.003 per-bin, not resolvable.
+
+The rules come next as they were written before training, then the one amendment,
+then the results.
+
+### Rules (written before any arm ran)
+
+**T0** is the committed recipe: 4 layers, d = 256, 4 heads, 3.20 M params, 50 ms
+bins, dropout 0.1, AdamW (weight decay 0.01), constant lr 3e-4, batch 32, 10 passes over the
+50 ms-stride train windows (861,100 samples), best of 10 evals.
+
+**Selection** uses the whole-trial holdout R² only. The per-bin holdout R² is
+logged and never used. Seed s trains and is scored on holdout draw s. Val is not
+read unless the decision rule below passes.
+
+**T0 check.** The sweep's own training path must first reproduce T0's committed
+holdout R² and selected epoch (`sliding_window.json`) exactly. These committed
+values are the T0 scores used everywhere below.
+
+**Stage 1**, seed 0: one change from T0 at a time, 11 arms.
+
+| Factor | Arms (T0's value) |
+|---|---|
+| Learning rate | 1e-4, 1e-3 (3e-4) |
+| Batch size, same samples | 128 (32) |
+| Training length | 1.536 M samples, Cortex's budget (0.861 M) |
+| Size | d 128 × 2 layers, d 128 × 4 layers, d 256 × 2 layers (d 256 × 4 layers) |
+| Dropout | 0.3 (0.1) |
+| Weight decay | 0.1 (0.01) |
+| Train stride, same samples | 5 ms (50 ms) |
+| Schedule | Cortex's: 100 warmup steps, cosine to 0, gradient clip 1.0 (constant, no clip) |
+
+**Stage 2**, seed 0, up to 6 arms, all with Cortex's 1.536 M samples. For each
+factor the best stage-1 value is adopted if its arm beats T0 seed 0.
+- K: every adopted value together.
+- K-lr2, K-lr0.5: K with its learning rate doubled or halved.
+- K-stride: K with the other train stride.
+- K-size: K with the next-best of the four sizes in stage 1 (T0 counts for its own size).
+- K-sched: K with the schedule switched on or off.
+
+An arm identical to one already run is not repeated.
+
+**Stage 3.** The two settings with the best seed-0 holdout over stages 1 and 2
+are trained on seeds 1 and 2. The one with the higher three-seed mean is the
+tuned Transformer, T1.
+
+**Decision.** T1 replaces T0 only if every seed (0, 1, 2) beats the T0 seed with
+the same holdout and the paired 95% interval of the mean difference excludes 0
+(2,000 resamples of whole trials, each seed's holdout resampled independently,
+as for Cortex's C1). If it passes, val is scored once in both protocols. If it
+fails, val is not read.
+
+**Budget.** At most 17 new settings. Arms with T0's budget are scored at 10 evenly
+spaced evals like T0; arms with 1.536 M samples every 64,000 samples (24 evals),
+like Cortex. Sweep fits use one torch thread each. T0 itself is also run that
+way (T0-1thread, logged only) to show how much floating-point differences move
+the score.
+
+### Amendment (2026-12-25 04:44 EST): one extra arm
+
+Written after stages 1 and 2 finished and before the arm below was started. The
+stage-3 fits (sched and long, seeds 1 and 2) were running; none of their results
+had been looked at. Val is unread.
+
+Seed-0 holdout R² that prompted it (T0 0.8754): sched 0.8885, long 0.8882,
+d128l4 0.8835, lr1e-4 0.8843, bs128 0.8813, stride5 0.8782, wd0.1 0.8769; K-size
+0.8867, K-lr2 0.8855, K-sched 0.8783, K-stride 0.8736, K 0.8736, K-lr0.5 0.8539.
+Stacking the low learning rate, the large batch and the smaller model underfits
+(K rises with its learning rate), so the plan never tests the two best single
+changes together.
+
+- **Extra arm, sched+long**: T0 with Cortex's schedule and 1.536 M samples,
+  nothing else changed. Seeds 0, 1 and 2, one thread per fit like the other
+  finalists. 18 settings in total.
+- It joins sched and long as a third finalist. The pick (best three-seed mean)
+  and the decision rule against the committed 10-thread T0 are unchanged.
+- No further amendments. Anything else is listed as a limitation.
+
+### Results: holdout
+
+T0 reproduced its committed holdout R² and epochs exactly on all three seeds, at
+the 10 threads of `sliding_window.json`. Raw numbers, with every eval curve:
+[`tune_transformer_holdout.json`](tune_transformer_holdout.json). A single number is
+seed 0; three are seeds 0, 1, 2. "× C" is samples relative to Cortex's 1.536 M. CPU
+seconds are process time per fit, including the holdout evals. Every arm ran at one thread.
+
+| Stage | Setting (else T0) | Params | Samples (× C) | Whole-trial holdout R² | − T0 [95% CI] | Per-bin (logged) | Selected step | CPU s |
+|---|---|---|---|---|---|---|---|---|
+| — | T0, committed, 10 threads (decides) | 3.20 M | 0.861 M (0.56×) | 0.8754, 0.8773, 0.8851 (mean **0.8792**) | — | 0.8796, 0.8814, 0.8889 | 21,528, 21,576, 26,870 of 26,910 / 26,970 / 26,870 | 2,069 |
+| — | T0 at one thread (logged only) | 3.20 M | 0.861 M (0.56×) | 0.8736, 0.8747, 0.8759 (mean **0.8747**) | — | 0.8780, 0.8808, 0.8842 | 18,837, 21,576, 24,183 of 26,910 / 26,970 / 26,870 | 1,929 |
+| 1 | lr 1e-4 | 3.20 M | 0.861 M (0.56×) | 0.8843 | — | 0.8899 | 21,528 of 26,910 | 2,752 |
+| 1 | lr 1e-3 | 3.20 M | 0.861 M (0.56×) | 0.8268 | — | 0.8387 | 26,910 of 26,910 | 2,608 |
+| 1 | batch 128 | 3.20 M | 0.861 M (0.56×) | 0.8813 | — | 0.8871 | 5,384 of 6,730 | 2,368 |
+| 1 | 1.536 M samples | 3.20 M | 1.536 M (1.00×) | 0.8882, 0.8815, 0.8905 (mean **0.8867**) | +0.0075 [+0.0026, +0.0125] | 0.8917, 0.8903, 0.8961 | 32,000, 38,000, 38,000 of 48,000 | 4,050 |
+| 1 | d 128, 2 layers | 0.42 M | 0.861 M (0.56×) | 0.8728 | — | 0.8787 | 18,837 of 26,910 | 673 |
+| 1 | d 128, 4 layers | 0.81 M | 0.861 M (0.56×) | 0.8835 | — | 0.8899 | 24,219 of 26,910 | 1,413 |
+| 1 | d 256, 2 layers | 1.62 M | 0.861 M (0.56×) | 0.8610 | — | 0.8685 | 21,528 of 26,910 | 1,359 |
+| 1 | dropout 0.3 | 3.20 M | 0.861 M (0.56×) | 0.8591 | — | 0.8639 | 21,528 of 26,910 | 2,654 |
+| 1 | weight decay 0.1 | 3.20 M | 0.861 M (0.56×) | 0.8769 | — | 0.8816 | 26,910 of 26,910 | 2,706 |
+| 1 | 5 ms train stride | 3.20 M | 0.861 M (0.56×) | 0.8782 | — | 0.8826 | 24,219 of 26,910 | 2,428 |
+| 1 | Cortex's schedule | 3.20 M | 0.861 M (0.56×) | 0.8885, 0.8956, 0.8968 (mean **0.8937**) | +0.0144 [+0.0097, +0.0192] | 0.8948, 0.8999, 0.9013 | 26,910, 26,970, 26,870 of 26,910 / 26,970 / 26,870 | 2,449 |
+| 2 | K: lr 1e-4, batch 128, d 128 × 4 layers, wd 0.1, 5 ms stride, schedule | 0.81 M | 1.536 M (1.00×) | 0.8736 | — | 0.8799 | 12,000 of 12,000 | 1,783 |
+| 2 | K with lr 2e-4 | 0.81 M | 1.536 M (1.00×) | 0.8855 | — | 0.8914 | 12,000 of 12,000 | 1,786 |
+| 2 | K with lr 5e-5 | 0.81 M | 1.536 M (1.00×) | 0.8539 | — | 0.8605 | 11,500 of 12,000 | 1,775 |
+| 2 | K with 50 ms stride | 0.81 M | 1.536 M (1.00×) | 0.8736 | — | 0.8800 | 10,500 of 12,000 | 1,790 |
+| 2 | K with d 256 × 4 layers | 3.20 M | 1.536 M (1.00×) | 0.8867 | — | 0.8927 | 11,000 of 12,000 | 2,669 |
+| 2 | K without the schedule | 0.81 M | 1.536 M (1.00×) | 0.8783 | — | 0.8835 | 12,000 of 12,000 | 1,780 |
+| amend. | **schedule + 1.536 M samples (T1)** | 3.20 M | 1.536 M (1.00×) | 0.8943, 0.8946, 0.9026 (mean **0.8972**) | +0.0179 [+0.0129, +0.0232] | 0.8975, 0.8981, 0.9036 | 40,000, 38,000, 48,000 of 48,000 | 4,015 |
+
+- Stage 1 adopted six values for K: lr 1e-4, batch 128, d 128 × 4 layers, weight
+  decay 0.1, the 5 ms stride and the schedule. Together they underfit.
+- **T1 is sched+long.** It has the best three-seed mean, beats T0 on every seed
+  (+0.0189, +0.0173, +0.0175) and the interval excludes 0, so the rule passes.
+  Against T0 at the matching one thread it gains +0.0224 [+0.0175, +0.0280].
+- The amendment did not decide whether the rule passes: without it the pick would
+  have been sched (0.8937), which passes too.
+- The thread count alone moves T0 by 0.002 to 0.009 per seed, so a single-seed
+  difference of that size in stages 1 and 2 means little.
+- T1 is chosen and tested on the same holdouts, so its holdout gain is
+  optimistic. Val is the unbiased check.
+- The sweep cost 74,079 CPU seconds (20.6 hours), T0 runs included.
+
+### Results: val, read once
+
+`make eval-tuned-transformer` (10 threads) scores the exported T1 checkpoints as an
+extra row, after the rule passed. The committed sliding rows reproduced
+`sliding_window.json` exactly, and every value shared with `dense_training_val.json`
+is identical. Paired bootstrap over 574 val trials, 2,000 resamples. Report:
+[`../tuned_transformer_val.md`](../tuned_transformer_val.md).
+
+| Model | Params | Sliding R² | Per-bin R² (seeds) | Model − T1, sliding [95% CI] | Model − T1, per-bin [95% CI] |
+|---|---|---|---|---|---|
+| GRU | 0.50 M | **0.899** | **0.903** (0.902, 0.905, 0.903) | +0.0039 [+0.0002, +0.0076] | +0.0034 [−0.0001, +0.0068] |
+| **Transformer, tuned (T1)** | 3.20 M | 0.895 | 0.900 (0.901, 0.899, 0.900) | — | — |
+| Cortex, 5 ms train stride | 2.44 M | 0.892 | 0.897 (0.896, 0.899, 0.897) | −0.0035 [−0.0072, +0.0004] | −0.0025 [−0.0062, +0.0010] |
+| Cortex, 50 ms train stride | 2.44 M | 0.886 | 0.892 (0.891, 0.894, 0.890) | −0.0091 [−0.0130, −0.0052] | −0.0083 [−0.0119, −0.0046] |
+| Transformer, committed (T0) | 3.20 M | 0.878 | 0.884 (0.875, 0.890, 0.887) | −0.0174 [−0.0203, −0.0146] | −0.0162 [−0.0187, −0.0136] |
+
+### Limits
+
+- Samples are matched to Cortex's, CPU time is not: Cortex's was not recorded.
+  T1 also takes 48,000 steps of 32 windows, Cortex 12,000 of 128.
+- The GRU was never given the schedule or 1.536 M samples, so its lead may be
+  understated.
+- Nothing around T1 was searched (its learning rate, size or stride), so T1 is not
+  the Transformer's ceiling. One T1 seed selected its last eval.
+- The intervals cover which trials are in val, not which three seeds were trained.
+
+Reproduce with `make tune-transformer` (holdout only), then `make eval-tuned-transformer`.
 
 ## Selected recipe (since 2026-12-14: e20)
 

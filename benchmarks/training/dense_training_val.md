@@ -45,6 +45,10 @@ Holdout: whole-trial / per-bin R² per seed.
 
 ## Extra rows against the committed row they would replace, then every other row (val, mean of seeds)
 
+The Models and Selection lines above describe the committed rows. The extra rows:
+
+- Cortex, 5 ms train stride (2.44 M): 50 ms tokens, step chosen on holdout, train stride 5 ms
+
 | Pair | Sliding [95% CI] | Per-bin pooled [95% CI] |
 |---|---|---|
 | Cortex, 5 ms train stride (2.44 M) − Cortex (2.44 M) | +0.006 [+0.004, +0.008] | +0.006 [+0.004, +0.008] |

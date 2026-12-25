@@ -19,7 +19,8 @@ whole trials, so the ~60 overlapping windows of a trial move together).
 Optional extra rows (off by default; the committed rows do not change with
 them): --gru-variant adds one dense-training GRU (see GRU_VARIANTS, trained
 and selected like the GRU), --extra-checkpoint a second Cortex model (e.g. a
-5 ms train-stride recipe). Each extra row also gets its paired difference
+5 ms train-stride recipe), --transformer-checkpoint the tuned Transformer
+(scripts/tune_transformer.py export). Each extra row also gets its paired difference
 against every other row ("this_minus"), including the committed row it would
 replace ("baseline").
 
@@ -214,6 +215,47 @@ def run_neural(
     if kind in GRU_VARIANTS:  # extra rows only: the committed entries keep their keys
         out["budget"] = budgets
     return out
+
+
+def run_tuned_transformer(
+    sessions: list[SessionData],
+    val: NLBDataset,
+    args: argparse.Namespace,
+    device: torch.device,
+    extra: Callable[[int], dict[str, WindowDataset]] | None = None,
+) -> dict[str, Any]:
+    """The tuned Transformer's row, in run_neural's format, from the checkpoints
+    `scripts/tune_transformer.py export` writes (args.transformer_checkpoint,
+    seeds 0, 1, ... in order). Nothing is trained; each checkpoint must
+    reproduce the holdout R² it was selected with (to 1e-5: the thread count
+    may differ from the sweep's)."""
+    factor = args.baseline_bin_ms // BIN_MS
+    row: dict[str, Any] = {"preds": [], "extra_preds": {}, "selected_step": [], "holdout_r2": []}
+
+    def run(model: torch.nn.Module, ds: WindowDataset) -> tuple[Tensor, Tensor]:
+        return predict(model, dense_loader(*dense_windows(ds, factor), 256, shuffle=False), device)
+
+    for seed, path in enumerate(args.transformer_checkpoint):
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        if ckpt["seed"] != seed:
+            raise ValueError(f"{path} is seed {ckpt['seed']}, expected {seed}: pass seeds in order")
+        model = VanillaTransformer(**ckpt["model"]).to(device)
+        model.load_state_dict(ckpt["state"])
+        h_r2 = r2_score(*run(model, datasets(sessions, args, holdout_seed=seed)["holdout"]))
+        if abs(h_r2 - ckpt["holdout_r2"]) > 1e-5:
+            raise ValueError(f"{path}: holdout R² {h_r2}, selected with {ckpt['holdout_r2']}")
+        row["preds"].append(run(model, val)[1])
+        for name, ds in (extra(seed) if extra else {}).items():
+            row["extra_preds"].setdefault(name, []).append(run(model, ds)[1])
+        row["selected_step"].append(ckpt["selected_step"])
+        row["holdout_r2"].append(ckpt["holdout_r2"])
+        row |= {"arm": ckpt["arm"], "recipe": ckpt["recipe"], "steps": ckpt["steps"]}
+        row["n_params"] = sum(p.numel() for p in model.parameters())
+    return {
+        **row,
+        "bin_ms": args.baseline_bin_ms,
+        "transformer_checkpoints": args.transformer_checkpoint,
+    }
 
 
 def fit_neural(
@@ -464,6 +506,12 @@ def add_protocol_args(p: argparse.ArgumentParser) -> None:
         help="seed of a second Cortex row, compared with the --checkpoint row; repeat",
     )
     p.add_argument("--extra-label", default="Cortex, 5 ms train stride", help="its row name")
+    p.add_argument(
+        "--transformer-checkpoint",
+        action="append",
+        default=[],
+        help="seed of the tuned Transformer row, compared with the Transformer; repeat",
+    )
 
 
 def sliding_runs(
@@ -531,6 +579,15 @@ def sliding_runs(
         notes[label] = (
             f"{r['bin_ms']} ms bins, {r['n_params'] / 1e3:.0f} K params, {unit} chosen on "
             f"holdout ({', '.join(map(str, r['selected_epoch']))} of {last})"
+        )
+    if args.transformer_checkpoint:
+        label = "Transformer, tuned"
+        r = run_tuned_transformer(sessions, val, args, device, neural_extra)
+        r["baseline"] = "Transformer"
+        runs[label] = r
+        notes[label] = (
+            f"{r['bin_ms']} ms bins, {r['n_params'] / 1e3:.0f} K params, sweep arm {r['arm']}, "
+            f"step chosen on holdout ({', '.join(map(str, r['selected_step']))} of {r['steps']})"
         )
     return runs, notes
 
