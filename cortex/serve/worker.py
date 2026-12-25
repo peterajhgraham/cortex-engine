@@ -50,6 +50,7 @@ from cortex.serve.metrics import (
     GPU_MEMORY_USED,
     INFERENCE_LATENCY,
 )
+from cortex.serve.schemas import SpikeEvent
 from cortex.utils.device import select_device
 from cortex.utils.logging import get_logger
 
@@ -180,7 +181,7 @@ def rebin_factor(protocol: dict[str, Any], input_bin_ms: int) -> int:
     return token_bin_ms // input_bin_ms
 
 
-def normalize_events(events: list[dict[str, int]], factor: int) -> Tensor:
+def normalize_events(events: list[SpikeEvent], factor: int) -> Tensor:
     """Native-bin events -> the window's tokens as int64 rows (neuron_ids, time_bins, values).
 
     Raw values are summed per (neuron, time_bin // factor) before any clipping,
@@ -273,7 +274,7 @@ class InferenceWorker:
             )
         n_bins = min(_WARMUP_BINS, self.config.max_time_bins * self.time_rebin)
         n_neurons = min(_WARMUP_NEURONS, self.config.max_neurons)
-        events = [
+        events: list[SpikeEvent] = [
             {"neuron_id": n, "time_bin": t, "value": 1}
             for t in range(n_bins)
             for n in range(t % _WARMUP_STRIDE, n_neurons, _WARMUP_STRIDE)
@@ -283,7 +284,7 @@ class InferenceWorker:
             self.infer(dummy)
         log.info("worker_warmup_complete", n_iters=n_iters, events_per_request=len(events))
 
-    def validate_events(self, events: list[dict[str, int]]) -> None:
+    def validate_events(self, events: list[SpikeEvent]) -> None:
         """Raise ValueError if an event would index outside an embedding table.
 
         The API calls this before queueing a request. It is an availability

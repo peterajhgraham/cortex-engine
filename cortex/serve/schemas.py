@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 # Upper bound on events per request.  A 600 ms window over 512 neurons at 5 ms
 # bins has at most 61,440 nonzero bins; anything larger is malformed or abusive.
@@ -14,7 +17,7 @@ MAX_EVENTS_PER_REQUEST = 65_536
 MAX_EVENT_VALUE = 2**20
 
 
-class SpikeEvent(BaseModel):
+class SpikeEvent(TypedDict):
     """A single spike event in a request window.
 
     Upper bounds on neuron_id and time_bin depend on the loaded model
@@ -25,11 +28,14 @@ class SpikeEvent(BaseModel):
 
     `value` is capped far above any real per-bin spike count so that the
     server's int64 sum over a full request cannot overflow.
+
+    A TypedDict, not a model: a window holds hundreds of events, and one object per
+    event cost more than parsing the request.
     """
 
-    neuron_id: int = Field(..., ge=0)
-    time_bin: int = Field(..., ge=0)
-    value: int = Field(..., ge=0, le=MAX_EVENT_VALUE)
+    neuron_id: Annotated[int, Field(ge=0)]
+    time_bin: Annotated[int, Field(ge=0)]
+    value: Annotated[int, Field(ge=0, le=MAX_EVENT_VALUE)]
 
 
 class DecodeRequest(BaseModel):
