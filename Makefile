@@ -1,7 +1,7 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
         eval-per-bin eval-dense \
-        bench-kernels bench-serving bench-serving-http bench-quant verify-serving \
+        bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
 
@@ -37,10 +37,11 @@ help:
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
-	@echo "    bench-serving  In-process load test, Cortex-S random weights: naive vs scheduler"
+	@echo "    bench-latency  Live-paced sessions: p99 against 10 ms, and how many people fit (CKPT=path)"
+	@echo "    bench-serving  Maximum throughput, Cortex-S random weights: naive vs scheduler"
 	@echo "    bench-serving-http  k6 against a running server (CORTEX_BASE=http://localhost:8080)"
 	@echo "    bench-quant    INT8 R² on a trained checkpoint, one report per checkpoint (CKPT=path)"
-	@echo "    verify-serving Serving R² on MC_Maze val matches the offline eval (CKPT=e20 seed 0)"
+	@echo "    verify-serving Serving R² on MC_Maze val matches the offline eval (CKPT=path)"
 	@echo "    figures        Render the README hero figure (from the eval JSON) and flowcharts"
 	@echo ""
 	@echo "  Serving:"
@@ -196,6 +197,14 @@ bench-kernels:
 	python -m cortex.kernels.bench_fused_rmsnorm
 	python scripts/render_kernel_results.py
 
+# The checkpoint the README's accuracy numbers come from (seed 0 of the sliding recipe).
+SHIPPED := benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt
+
+# Needs `make data checkpoints`. CORTEX_* variables reach the server.
+bench-latency:
+	python scripts/latency_test.py --checkpoint $(or $(CKPT),$(SHIPPED)) --streams 1 \
+	    --find-capacity --output benchmarks/serving/latest_latency.md
+
 bench-serving:
 	python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
 	    --output benchmarks/serving/latest.md
@@ -213,7 +222,7 @@ bench-quant:
 
 # Needs `make data checkpoints`. Exits 1 if the served R² differs from the offline one.
 verify-serving:
-	python scripts/verify_serving.py $(or $(CKPT),benchmarks/training/cortex_xs_l32l2_tok50_seed0_final.pt)
+	python scripts/verify_serving.py $(or $(CKPT),$(SHIPPED))
 
 # Hero figure: every point is read from the per-bin eval JSON written by `make eval-dense`.
 figures:
