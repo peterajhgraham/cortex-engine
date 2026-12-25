@@ -1,4 +1,4 @@
-# SLOs (docs/slo.md): latency, 99% of requests under 50 ms (budget 1%);
+# SLOs (docs/slo.md): latency, 99% of requests under 10 ms (budget 1%);
 # availability, 99.9% of requests without a server fault (budget 0.1%).
 #
 # Requests: POST /decode calls and /stream frames (stream_connect is a session,
@@ -55,12 +55,12 @@ groups:
       - alert: LatencyBurnRateFast
         expr: |
           (
-            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[1h]))
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.01"}[1h]))
                 / sum(rate(cortex_request_latency_seconds_count[1h]))
           ) > 14.4 * 0.01
           and
           (
-            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[5m]))
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.01"}[5m]))
                 / sum(rate(cortex_request_latency_seconds_count[5m]))
           ) > 14.4 * 0.01
         labels:
@@ -68,17 +68,17 @@ groups:
           slo: latency
         annotations:
           summary: "Latency error budget burning at >14.4x (1h and 5m)"
-          description: "{{ $value | humanizePercentage }} of requests took over 50 ms in the last 5m."
+          description: "{{ $value | humanizePercentage }} of requests took over 10 ms in the last 5m."
 
       - alert: LatencyBurnRateSlow
         expr: |
           (
-            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[6h]))
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.01"}[6h]))
                 / sum(rate(cortex_request_latency_seconds_count[6h]))
           ) > 6 * 0.01
           and
           (
-            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.05"}[30m]))
+            1 - sum(rate(cortex_request_latency_seconds_bucket{le="0.01"}[30m]))
                 / sum(rate(cortex_request_latency_seconds_count[30m]))
           ) > 6 * 0.01
         labels:
@@ -86,18 +86,18 @@ groups:
           slo: latency
         annotations:
           summary: "Latency error budget burning at >6x (6h and 30m)"
-          description: "{{ $value | humanizePercentage }} of requests took over 50 ms in the last 30m."
+          description: "{{ $value | humanizePercentage }} of requests took over 10 ms in the last 30m."
 
       # Threshold alerts: point-in-time symptoms with runbook entries (docs/runbook.md).
       - alert: HighP99Latency
-        expr: histogram_quantile(0.99, sum by (le, endpoint) (rate(cortex_request_latency_seconds_bucket[5m]))) > 0.050
+        expr: histogram_quantile(0.99, sum by (le, endpoint) (rate(cortex_request_latency_seconds_bucket[5m]))) > 0.010
         for: 2m
         labels:
           severity: warning
           slo: latency
         annotations:
           summary: "p99 latency exceeds SLO"
-          description: "p99 request latency is {{ $value | humanizeDuration }}, above the 50ms SLO"
+          description: "p99 request latency is {{ $value | humanizeDuration }}, above the 10 ms SLO"
 
       - alert: HighErrorRate
         expr: |

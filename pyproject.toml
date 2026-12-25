@@ -23,6 +23,7 @@ dependencies = [
   "numpy>=1.26",
   "pydantic>=2.7",
   "pydantic-settings>=2.3",
+  "typing-extensions>=4.12",
 
   # Serving
   "fastapi>=0.111",

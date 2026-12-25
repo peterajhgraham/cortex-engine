@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import time
 import uuid
@@ -79,7 +80,7 @@ class ServerSettings(BaseSettings):
     max_batch: int = 32
     max_queue: int = 256  # queued requests beyond this get 429
     batch_timeout_ms: float = 0.0  # wait for more requests after draining the queue; 0 = none
-    deadline_ms: float = 30.0
+    deadline_ms: float = 10.0
     request_timeout_ms: float = 2000.0
     warmup_iters: int = 3
     log_level: str = "INFO"
@@ -156,6 +157,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.error("scheduler_crashed", error=repr(t.exception()))
 
     task.add_done_callback(on_exit)
+    # Everything loaded so far lives as long as the server. Left tracked, each full
+    # collection rescans it and stops every request for ~24 ms, about 4 times a second
+    # with 8 live sessions (benchmarks/serving/cpu/gc_pauses.json).
+    gc.collect()
+    gc.freeze()
     app.state.worker, app.state.scheduler = worker, scheduler
     app.state.weights_source = "checkpoint" if checkpoint else "random"
     app.state.input_bin_ms, app.state.token_bin_ms = s.input_bin_ms, s.input_bin_ms * time_rebin
@@ -172,6 +178,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
     app.state.ready = False
+    gc.unfreeze()
     if gpu_sampler is not None:
         gpu_sampler.cancel()
     await scheduler.stop()
@@ -227,15 +234,14 @@ async def _infer(
     """
     worker: InferenceWorker = app_.state.worker
     scheduler: Scheduler = app_.state.scheduler
-    event_dicts = [e.model_dump() for e in events]
     try:
-        worker.validate_events(event_dicts)
+        worker.validate_events(events)
     except ValueError as exc:
         ERROR_COUNTER.labels(error_type="invalid_event").inc()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         result: dict[str, Any] = await scheduler.submit(
-            {"request_id": request_id, "events": event_dicts}, deadline_ms, request_id
+            {"request_id": request_id, "events": events}, deadline_ms, request_id
         )
     except (QueueFullError, SchedulerNotRunningError, RequestTimeoutError) as exc:
         raise HTTPException(status_code=_STATUS[type(exc)], detail=str(exc)) from exc
@@ -269,6 +275,16 @@ async def decode(req: DecodeRequest, request: Request) -> DecodeResponse:
     )
 
 
+def _sequence_number(text: str) -> int | None:
+    """The sequence number of a frame that failed validation, if it has a usable one."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    seq = data.get("sequence_number") if isinstance(data, dict) else None
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+
+
 @app.websocket("/stream")
 async def stream(ws: WebSocket) -> None:
     """StreamFrame in, StreamResponse (or a per-frame StreamError) out.
@@ -284,19 +300,15 @@ async def stream(ws: WebSocket) -> None:
             text = await ws.receive_text()
             t0 = time.perf_counter()
             try:
-                data = json.loads(text)
-            except json.JSONDecodeError:
-                data = None
-            seq = data.get("sequence_number") if isinstance(data, dict) else None
-            seq = seq if isinstance(seq, int) and not isinstance(seq, bool) else None
-            try:
-                frame = StreamFrame.model_validate(data)
+                frame = StreamFrame.model_validate_json(text)
                 REQUEST_COUNTER.labels(endpoint="stream").inc()
                 result = await _infer(ws.app, frame.events, str(uuid.uuid4()))
             except ValidationError as exc:
                 ERROR_COUNTER.labels(error_type="invalid_frame").inc()
                 await ws.send_json(
-                    StreamError(sequence_number=seq, status=422, error=str(exc)).model_dump()
+                    StreamError(
+                        sequence_number=_sequence_number(text), status=422, error=str(exc)
+                    ).model_dump()
                 )
                 continue
             except HTTPException as exc:
@@ -305,7 +317,9 @@ async def stream(ws: WebSocket) -> None:
                     return
                 await ws.send_json(
                     StreamError(
-                        sequence_number=seq, status=exc.status_code, error=str(exc.detail)
+                        sequence_number=frame.sequence_number,
+                        status=exc.status_code,
+                        error=str(exc.detail),
                     ).model_dump()
                 )
                 continue

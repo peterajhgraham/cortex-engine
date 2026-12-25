@@ -4,8 +4,9 @@
 //   1. constant load at moderate rate (baseline behavior)
 //   2. ramping load up to 1000 req/s (find the saturation point)
 //
-// Threshold: p99 under 30 ms, the serving target. The alerting SLO is the looser
-// 50 ms (docs/slo.md). Nothing is written to disk; k6 prints the summary.
+// Threshold: p99 under 10 ms, the latency SLO (docs/slo.md). Nothing is written to
+// disk; k6 prints the summary. The number the project reports comes from
+// scripts/latency_test.py: real windows on live sessions, every answer checked.
 //
 // From the host:  k6 run -e CORTEX_BASE=http://localhost:8080 ops/k6/load_test.js
 // The compose `loadgen` service sets CORTEX_BASE=http://cortex-engine:8080.
@@ -46,7 +47,7 @@ export const options = {
     },
   },
   thresholds: {
-    cortex_e2e_latency_ms: ["p(99)<30"],
+    cortex_e2e_latency_ms: ["p(99)<10"],
     http_req_failed: ["rate<0.001"],
   },
 };

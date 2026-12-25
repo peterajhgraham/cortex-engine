@@ -17,7 +17,7 @@ ML, the right side of this table is the short version and the full numbers are u
 |---|---|---|
 | **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.4 M-parameter Perceiver-style spike decoder behind a deadline-aware batching scheduler |
 | **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002 |
-| **Speed** | A typical answer takes **13.6 milliseconds** on an ordinary processor | `/stream` round trip on 4 CPU threads, earlier XS checkpoint: p50 13.6 ms, p99 21.3 ms. GPU pending |
+| **Speed** | A laptop can run it live for **18 people at once**, with 99 out of 100 answers back within 10 milliseconds | `/stream`, 100 requests/s per session sent on a fixed clock, 2 threads of an Apple M4 Pro: p50 5.4 to 5.5 ms, p99 7.7 to 8.2 ms over 3 servers. GPU pending |
 | **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes | MC_Maze, 3 seeds, paired bootstrap over 574 val trials |
 
 ## The problem
@@ -86,8 +86,7 @@ breaks, I raised the load step by step until the server could not keep up:
 ![Response times over 13 minutes: they climb as requests start to queue](docs/figures/grafana_latency.png)
 
 <sub>Response times on an ordinary 4-core processor with Cortex-S, a larger version of the model.
-The dashed line is my 30 ms target, which is meant for a graphics card, so this processor goes far
-past it once requests start to queue.</sub>
+The dashed line is the 30 ms target I had when I took this picture. It is 10 ms now.</sub>
 
 ## Results
 
@@ -120,11 +119,23 @@ difference is unlikely to come from which reaches happened to be in the test. Dr
 
 ### Speed
 
-With one live stream on 4 threads of an ordinary processor, Cortex typically answers in 13.6
-milliseconds, and 99 out of 100 answers arrive within 21.3. I measured this on an earlier trained
-version of Cortex. My target on a graphics card, an NVIDIA A10, is 30 milliseconds for 99 out of 100
-answers. I tested that once and withdrew the result because the test skipped part of the server, so
-I will be measuring it again.
+Speed matters because a late answer makes the cursor lag, and people overshoot when it does. My
+target is 99 out of 100 answers within 10 milliseconds, however many people are connected, since a
+[system tested with a person with paralysis](https://pmc.ncbi.nlm.nih.gov/articles/PMC11021878/)
+takes in new data every 10 milliseconds. My laptop, an Apple M4 Pro without using its graphics card,
+does that for 18 people at once, running one of the three trained copies of Cortex behind the score
+above. A typical answer at that load takes 5.4 milliseconds.
+
+To measure it I replay real recordings to the server the way they would arrive live, with a new
+request from every person each 10 milliseconds whether or not the last answer has come back. My
+earlier test waited for each answer before asking again, so whenever the server froze the test
+stopped asking and hid the problem. The new one showed the server freezing for 24 milliseconds at a
+time, about four times a second, while Python cleaned up its memory. Fixing that, and reading each
+request once instead of twice, took the slowest 1 in 100 answers from 30 milliseconds to 3 with 8
+people connected.
+
+I have not measured a graphics card yet. An earlier number from one is withdrawn, because that test
+skipped part of the server.
 
 I also tried making the model smaller by storing its numbers in 8 bits each, which is called
 **INT8**. That took it from 9.8 MB to 3.7 MB without losing accuracy, although I measured this on an
@@ -270,15 +281,17 @@ would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier embedding cac
 <summary><b>Server: speed and throughput</b></summary>
 <br>
 
-Measured through the real scheduler, warm-up discarded
-([details](benchmarks/serving/results.md)):
+Warm-up discarded ([details](benchmarks/serving/results.md)). The first three rows send requests at a
+live pace on a fixed clock. The throughput rows keep the server saturated:
 
 | Hardware | Model | Measurement | Result |
 |---|---|---|---|
+| Apple M4 Pro, 2 threads | Cortex-XS, scored above | 18 sessions at 100 requests/s each, `/stream` p50 / p99 | 5.4–5.5 / 7.7–8.2 ms |
+| Apple M4 Pro, 2 threads | Same | 18 sessions sending at the same instant | 8.4–8.5 / 9.3–9.4 ms |
+| Apple M4 Pro, 2 threads | Same | 1 session | 4.8 / 6.2–6.8 ms |
 | 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
-| 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×), p99 307 ms |
-| 4-core CPU | Cortex-XS, earlier checkpoint | `/stream` round trip p50 / p99, one session | 13.6 / 21.3 ms |
-| NVIDIA A10 | Cortex-S | p99 through the scheduler (target < 30 ms) | pending |
+| 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×) |
+| NVIDIA A10 | Cortex-XS and Cortex-S | Sessions served with p99 under 10 ms | pending |
 
 The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new default
 is 0 ms, which measured 173–185 req/s for XS in a paired run

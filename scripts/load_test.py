@@ -1,11 +1,18 @@
-"""Load test: latency and throughput of the inference engine under concurrent load.
+"""Load test: maximum throughput of the inference engine, scheduler against naive batch-1.
+
+Every client sends its next request as soon as the last answer arrives, which keeps
+the server saturated. That is the right load for requests per second and the wrong
+one for the latency goal: when the server stalls, the clients stop sending, so a
+stall is counted once per client instead of once per request it would have delayed.
+Whether answers arrive within 10 ms at a live pace is measured by
+scripts/latency_test.py.
 
 Modes
 -----
   scheduler  (default)
       The production path minus HTTP: InferenceWorker + continuous-batching
       Scheduler, requests submitted via scheduler.submit() from `concurrency`
-      closed-loop clients.  This is what the serving SLO is measured on.
+      closed-loop clients.
 
   naive
       The 1x baseline: one request at a time, batch size 1, no scheduler, a
@@ -20,6 +27,8 @@ Methodology
 * `--warmup-requests` requests are sent through the measured path first and
   discarded, so one-time costs (allocator growth, cuDNN/Triton autotune, lazy
   CUDA init) do not land in the percentiles.
+* Requests are built before the clock starts: the client shares a process with the
+  server, so building them in the loop would count as server time.
 * `--events` is raw events per request, drawn at random, so some repeat a
   (neuron, bin); the worker sums those, so the model sees somewhat fewer tokens.
 * Every request has a hard timeout; a stall shows up as a failure count, not a
@@ -138,9 +147,9 @@ def run_naive(worker: Any, n_requests: int, n_events: int, warmup: int) -> dict[
     for i in range(warmup):
         worker.infer([_make_payload(f"w{i}", n_events, seed=10_000 + i)])
     latencies: list[float] = []
+    payloads = [_make_payload(f"req_{i:05d}", n_events, seed=i) for i in range(n_requests)]
     t_wall = time.perf_counter()
-    for i in range(n_requests):
-        payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
+    for payload in payloads:
         t0 = time.perf_counter()
         worker.infer([payload])
         latencies.append((time.perf_counter() - t0) * 1000)
@@ -196,7 +205,7 @@ async def run_scheduler(
 
     async def client(ids: list[int], record: bool) -> None:
         for i in ids:
-            payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
+            payload = payloads[i]
             t0 = time.perf_counter()
             try:
                 await scheduler.submit(payload)
@@ -209,6 +218,9 @@ async def run_scheduler(
     def split(ids: list[int]) -> list[list[int]]:
         return [ids[k::concurrency] for k in range(concurrency)]
 
+    payloads = {
+        i: _make_payload(f"req_{i:05d}", n_events, seed=i) for i in range(-warmup, n_requests)
+    }
     # Warmup through the same path, discarded
     await asyncio.gather(*[client(c, False) for c in split(list(range(-warmup, 0)))])
     errors.clear()
@@ -243,7 +255,9 @@ async def run_scheduler(
 # ── HTTP runner ───────────────────────────────────────────────────────────────
 
 
-async def run_http(url: str, n_requests: int, concurrency: int, n_events: int) -> dict[str, Any]:
+async def run_http(
+    url: str, n_requests: int, concurrency: int, n_events: int, warmup: int
+) -> dict[str, Any]:
     import httpx
 
     semaphore = asyncio.Semaphore(concurrency)
@@ -252,8 +266,7 @@ async def run_http(url: str, n_requests: int, concurrency: int, n_events: int) -
 
     async with httpx.AsyncClient(base_url=url, timeout=30.0) as http:
 
-        async def one(i: int) -> None:
-            payload = _make_payload(f"req_{i:05d}", n_events, seed=i)
+        async def one(payload: dict[str, Any]) -> None:
             async with semaphore:
                 t0 = time.perf_counter()
                 try:
@@ -266,8 +279,14 @@ async def run_http(url: str, n_requests: int, concurrency: int, n_events: int) -
                 else:
                     errors[f"HTTP {r.status_code}"] += 1
 
+        payloads = [
+            _make_payload(f"req_{i:05d}", n_events, seed=i) for i in range(-warmup, n_requests)
+        ]
+        await asyncio.gather(*[one(p) for p in payloads[:warmup]])
+        latencies.clear()
+        errors.clear()
         t0 = time.perf_counter()
-        await asyncio.gather(*[one(i) for i in range(n_requests)])
+        await asyncio.gather(*[one(p) for p in payloads[warmup:]])
         total_s = time.perf_counter() - t0
 
     return {
@@ -308,20 +327,34 @@ def _execution(meta: dict[str, Any]) -> str:
 
 
 def write_report(meta: dict[str, Any], runs: list[dict[str, Any]], output: Path) -> None:
+    remote = meta["hardware"] == "remote"
+    scope = (
+        "over HTTP, JSON included."
+        if remote
+        else "from `scheduler.submit()` (or the direct forward call in naive mode) to the "
+        "result, without HTTP/JSON."
+    )
+    model = (
+        "whatever the server at --url has loaded"
+        if remote
+        else f"Cortex-{meta['model'].upper()} ({meta['weights']} weights)"
+    )
     lines = [
         "# Inference Engine Load Test",
         "",
         f"Measured: {meta['date']}  ",
         f"Hardware: {meta['hardware']}  ",
-        f"Model: Cortex-{meta['model'].upper()} ({meta['weights']} weights)  ",
+        f"Model: {model}  ",
         f"Events per request: {meta['n_events']}  ",
         f"Forward: {_execution(meta)}  ",
         f"Measured requests per run: {meta['n_requests']} "
         f"(after {meta['warmup']} discarded warmup requests)",
         "",
-        "Latency is client-side: from `scheduler.submit()` (or the direct forward call",
-        "in naive mode) until the result is returned.  It includes queue wait and",
-        "inference, but not HTTP/JSON (use `--url` for that).",
+        "Throughput with the server kept saturated: each client sends its next request as",
+        "soon as the last answer arrives. The latencies are what a saturated server gives,",
+        scope,
+        "They do not say whether the 10 ms goal is met at a live pace;",
+        "`scripts/latency_test.py` measures that.",
         "",
         "| Mode | Concurrency | Mean batch | Throughput (req/s) | p50 ms | p95 ms "
         "| p99 ms | max ms | Failures |",
@@ -410,7 +443,13 @@ def main() -> None:
     runs: list[dict[str, Any]] = []
     compile_buckets = None
     if args.url:
-        runs.append(asyncio.run(run_http(args.url, args.requests, args.concurrency, args.events)))
+        runs.append(
+            asyncio.run(
+                run_http(
+                    args.url, args.requests, args.concurrency, args.events, args.warmup_requests
+                )
+            )
+        )
         hardware, software = "remote", {}
     else:
         import torch
