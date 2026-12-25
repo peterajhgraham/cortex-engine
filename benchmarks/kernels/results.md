@@ -12,8 +12,6 @@ Hardware: **NVIDIA A10**, torch.bfloat16, median wall-clock per call (date and s
 
 `make test-gpu` checks each kernel against its PyTorch reference; the tolerances
 are in `tests/unit/test_kernel_*.py`.
-At Cortex-S serving shapes the work per call is small, so launch overhead and
-occupancy dominate and vendor kernels (cuBLAS, FlashAttention) are hard to beat.
 
 ## Fused spike tokenizer
 

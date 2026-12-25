@@ -30,8 +30,8 @@ merges or closes a PR updates it in that same PR. Numbers and their status live 
 
 **GPU policy.** Anything that needs an NVIDIA GPU (serving latency, Triton kernels
 and their tests, Cortex-M training, anything CUDA-only) is not run mid-task: it goes,
-with its exact command, on the single A10 list in
-[`ROADMAP.md` item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu), which
+with its exact command, on the single L4 session list in
+[`ROADMAP.md` item 1](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu), which
 states the rules, and CPU work carries on. CUDA-only code is implemented only when its
 equivalence can be tested on CPU. Never estimate a GPU number, and record the hardware
 for every number.

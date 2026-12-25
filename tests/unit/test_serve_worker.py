@@ -206,6 +206,20 @@ def test_warmup_runs_a_forward_pass(worker: InferenceWorker, time_rebin: int) ->
     assert len(calls) == 2
 
 
+def test_kernel_warmup_covers_every_live_batch_size() -> None:
+    """Triton retunes for each new power of two of tokens, which must not happen in live traffic."""
+    config = CORTEX_XS.model_copy(update={"use_kernels": True})
+    dev = torch.device("cpu")
+    worker = InferenceWorker(load_model_with_protocol(config, device=dev).model, config, dev)
+    tuned: set[int] = set()  # exponents of next_power_of_2(tokens), the kernel's autotune key
+    worker.model.register_forward_pre_hook(
+        lambda _, args: tuned.add((args[0].numel() - 1).bit_length())
+    )
+    worker.warmup(n_iters=1)
+    live_sizes = [1, 3, 100, 205, 413, 32 * 512]
+    assert {(n - 1).bit_length() for n in live_sizes} <= tuned
+
+
 @pytest.mark.parametrize(
     ("protocol", "expected"),
     [({}, 1), ({"token_bin_ms": 5}, 1), ({"token_bin_ms": 50}, 10), ({"token_bin_ms": None}, 1)],

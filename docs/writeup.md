@@ -458,7 +458,7 @@ The status, stated plainly:
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
 | INT8 | ≤ 0.1% R² change vs bf16 on all four checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
-| Serving | Cortex-XS: 18 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending | measured / pending |
+| Serving | Cortex-XS: 18 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending (NVIDIA L4) | measured / pending |
 | Tests | CPU suite incl. serving integration and 2-process checkpointing (`make test-fast`, run in CI) | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
