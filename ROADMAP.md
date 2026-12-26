@@ -65,10 +65,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the en
    ([log](benchmarks/training/experiments/README.md#tuning-the-gru-2026-12-25-cpu)).
 7. The L4 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, and #48, the
-move of the GPU session from an NVIDIA A10 to an NVIDIA L4, merged)
+**In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, #48, the
+move of the GPU session from an NVIDIA A10 to an NVIDIA L4, and #49, the GRU search, merged)
 
-- #49: the GRU search. It changes no score.
+None.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
