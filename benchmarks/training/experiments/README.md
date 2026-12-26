@@ -655,7 +655,7 @@ python scripts/screen_dense_training.py cortex --names C1 H1 --threads 5 \
 
 The Transformer row is one fixed recipe, while Cortex got about 17 settings and a
 5 ms train stride and the GRU five variants. This section gives the Transformer
-a comparable search. Script: `scripts/tune_transformer.py`. Apple M4 Pro CPU,
+a comparable search. Script: `scripts/tune_baseline.py transformer`. Apple M4 Pro CPU,
 torch 2.16.0.
 
 **Conclusion.** The tuned Transformer (T1: T0 with Cortex's learning-rate schedule
@@ -807,13 +807,140 @@ is identical. Paired bootstrap over 574 val trials, 2,000 resamples. Report:
 
 - Samples are matched to Cortex's, CPU time is not: Cortex's was not recorded.
   T1 also takes 48,000 steps of 32 windows, Cortex 12,000 of 128.
-- The GRU was never given the schedule or 1.536 M samples, so its lead may be
-  understated.
+- The GRU had not been given the schedule or 1.536 M samples when this was written. It
+  has since: [no setting passed](#tuning-the-gru-2026-12-25-cpu).
 - Nothing around T1 was searched (its learning rate, size or stride), so T1 is not
   the Transformer's ceiling. One T1 seed selected its last eval.
 - The intervals cover which trials are in val, not which three seeds were trained.
 
 Reproduce with `make tune-transformer` (holdout only), then `make eval-tuned-transformer`.
+
+## Tuning the GRU (2026-12-25, CPU)
+
+Cortex and the Transformer have each had a search of about 18 settings. The GRU
+has had seven variants, none with a learning-rate schedule. This section gives it
+the same search. Script: `scripts/tune_baseline.py gru`. Apple M4 Pro CPU, torch 2.16.0.
+
+**Conclusion.** No setting passed, so the GRU row stays the committed one, 0.899
+sliding and 0.903 per-bin on val. The best arm, three layers instead of two and
+Cortex's 1.536 M samples, beat it on all three holdouts, by +0.0036 on average, but
+the interval contains 0 ([−0.0012, +0.0085]). Cortex's schedule, which lifted the
+Transformer by 0.014, did not help the GRU: 0.8972 against 0.9010 on seed 0. So the
+comparison stands: Cortex trails a GRU that a search of the same kind did not
+measurably improve. Val was not read.
+
+The rules come next as they were written before the first fit, then the results.
+
+### Rules (written before any fit)
+
+**G0** is the committed recipe: bidirectional, 2 layers, hidden 128, 0.50 M params,
+50 ms bins, dropout 0.1 between layers, AdamW (weight decay 0.01), constant lr 1e-3,
+batch 32, 10 passes over the 50 ms-stride train windows (861,100 samples on seed 0),
+best of 10 evals.
+
+The metric, holdout draws, eval cadence, one-thread fits and stages are those of
+"Tuning the Transformer" above. Selection uses the whole-trial holdout R² only; the
+per-bin holdout R² is logged. Seed s trains and is scored on holdout draw s.
+
+**G0 check.** The sweep's training path must first reproduce G0's committed holdout
+R² and selected epoch (`sliding_window.json`) exactly on seeds 0, 1 and 2, at 10
+threads. Those committed values are the G0 scores used everywhere below. G0 is also run at
+one thread (G0-1thread, logged only).
+
+**Already covered.** Five arms of the one-factor stage were run before on the seed-0
+holdout, at 3 to 5 threads. They are not repeated; their recorded scores stand in
+stage 2.
+
+| Arm | Earlier run | Seed-0 holdout R² (G0: 0.9010) |
+|---|---|---|
+| lr 3e-4 | 2026-12-21, up to 20 epochs | 0.897 |
+| Batch 128 | 2026-12-21, up to 20 epochs | 0.899 |
+| Longer training | 2026-12-21, 20 epochs = 1.72 M samples, picks epoch 8 like G0 | 0.901 (a tie, not a gain) |
+| Hidden 256, 2 layers | 2026-12-21 | 0.894 |
+| 5 ms train stride, same samples | 2026-12-23, G3 seed 0 | 0.8934 |
+
+G1 (unidirectional) and G2 (streaming, a loss at every step) of the dense-training
+step are different designs, not tuning settings. They were tested on three seeds and did not pass.
+
+**Stage 1**, seed 0, 7 new arms: lr 3e-3; hidden 64 × 2 layers; hidden 128 × 3 layers;
+dropout 0.3; weight decay 0.1; sched (Cortex's schedule: 100 warmup steps, cosine to
+0, gradient clip 1.0); sched+long (that schedule and Cortex's 1.536 M samples).
+
+**Stage 2**, seed 0, up to 6 arms, all with 1.536 M samples. For each factor the best
+stage-1 value is adopted if its arm beats G0 seed 0; the schedule is adopted if
+sched or sched+long does.
+- K: every adopted value together.
+- K-lr2, K-lr0.5: K with its learning rate doubled or halved.
+- K-stride: K with the other train stride.
+- K-size: K with the next-best size in stage 1, covered sizes and G0's included.
+- K-sched: K with the schedule switched on or off.
+
+An arm identical to one already run or covered is not repeated.
+
+**Stage 3.** Up to three settings, those with the best seed-0 holdout among the arms
+run here, are trained on seeds 1 and 2. An arm that does not beat G0 seed 0 cannot
+pass and does not go on. The one with the highest three-seed mean is the tuned GRU, G*.
+
+**Decision.** G* replaces G0 only if every seed beats the G0 seed with the same
+holdout and the paired 95% interval of the mean difference excludes 0 (2,000
+resamples of whole trials, each seed's holdout resampled independently). If it
+passes, val is scored once in both protocols, next to the tuned Transformer. If it
+fails, or no arm reaches stage 3, the GRU row stays G0 and val is not read. There
+will be no amendments.
+
+**Budget.** At most 18 settings: 5 covered and up to 13 new.
+
+### Results: holdout
+
+G0 reproduced its committed holdout R² and epochs exactly on all three seeds at 10
+threads, and at one thread too (the Transformer's scores change with the thread count,
+the GRU's did not). Raw numbers, with every eval curve:
+[`tune_gru_holdout.json`](tune_gru_holdout.json). A single number is seed 0; three are
+seeds 0, 1, 2. "× C" is samples relative to Cortex's 1.536 M. CPU seconds are process
+time per fit, including the holdout evals; other work shared the machine. Every arm run
+here used one thread.
+
+| Stage | Setting (else G0) | Params | Samples (× C) | Whole-trial holdout R² | − G0 [95% CI] | Per-bin (logged) | Selected step | CPU s |
+|---|---|---|---|---|---|---|---|---|
+| — | G0, committed, 10 threads (decides) | 0.50 M | 0.861 M (0.56×) | 0.9010, 0.9012, 0.9011 (mean **0.9011**) | — | 0.9043, 0.9030, 0.9088 | 21,528, 16,182, 26,870 of 26,910 / 26,970 / 26,870 | 898 |
+| — | G0 at one thread (logged only) | 0.50 M | 0.861 M (0.56×) | 0.9010, 0.9012, 0.9011 (mean **0.9011**) | — | 0.9043, 0.9030, 0.9088 | 21,528, 16,182, 26,870 of 26,910 / 26,970 / 26,870 | 434 |
+| 1 | lr 3e-3 | 0.50 M | 0.861 M (0.56×) | 0.8764 | — | 0.8836 | 10,764 of 26,910 | 600 |
+| 1 | hidden 64, 2 layers | 0.15 M | 0.861 M (0.56×) | 0.8919 | — | 0.8976 | 18,837 of 26,910 | 385 |
+| 1 | hidden 128, 3 layers | 0.80 M | 0.861 M (0.56×) | 0.8964 | — | 0.9005 | 26,910 of 26,910 | 783 |
+| 1 | dropout 0.3 | 0.50 M | 0.861 M (0.56×) | 0.8990 | — | 0.9052 | 18,837 of 26,910 | 593 |
+| 1 | weight decay 0.1 | 0.50 M | 0.861 M (0.56×) | 0.8918 | — | 0.8970 | 10,764 of 26,910 | 598 |
+| 1 | Cortex's schedule (sched) | 0.50 M | 0.861 M (0.56×) | 0.8972 | — | 0.9051 | 21,528 of 26,910 | 621 |
+| 1 | schedule + 1.536 M samples (sched+long) | 0.50 M | 1.536 M (1.00×) | 0.8998 | — | 0.9055 | 42,000 of 48,000 | 869 |
+| 2 | K: 1.536 M samples | 0.50 M | 1.536 M (1.00×) | 0.9018, 0.9008, 0.9035 (mean **0.9021**) | +0.0010 [−0.0030, +0.0052] | 0.9051, 0.9034, 0.9114 | 46,000, 10,000, 48,000 of 48,000 | 409 |
+| 2 | K-lr2: lr 2e-3, 1.536 M samples | 0.50 M | 1.536 M (1.00×) | 0.8855 | — | 0.8931 | 26,000 of 48,000 | 519 |
+| 2 | K-lr0.5: lr 5e-4, 1.536 M samples | 0.50 M | 1.536 M (1.00×) | 0.9009 | — | 0.9061 | 42,000 of 48,000 | 520 |
+| 2 | K-stride: 5 ms stride, 1.536 M samples | 0.50 M | 1.536 M (1.00×) | 0.8973 | — | 0.9010 | 38,000 of 48,000 | 521 |
+| 2 | **K-size: hidden 128 × 3 layers, 1.536 M samples (G\*)** | 0.80 M | 1.536 M (1.00×) | 0.9020, 0.9044, 0.9077 (mean **0.9047**) | +0.0036 [−0.0012, +0.0085] | 0.9071, 0.9082, 0.9130 | 36,000, 28,000, 44,000 of 48,000 | 616 |
+
+- 17 settings: the 5 covered ones (table above) and 12 new.
+- No one-factor value beat G0 on seed 0, so K is G0 with 1.536 M samples, and K-sched is
+  sched+long, which was not repeated.
+- K was first skipped as a repeat of the covered longer-training arm. A check of the
+  finished sweep found that arm had 1.72 M samples, so the two are not identical and the
+  rules call for K. It was then run on 2026-12-26, after every other result was known.
+- K and K-size beat G0 on seed 0 and went on to seeds 1 and 2. K lost to G0 on seed 1 and
+  fails. K-size has the higher mean, so it is G\*. It beat G0 on every seed
+  (+0.0010, +0.0032, +0.0066) but **fails the rule**, because the interval contains 0.
+  Per-bin (logged): +0.0040 [−0.0002, +0.0087].
+- The sweep cost 13,079 CPU seconds (3.6 hours), G0 runs included. Stage 2 was
+  interrupted once and its four fits were restarted from the beginning.
+
+### Limits
+
+- Failing the rule is not proof that K-size is no better. The interval reaches +0.0085,
+  so a small gain is possible, and the GRU's lead may be slightly understated.
+  Its gain is also optimistic, since it was picked on the seed-0 holdout it is tested on.
+- Most arms ran on seed 0 only. G0's late evals move by up to 0.012 from one epoch to the
+  next, so small differences between arms mean little.
+- The covered arms ran at 3 to 5 threads and four are recorded to three decimals. The
+  longer-training one was 20 epochs (1.72 M samples), not exactly 1.536 M.
+
+Reproduce with `make tune-gru` (holdout only).
 
 ## Selected recipe (since 2026-12-14: e20)
 

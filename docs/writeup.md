@@ -139,8 +139,9 @@ GRU **0.899**, Cortex-XS 0.886, Transformer 0.878, Wiener 0.572. The 574 val
 trials now give 33,650 targets, so the paired intervals are narrow and the
 ranking is resolvable. Cortex first scored 0.861; a lower learning rate and a
 larger batch, chosen on the holdout, brought it to 0.886, and a denser training
-stride to 0.892. It trails the GRU by 0.007 (95% CI 0.003 to 0.012), and tuning
-the GRU the same way did not improve it.
+stride to 0.892. It trails the GRU by 0.007 (95% CI 0.003 to 0.012), and a search of 17
+settings for the GRU found no gain that could be told from noise
+([log](../benchmarks/training/experiments/README.md#tuning-the-gru-2026-12-25-cpu)).
 
 For a while it also beat the Transformer, by 0.014. That lead came from tuning:
 Cortex had been given about 17 settings and the Transformer one. With 18 settings of

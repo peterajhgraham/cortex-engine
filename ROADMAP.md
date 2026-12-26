@@ -60,11 +60,13 @@ NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the en
    chosen on the holdout took it from 0.884 to 0.900 per-bin, level with Cortex, so
    "beats the Transformer" is withdrawn
    ([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
-   Not run: the same schedule and sample budget for the GRU, whose lead may be understated.
+6d. ~~Tune the GRU baseline the same way~~: done (#49). 17 settings, none passed on the
+   holdout (best +0.004 [−0.001, +0.009]), so the GRU row is unchanged and still first
+   ([log](benchmarks/training/experiments/README.md#tuning-the-gru-2026-12-25-cpu)).
 7. The L4 session: the item 1 list, top to bottom, once.
 
-**In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, and #48, the
-move of the GPU session from an NVIDIA A10 to an NVIDIA L4, merged)
+**In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, #48, the
+move of the GPU session from an NVIDIA A10 to an NVIDIA L4, and #49, the GRU search, merged)
 
 None.
 

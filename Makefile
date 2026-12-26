@@ -1,6 +1,6 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
-        eval-per-bin eval-dense tune-transformer eval-tuned-transformer \
+        eval-per-bin eval-dense tune-transformer tune-gru eval-tuned-transformer \
         bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -36,6 +36,7 @@ help:
 	@echo "    eval-dense     eval-per-bin plus the 5 ms train-stride Cortex row and its intervals"
 	@echo "    tune-transformer  Holdout sweep of the Transformer baseline (18 settings, about"
 	@echo "                   20 CPU hours; JOBS=8 single-thread fits at a time)"
+	@echo "    tune-gru       The same for the GRU baseline (17 settings, about 4 CPU hours)"
 	@echo "    eval-tuned-transformer  eval-dense plus the tuned Transformer row"
 	@echo ""
 	@echo "  Benchmarks:"
@@ -189,17 +190,21 @@ eval-dense:
 	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
 	    --out benchmarks/training/dense_training_val.md
 
-# Tuned Transformer (benchmarks/training/experiments/README.md, "Tuning the
-# Transformer"). The sweep reads the holdout only: T0 at the 10 threads of
-# sliding_window.json, which it must reproduce, then every arm at one thread.
-# It resumes: finished fits in checkpoints/tune_transformer are skipped.
+# Tuned baselines (benchmarks/training/experiments/README.md, "Tuning the
+# Transformer" and "Tuning the GRU"). A sweep reads the holdout only: the committed
+# recipe (T0 or G0) at the 10 threads of sliding_window.json, which it must
+# reproduce, then every arm at one thread. It resumes: finished fits in
+# checkpoints/tune_<baseline> are skipped. Only the Transformer passed its rule, so
+# only its tuned checkpoints are exported.
 JOBS ?= 8
-tune-transformer:
+tune-transformer: BASE := T0
+tune-gru: BASE := G0
+tune-transformer tune-gru: tune-%:
 	for s in 0 1 2; do OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 \
-	    python scripts/tune_transformer.py fit T0 --seed $$s --threads 10 || exit 1; done
-	for s in 1 2 3; do python scripts/tune_transformer.py stage $$s --jobs $(JOBS) || exit 1; done
-	python scripts/tune_transformer.py report
-	python scripts/tune_transformer.py export
+	    python scripts/tune_baseline.py $* fit $(BASE) --seed $$s --threads 10 || exit 1; done
+	for s in 1 2 3; do python scripts/tune_baseline.py $* stage $$s --jobs $(JOBS) || exit 1; done
+	python scripts/tune_baseline.py $* report
+	$(if $(filter transformer,$*),python scripts/tune_baseline.py transformer export)
 
 TUNED_TRANSFORMER_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/transformer_tuned_sliding_seed$(s)_final.pt)
 eval-tuned-transformer:
