@@ -120,7 +120,7 @@ groups:
         annotations:
           summary: "Scheduler queue depth approaching limit"
 
-      # A ratio, so it is right for any card (an A10 has 24 GB). No series on CPU.
+      # A ratio, so it is right for any card (an L4 has 24 GB). No series on CPU.
       - alert: HighGPUMemory
         expr: cortex_gpu_memory_used_bytes / cortex_gpu_memory_total_bytes > 0.9
         for: 2m

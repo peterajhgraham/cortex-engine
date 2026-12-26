@@ -63,6 +63,11 @@ Payload = dict[str, Any]
 # to nothing and every warmup batch runs a full forward pass.
 _WARMUP_BINS, _WARMUP_NEURONS, _WARMUP_STRIDE = 120, 137, 7
 
+# Tokens per batch the fused tokenizer kernel is tuned for at warmup: Triton times every
+# configuration again (about a second) for each new power of two, so a size first met in
+# live traffic would stall it. 2**14 covers 32 windows of up to 512 tokens.
+_KERNEL_WARMUP_EVENTS = tuple(2**k for k in range(15))
+
 # Smallest event bucket of the compiled path: shorter windows all pad to it.
 _MIN_EVENT_BUCKET = 32
 
@@ -279,6 +284,12 @@ class InferenceWorker:
             for t in range(n_bins)
             for n in range(t % _WARMUP_STRIDE, n_neurons, _WARMUP_STRIDE)
         ]
+        if self.config.use_kernels:
+            for n_events in _KERNEL_WARMUP_EVENTS:
+                slots = torch.arange(n_events)
+                ones = torch.ones_like(slots)
+                ids = (slots % self.config.max_neurons, slots % self.config.max_time_bins)
+                self._run(torch.stack((*ids, ones, torch.zeros_like(slots))), compiled=False)
         dummy = [{"request_id": f"warmup_{i}", "events": events} for i in range(n_iters)]
         for _ in range(n_iters):
             self.infer(dummy)

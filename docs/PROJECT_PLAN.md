@@ -90,7 +90,7 @@ and its benchmarks are recorded.
 | 2.2 | Fused tokenizer kernel | `cortex/kernels/tokenizer.py` | done |
 | 2.3 | Sparse cross-attention kernel | `cortex/kernels/sparse_xattn.py` | done |
 | 2.4 | Fused RMSNorm kernel | `cortex/kernels/fused_rmsnorm.py` | done |
-| 2.5 | Kernel benchmarks | `benchmarks/kernels/results.md` | done (A10, 2026-05; rerun in the A10 session) |
+| 2.5 | Kernel benchmarks | `benchmarks/kernels/results.md` | done (A10, 2026-05; the L4 session adds a second set beside it) |
 | 2.6 | INT8 calibration | `cortex/quantization/calibrate.py` | done |
 | 2.7 | QuantizedLinear + conversion | `cortex/quantization/calibrate.py` | done |
 | 2.8 | Quantization benchmark | `benchmarks/quantization/results.md` | done |

@@ -3,7 +3,8 @@
 Two questions, two tests. **Is every answer back within 10 ms, and for how many people?**
 is measured at a live pace by `scripts/latency_test.py`. **How many requests per second at
 most?** is measured on a saturated server by `scripts/load_test.py`. GPU numbers are
-pending ([ROADMAP item 1](../../ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu)).
+pending, on an NVIDIA L4
+([ROADMAP item 1](../../ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu)).
 
 ## Latency at a live pace
 
@@ -123,7 +124,7 @@ same setting at c=8, so it is not compared there.
 
 So the default is now 0, in the scheduler, the server settings, `load_test.py`, docker-compose
 and the Helm values. A wait only helps when the device would otherwise idle between arrivals,
-which a closed-loop CPU test never shows. The GPU session (ROADMAP item 1) compares 0 and
+which a closed-loop CPU test never shows. The L4 session (ROADMAP item 1) compares 0 and
 5 ms at a live pace before that default is trusted there.
 
 **In-server worker time.** The worker's `cortex_inference_latency_seconds` averaged 12.0–12.4 ms
@@ -156,5 +157,6 @@ These numbers still give one rough figure. 500 serial batch-1 requests in 1.96 s
 **about 3.9 ms per Cortex-S request on the A10**: wall time divided by requests, so it
 includes host overhead and the warm-up spike, and the GPU model is from the author.
 The 27 ms p50 was almost all queueing: each request waited behind the other 7
-concurrent requests in the serial executor. The GPU session replaces this figure and
+concurrent requests in the serial executor. The coming session runs on a different card, an
+NVIDIA L4, so it will not correct this figure. It measures the L4's own batch-1 time and
 answers the open question: how many people Cortex-S can serve inside 10 ms.

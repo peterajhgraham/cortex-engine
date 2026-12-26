@@ -5,7 +5,8 @@ raw JSON, hardware, and the command that produced it.
 
 GPU provenance: kernel rows recorded `NVIDIA A10` automatically. The earlier serving and
 training runs logged only "cuda"; that they ran on an A10 is per the author. Current
-scripts record the device name.
+scripts record the device name. The pending GPU rows will run on an NVIDIA L4, a different
+card, so they get their own rows and the A10 rows stay as measured.
 
 The CPU serving rows were measured before serving began merging repeated
 (neuron, bin) events and dropping zero-count events (2026-12-21). The load-test
@@ -52,25 +53,26 @@ or mis-measured, kept for the record.
 | Serving | Cortex-S naive / scheduler throughput, c=8, random weights, 5 ms batch timeout | 27.4 / 31.9 req/s (1.16×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-S scheduler p50 / p99, c=8, same run | 248 / 307 ms | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
 | Serving | Cortex-XS naive / scheduler, c=8, random weights, 5 ms batch timeout | 160 / 184 req/s (1.15×) | 4-core CPU | measured | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-S per request, serial batch-1 (old harness: wall time / requests, warm-up and host overhead included) | ≈ 3.9 ms | A10 per the author (report recorded only `cuda`) | derived; replaced by the A10 batch-1 rerun | [serving](benchmarks/serving/results.md#superseded-earlier-a10-numbers-scheduler-bypassed) |
+| Serving | Cortex-S per request, serial batch-1 (old harness: wall time / requests, warm-up and host overhead included) | ≈ 3.9 ms | A10 per the author (report recorded only `cuda`) | derived; the L4 session measures batch-1 on its own card | [serving](benchmarks/serving/results.md#superseded-earlier-a10-numbers-scheduler-bypassed) |
 | Serving | Cortex-XS `/stream` round trip p50 / p99, 1 session, MC_Maze windows, 5 ms batch timeout | 30.4 / 55.5 ms | 4-core CPU | measured, slower container day | [stream cache](benchmarks/profiling/stream_cache.md) |
 | Serving | Same, paired same session: 5 ms timeout vs 0 (new default) | 18.5–18.6 / 24.7–29.7 vs **13.6 / 21.3 ms** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
 | Serving | Cortex-XS scheduler throughput c=8, 5 ms vs 0 timeout (paired) | 147–157 vs **173–185 req/s** | 4-core CPU | measured | [serving](benchmarks/serving/results.md#batch-timeout-5-ms-vs-0) |
 | Serving | Exact per-token K/V cache, saving per window (Cortex-XS) | 0.25–0.35 ms of 10 ms (cache removed) | 4-core CPU | measured | [stream cache](benchmarks/profiling/stream_cache.md) |
-| Serving | People served at once with p99 ≤ 10 ms: Cortex-XS and Cortex-S | — | A10 | pending | [serving](benchmarks/serving/results.md) |
-| Serving | Same for Cortex-S with a 5 ms batch timeout, the fused tokenizer, and `torch.compile(mode="reduce-overhead")` over bucketed shapes (CUDA graphs) | — | A10 | pending | [serving](benchmarks/serving/results.md) |
-| Serving | Cortex-S maximum throughput against naive batch-1, c=32, and GPU utilisation | — | A10 | pending | [serving](benchmarks/serving/results.md) |
+| Serving | People served at once with p99 ≤ 10 ms: Cortex-XS and Cortex-S | — | NVIDIA L4 | pending | [serving](benchmarks/serving/results.md) |
+| Serving | Same for Cortex-S with a 5 ms batch timeout, the fused tokenizer, and `torch.compile(mode="reduce-overhead")` over bucketed shapes (CUDA graphs) | — | NVIDIA L4 | pending | [serving](benchmarks/serving/results.md) |
+| Serving | Cortex-S maximum throughput against naive batch-1, c=32, and GPU utilisation | — | NVIDIA L4 | pending | [serving](benchmarks/serving/results.md) |
 | Serving | "255 req/s, p99 ≈ 28 ms" | — | A10 | superseded: scheduler bypassed | [serving](benchmarks/serving/results.md) |
 | Kernel | Sparse cross-attn vs SDPA | 0.27–0.9×; 1.57× at one shape | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused tokenizer vs eager | 0.64× (B=1) … 7.89× (B=128) | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | Fused RMSNorm+linear vs eager | 0.78–1.87× | A10 | measured | [kernels](benchmarks/kernels/results.md) |
 | Kernel | "Sparse cross-attn up to 27×" | — | A10 | superseded: vs eager reference | [kernels](benchmarks/kernels/results.md) |
+| Kernel | The same three sweeps on the current code, plus SDPA with the block mask | — | NVIDIA L4 | pending | [ROADMAP item 1](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS selected recipe | 0.7071 / 0.7072 vs 0.7067 (+0.06% / +0.07%), 3.7 MB vs 9.8 MB fp32 | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_l32l2_tok50.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-XS 4.83 M, 50 ms | 0.7096 / 0.7100 vs 0.7096 (+0.01% / +0.06%) | CPU | measured | [quantization](benchmarks/quantization/results_causal_xs_tok50.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), causal Cortex-S | 0.6230 / 0.6225 vs 0.6231 (−0.02% / −0.09%) | CPU | measured | [quantization](benchmarks/quantization/results_causal.md) |
 | Quantization | INT8 R² vs bf16 (weight-only / W8A8), legacy Cortex-S | +0.01% / −0.00% (0.5973 / 0.5972 vs 0.5972) | CPU | measured | [quantization](benchmarks/quantization/results.md) |
 | Quantization | INT8 W8A8 run as a real int8 GEMM (`torch._int_mm`), val R², causal Cortex-XS selected recipe / Cortex-S, 50 ms | 0.7072 / 0.6317 (fake-quant 0.7072 / 0.6316) | CPU (Apple M4 Pro, 10 threads) | measured | [XS](benchmarks/quantization/results_causal_xs_l32l2_tok50_int8_gemm.md), [S](benchmarks/quantization/results_causal_s_tok50_int8_gemm.md) |
-| Quantization | Real INT8 GEMM vs fp32 / bf16 / INT8 dequant: Cortex-S forward latency and peak memory, batch 1–32, 256 events; per-layer latency and weight memory, Cortex-S and Cortex-XS | — | A10 | pending | [quantization](benchmarks/quantization/results.md) |
+| Quantization | Real INT8 GEMM vs fp32 / bf16 / INT8 dequant: Cortex-S forward latency and peak memory, batch 1–32, 256 events; per-layer latency and weight memory, Cortex-S and Cortex-XS | — | NVIDIA L4 | pending | [quantization](benchmarks/quantization/results.md) |
 | Quantization | Weight memory fp32 / bf16 / INT8 | 99.2 / 49.6 / 27.8 MB | — | measured (bf16 computed) | [quantization](benchmarks/quantization/results.md) |
 | Profiling | Self-attention share of forward | 78% | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
 | Profiling | `_pack_events` fix (Python loop → cumsum) | −4.2 ms (−3.2%) | MPS | measured | [profiling](benchmarks/profiling/baseline_report.md) |
@@ -80,8 +82,8 @@ or mis-measured, kept for the record.
 ## What is still pending
 
 Every "pending" row needs an NVIDIA GPU. Nothing in the table above is estimated.
-They run in one A10 session at the end, after the CPU work; the exact commands,
-in order, are in [ROADMAP item 1](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu),
+They run in one L4 session at the end, after the CPU work; the exact commands,
+in order, are in [ROADMAP item 1](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu),
 the only GPU to-do list. Record the GPU name in every result and move each row
 above from "pending" to "measured" with a link to its report.
 

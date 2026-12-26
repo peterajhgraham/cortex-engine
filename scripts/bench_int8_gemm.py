@@ -20,7 +20,7 @@ weight values). Activation scales come from calibration forwards on random
 events. The quantized modes take fp32 inputs, as the serving model runs in fp32.
 
 Usage:
-    python scripts/bench_int8_gemm.py --device cuda --out benchmarks/quantization/a10/int8_gemm.md
+    python scripts/bench_int8_gemm.py --device cuda --out benchmarks/quantization/l4/int8_gemm.md
         [--models s xs | CKPT ...] [--whole-model s | CKPT]
         [--batch-sizes 1 2 4 8 16 32] [--events 256]
 

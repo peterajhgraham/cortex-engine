@@ -296,7 +296,7 @@ Estimates, to be replaced by measurements.
   MC_Maze fit on the 4-core CPU; Tier A at a few thousand steps is CPU-feasible for
   Cortex-XS.
 - Tier B adds ~7× events per window on 000070 and more than 20 h of recording (the four Jenkins days alone are 13.8 h). That, and Tier C,
-  is a GPU job. Measure tokens/s on the A10 run in ROADMAP item 1 before sizing it.
+  is a GPU job. Measure tokens/s on the L4 run in ROADMAP item 1 before sizing it.
 
 ## 6. Code this needed, and what was built for Tier A
 

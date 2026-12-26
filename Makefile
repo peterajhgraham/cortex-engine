@@ -40,6 +40,7 @@ help:
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
+	@echo "                   (KERNELS_DIR=benchmarks/kernels/l4 keeps the committed A10 results)"
 	@echo "    bench-latency  Live-paced sessions: p99 against 10 ms, and how many people fit (CKPT=path)"
 	@echo "    bench-serving  Maximum throughput, Cortex-S random weights: naive vs scheduler"
 	@echo "    bench-serving-http  k6 against a running server (CORTEX_BASE=http://localhost:8080)"
@@ -215,11 +216,14 @@ eval:
 	python scripts/eval_trial_aligned.py --keep-neural-baselines --device $(DEVICE) \
 	    $(foreach f,$(wildcard benchmarks/training/cortex_*_final.pt),--checkpoint $(f))
 
+# The committed results in benchmarks/kernels are from an A10; another card gets its own
+# KERNELS_DIR, so they are not overwritten.
+KERNELS_DIR ?= benchmarks/kernels
 bench-kernels:
-	python -m cortex.kernels.bench_tokenizer
-	python -m cortex.kernels.bench_sparse_xattn
-	python -m cortex.kernels.bench_fused_rmsnorm
-	python scripts/render_kernel_results.py
+	python -m cortex.kernels.bench_tokenizer --output $(KERNELS_DIR)/tokenizer.json
+	python -m cortex.kernels.bench_sparse_xattn --output $(KERNELS_DIR)/sparse_xattn.json
+	python -m cortex.kernels.bench_fused_rmsnorm --output $(KERNELS_DIR)/fused_rmsnorm.json
+	python scripts/render_kernel_results.py $(KERNELS_DIR)
 
 # The checkpoint the README's accuracy numbers come from (seed 0 of the sliding recipe).
 SHIPPED := benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt

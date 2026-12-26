@@ -1,4 +1,5 @@
-"""Render benchmarks/kernels/results.md from the kernel benchmark JSON.
+"""Render results.md from the kernel benchmark JSON in benchmarks/kernels, or in the
+directory given as the only argument (one per GPU, e.g. benchmarks/kernels/l4).
 
 Every number in the report is computed from the JSON, so re-running the
 benchmarks on new hardware and then this script keeps the prose true.
@@ -8,11 +9,12 @@ benchmarks on new hardware and then this script keeps the prose true.
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent / "benchmarks" / "kernels"
+DEFAULT_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "kernels"
 
 
 def x(v: float) -> str:
@@ -47,8 +49,12 @@ def stack(meta: dict[str, Any]) -> str:
 
 
 def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("dir", nargs="?", type=Path, default=DEFAULT_DIR)
+    root: Path = p.parse_args().dir
+
     tok, xattn, rms = (
-        json.loads((ROOT / f"{n}.json").read_text())
+        json.loads((root / f"{n}.json").read_text())
         for n in ("tokenizer", "sparse_xattn", "fused_rmsnorm")
     )
     x_rows = xattn["results"]
@@ -70,8 +76,6 @@ def main() -> None:
         "",
         "`make test-gpu` checks each kernel against its PyTorch reference; the tolerances",
         "are in `tests/unit/test_kernel_*.py`.",
-        "At Cortex-S serving shapes the work per call is small, so launch overhead and",
-        "occupancy dominate and vendor kernels (cuBLAS, FlashAttention) are hard to beat.",
         "",
         "## Fused spike tokenizer",
         "",
@@ -101,6 +105,8 @@ def main() -> None:
                 "density": "Tile density",
                 "ref_ms": "Eager ms",
                 "sdpa_ms": "SDPA ms",
+                # Added after the A10 run; SDPA given the same block mask as the kernel.
+                **({"sdpa_masked_ms": "SDPA masked ms"} if "sdpa_masked_ms" in x_rows[0] else {}),
                 "triton_ms": "Triton ms",
                 "speedup_vs_sdpa": "vs SDPA",
                 "speedup_vs_ref": "vs eager",
@@ -127,12 +133,12 @@ def main() -> None:
         "## Reproduce",
         "",
         "```bash",
-        "make bench-kernels",
+        "make bench-kernels" + ("" if root.resolve() == DEFAULT_DIR else f" KERNELS_DIR={root}"),
         "```",
         "",
     ]
-    (ROOT / "results.md").write_text("\n".join(lines))
-    print(f"wrote {ROOT / 'results.md'}")
+    (root / "results.md").write_text("\n".join(lines))
+    print(f"wrote {root / 'results.md'}")
 
 
 if __name__ == "__main__":

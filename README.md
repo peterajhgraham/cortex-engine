@@ -134,8 +134,8 @@ time, about four times a second, while Python cleaned up its memory. Fixing that
 request once instead of twice, took the slowest 1 in 100 answers from 30 milliseconds to 3 with 8
 people connected.
 
-I have not measured a graphics card yet. An earlier number from one is withdrawn, because that test
-skipped part of the server.
+I have not measured these response times on a graphics card yet. An earlier number from one is
+withdrawn, because that test skipped part of the server.
 
 I also tried making the model smaller by storing its numbers in 8 bits each, which is called
 **INT8**. That took it from 9.8 MB to 3.7 MB without losing accuracy, although I measured this on an
@@ -214,11 +214,13 @@ test and the full server stack.
 
 ## What comes next
 
-The next step is one rented session on an NVIDIA A10, where I will measure response times, time the
-code I wrote specifically for graphics cards and train the largest model for the first time. The
-commands are in order in [the roadmap](ROADMAP.md#1-a10-re-run-of-the-numbers-that-need-a-gpu). The
-open question after that is whether learning from many recordings would let Cortex pass the GRU,
-since on one recording the GRU is still the better decoder.
+The next step is one rented session on an NVIDIA L4, a graphics card that several cloud companies
+rent out by the hour, where I will measure response times, time the code I wrote specifically for
+graphics cards and train the largest model for the first time. The graphics card numbers I already
+have come from a different card, the A10, so the new ones will sit beside them. The commands are in
+order in [the roadmap](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu). The open question after
+that is whether learning from many recordings would let Cortex pass the GRU, since on one recording
+the GRU is still the better decoder.
 
 ## Technical details
 
@@ -297,7 +299,7 @@ live pace on a fixed clock. The throughput rows keep the server saturated:
 | Apple M4 Pro, 2 threads | Same | 1 session | 4.8 / 6.2–6.8 ms |
 | 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
 | 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×) |
-| NVIDIA A10 | Cortex-XS and Cortex-S | Sessions served with p99 under 10 ms | pending |
+| NVIDIA L4 | Cortex-XS and Cortex-S | Sessions served with p99 under 10 ms | pending |
 
 The two CPU throughput rows used random weights and the old 5 ms batch timeout. The new default
 is 0 ms, which measured 173–185 req/s for XS in a paired run
@@ -313,8 +315,8 @@ is 0 ms, which measured 173–185 req/s for XS in a paired run
 `make docker-up` (NVIDIA GPU) or `make docker-up-cpu` starts the engine with Prometheus and
 Grafana; dashboards are at `localhost:3000` (admin / admin). The captures show 13 minutes of
 closed-loop load stepping from 4 to 40 clients, through saturation and a burst that times out
-(`scripts/grafana_screenshots.py` drives the traffic and takes them). The GPU panels fill during
-the A10 session.
+(`scripts/grafana_screenshots.py` drives the traffic and takes them). The GPU panels are empty
+because this ran on a CPU, and the L4 session will check the measurements behind them.
 
 ![Grafana traffic dashboard: request rate, error rate, queue depth, requests in flight](docs/figures/grafana_traffic.png)
 
@@ -337,7 +339,8 @@ NVIDIA A10, against the baseline the model actually runs
 
 At these small shapes, FlashAttention and cuBLAS win. The earlier "27×" was measured against an
 eager reference, not SDPA. All three kernels have CUDA correctness tests against PyTorch
-references (`tests/unit/test_kernel_*.py`).
+references (`tests/unit/test_kernel_*.py`). I will time them again on an NVIDIA L4, and since that
+is a different card, those results will sit beside the A10 ones above and not replace them.
 
 </details>
 
@@ -349,7 +352,7 @@ Per-channel ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)
 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS, in 3.7 MB instead of
 9.8 MB fp32. I have not repeated this on the sliding-window checkpoint. The default forward pass
 still dequantizes, so it is no faster. A real INT8 GEMM is available as an opt-in, and its GPU
-speed will be measured in the A10 session.
+speed will be measured in the L4 session.
 
 </details>
 
