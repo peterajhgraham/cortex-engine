@@ -20,7 +20,7 @@ Optional extra rows (off by default; the committed rows do not change with
 them): --gru-variant adds one dense-training GRU (see GRU_VARIANTS, trained
 and selected like the GRU), --extra-checkpoint a second Cortex model (e.g. a
 5 ms train-stride recipe), --transformer-checkpoint the tuned Transformer
-(scripts/tune_transformer.py export). Each extra row also gets its paired difference
+(scripts/tune_baseline.py transformer export). Each extra row also gets its paired difference
 against every other row ("this_minus"), including the committed row it would
 replace ("baseline").
 
@@ -225,7 +225,7 @@ def run_tuned_transformer(
     extra: Callable[[int], dict[str, WindowDataset]] | None = None,
 ) -> dict[str, Any]:
     """The tuned Transformer's row, in run_neural's format, from the checkpoints
-    `scripts/tune_transformer.py export` writes (args.transformer_checkpoint,
+    `scripts/tune_baseline.py transformer export` writes (args.transformer_checkpoint,
     seeds 0, 1, ... in order). Nothing is trained; each checkpoint must
     reproduce the holdout R² it was selected with (to 1e-5: the thread count
     may differ from the sweep's)."""

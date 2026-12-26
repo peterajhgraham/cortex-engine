@@ -108,6 +108,8 @@ Cortex beats the classic formula by a wide margin, but it does not beat the GRU,
 0.006 at about a fifth of the size. That gap is small, but the GRU stays ahead when I redraw the
 test reaches at random, which I explain under [How I tested it](#how-i-tested-it). The Transformer
 is ahead by 0.003, and there the lead changes hands between redraws, so I count the two as level.
+All three networks got a similar amount of tuning, about 17 settings each, and for the GRU none of
+those was clearly better than the version I started with.
 
 ![Left: scores of Cortex, the GRU and the Transformer. Right: the difference between Cortex and each of them, with its 95% range](docs/figures/hero_r2.png)
 
@@ -237,7 +239,7 @@ trials ([per-bin report](benchmarks/training/tuned_transformer_val.md),
 | Model | Params | Sliding windows | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|---|
 | **Cortex-XS** (`make train-sliding`) | 2.4 M | 0.892 | **0.897** | reference |
-| GRU | 0.5 M | **0.899** | **0.903** | −0.006 [−0.010, −0.002] |
+| GRU (17 settings tried, first recipe kept) | 0.5 M | **0.899** | **0.903** | −0.006 [−0.010, −0.002] |
 | Transformer, tuned (18 settings) | 3.2 M | 0.895 | 0.900 | −0.003 [−0.006, +0.001] |
 | Transformer, first recipe | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
 | Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.201 [+0.191, +0.211] |

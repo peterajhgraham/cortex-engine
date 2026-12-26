@@ -71,7 +71,14 @@ class GRUDecoder(nn.Module):
     window. Kept as is because the committed baseline numbers were trained so.
     """
 
-    def __init__(self, n_neurons: int, hidden_dim: int, num_layers: int, behavior_dim: int) -> None:
+    def __init__(
+        self,
+        n_neurons: int,
+        hidden_dim: int,
+        num_layers: int,
+        behavior_dim: int,
+        dropout: float = 0.1,
+    ) -> None:
         super().__init__()
         self.gru = nn.GRU(
             n_neurons,
@@ -79,7 +86,7 @@ class GRUDecoder(nn.Module):
             num_layers=num_layers,
             batch_first=True,
             bidirectional=True,
-            dropout=0.1 if num_layers > 1 else 0.0,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
         self.head = nn.Linear(2 * hidden_dim, behavior_dim)
 

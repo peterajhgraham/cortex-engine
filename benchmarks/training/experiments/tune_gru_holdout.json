@@ -1,0 +1,1289 @@
+{
+  "date": "2026-12-26",
+  "hardware": [
+    "cpu (Apple M4 Pro, 1 threads)",
+    "cpu (Apple M4 Pro, 10 threads)"
+  ],
+  "torch": "2.16.0",
+  "no_val_read": true,
+  "rules": "Tune the GRU baseline on the sliding-window holdout. No val target is read.\n\nThe arms and rules below were fixed before the first fit\n(benchmarks/training/experiments/README.md, \"Tuning the GRU\"):\n\n- covered: one-factor arms fitted earlier on the seed-0 holdout, not repeated;\n- stage 1, seed 0: the other changes from the committed GRU (G0), and Cortex's\n  schedule together with its training samples;\n- stage 2, seed 0: the values that beat G0, combined at Cortex's training\n  samples, plus variations of that combination (stage2_arms);\n- stage 3, seeds 1 and 2: the three best seed-0 settings of stages 1 and 2 that\n  beat G0 seed 0. The one with the highest three-seed mean is the tuned GRU;\n- it replaces G0 iff every seed beats the G0 seed with the same holdout and the\n  paired 95% trial-bootstrap interval of the mean difference excludes 0.\n\nEverything is chosen on the whole-trial holdout R\u00b2; the per-bin one is only\nlogged. Seed s trains and is scored on holdout draw s. G0's scores are the\ncommitted ones, which the G0 fits here must reproduce exactly (same thread count\nas benchmarks/training/sliding_window.json).\n",
+  "holdout": "seed s trained and scored on its own draw s",
+  "cortex_samples": 1536000,
+  "n_boot": 2000,
+  "g0_reproduces_sliding_window_json": true,
+  "n_settings": 17,
+  "total_cpu_s": 13079.4,
+  "arms": {
+    "G0": {
+      "stage": "baseline",
+      "changes_from_G0": {},
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.9010929266611735,
+      "mean_per_bin_r2": 0.9053872426350912,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.9010119438171387,
+          "per_bin_r2": 0.9043487310409546,
+          "selected_step": 21528,
+          "selected_eval": 8,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8718414306640625,
+            0.8903012275695801,
+            0.8872992992401123,
+            0.8851231932640076,
+            0.8948380947113037,
+            0.8948057293891907,
+            0.8979566693305969,
+            0.9010119438171387,
+            0.8928313255310059,
+            0.8985042572021484
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 649.8,
+          "fit_wall_s": 316.1,
+          "threads": 10,
+          "hardware": "cpu (Apple M4 Pro, 10 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 1,
+          "whole_trial_r2": 0.9011788964271545,
+          "per_bin_r2": 0.9030383825302124,
+          "selected_step": 16182,
+          "selected_eval": 6,
+          "steps": 26970,
+          "eval_every": 2697,
+          "holdout_curve": [
+            0.8701287508010864,
+            0.8841614127159119,
+            0.8810824155807495,
+            0.8885186314582825,
+            0.8895252346992493,
+            0.9011788964271545,
+            0.8945903182029724,
+            0.8890084028244019,
+            0.888430118560791,
+            0.8941737413406372
+          ],
+          "samples": 862930,
+          "train_windows": 86293,
+          "n_params": 502018,
+          "fit_cpu_s": 1121.2,
+          "fit_wall_s": 1135.2,
+          "threads": 10,
+          "hardware": "cpu (Apple M4 Pro, 10 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 2,
+          "whole_trial_r2": 0.9010879397392273,
+          "per_bin_r2": 0.9087746143341064,
+          "selected_step": 26870,
+          "selected_eval": 10,
+          "steps": 26870,
+          "eval_every": 2687,
+          "holdout_curve": [
+            0.8747085928916931,
+            0.886160671710968,
+            0.8936078548431396,
+            0.8882298469543457,
+            0.8940999507904053,
+            0.8952326774597168,
+            0.88681960105896,
+            0.8928674459457397,
+            0.8964029550552368,
+            0.9010879397392273
+          ],
+          "samples": 859710,
+          "train_windows": 85971,
+          "n_params": 502018,
+          "fit_cpu_s": 922.9,
+          "fit_wall_s": 443.3,
+          "threads": 10,
+          "hardware": "cpu (Apple M4 Pro, 10 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "G0-1thread": {
+      "stage": "baseline",
+      "changes_from_G0": {},
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.9010929266611735,
+      "mean_per_bin_r2": 0.9053872426350912,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.9010119438171387,
+          "per_bin_r2": 0.9043487310409546,
+          "selected_step": 21528,
+          "selected_eval": 8,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8718414306640625,
+            0.8903012275695801,
+            0.8872992992401123,
+            0.8851231932640076,
+            0.8948380947113037,
+            0.8948057293891907,
+            0.8979566693305969,
+            0.9010119438171387,
+            0.8928313255310059,
+            0.8985042572021484
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 606.0,
+          "fit_wall_s": 1152.6,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 1,
+          "whole_trial_r2": 0.9011788964271545,
+          "per_bin_r2": 0.9030383825302124,
+          "selected_step": 16182,
+          "selected_eval": 6,
+          "steps": 26970,
+          "eval_every": 2697,
+          "holdout_curve": [
+            0.8701287508010864,
+            0.8841614127159119,
+            0.8810824155807495,
+            0.8885186314582825,
+            0.8895252346992493,
+            0.9011788964271545,
+            0.8945903182029724,
+            0.8890084028244019,
+            0.888430118560791,
+            0.8941737413406372
+          ],
+          "samples": 862930,
+          "train_windows": 86293,
+          "n_params": 502018,
+          "fit_cpu_s": 416.4,
+          "fit_wall_s": 634.2,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 2,
+          "whole_trial_r2": 0.9010879397392273,
+          "per_bin_r2": 0.9087746143341064,
+          "selected_step": 26870,
+          "selected_eval": 10,
+          "steps": 26870,
+          "eval_every": 2687,
+          "holdout_curve": [
+            0.8747085928916931,
+            0.886160671710968,
+            0.8936078548431396,
+            0.8882298469543457,
+            0.8940999507904053,
+            0.8952326774597168,
+            0.88681960105896,
+            0.8928674459457397,
+            0.8964029550552368,
+            0.9010879397392273
+          ],
+          "samples": 859710,
+          "train_windows": 85971,
+          "n_params": 502018,
+          "fit_cpu_s": 279.6,
+          "fit_wall_s": 323.8,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "lr3e-3": {
+      "stage": "1",
+      "changes_from_G0": {
+        "lr": 0.003
+      },
+      "recipe": {
+        "lr": 0.003,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8763957023620605,
+      "mean_per_bin_r2": 0.8835971355438232,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8763957023620605,
+          "per_bin_r2": 0.8835971355438232,
+          "selected_step": 10764,
+          "selected_eval": 4,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8508963584899902,
+            0.8674384951591492,
+            0.8660098314285278,
+            0.8763957023620605,
+            0.8557461500167847,
+            0.8639023303985596,
+            0.8531500101089478,
+            0.8709615468978882,
+            0.8594515323638916,
+            0.863788366317749
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 600.3,
+          "fit_wall_s": 1137.2,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "h64l2": {
+      "stage": "1",
+      "changes_from_G0": {
+        "hidden_dim": 64
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 64,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8919451236724854,
+      "mean_per_bin_r2": 0.8976110219955444,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8919451236724854,
+          "per_bin_r2": 0.8976110219955444,
+          "selected_step": 18837,
+          "selected_eval": 7,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8624421954154968,
+            0.8578891158103943,
+            0.8859161138534546,
+            0.8674336671829224,
+            0.8749624490737915,
+            0.8863149881362915,
+            0.8919451236724854,
+            0.8879100680351257,
+            0.8881409168243408,
+            0.8837915658950806
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 152706,
+          "fit_cpu_s": 385.3,
+          "fit_wall_s": 745.4,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "h128l3": {
+      "stage": "1",
+      "changes_from_G0": {
+        "num_layers": 3
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 3,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8964262008666992,
+      "mean_per_bin_r2": 0.9004800319671631,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8964262008666992,
+          "per_bin_r2": 0.9004800319671631,
+          "selected_step": 26910,
+          "selected_eval": 10,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8624218702316284,
+            0.8742762804031372,
+            0.8857874870300293,
+            0.880906343460083,
+            0.8868697881698608,
+            0.8856955170631409,
+            0.8868968486785889,
+            0.890862226486206,
+            0.8945952653884888,
+            0.8964262008666992
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 798466,
+          "fit_cpu_s": 782.6,
+          "fit_wall_s": 1372.5,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "dropout0.3": {
+      "stage": "1",
+      "changes_from_G0": {
+        "dropout": 0.3
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.3,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8990159630775452,
+      "mean_per_bin_r2": 0.9051945209503174,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8990159630775452,
+          "per_bin_r2": 0.9051945209503174,
+          "selected_step": 18837,
+          "selected_eval": 7,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8698000907897949,
+            0.8889416456222534,
+            0.8891738057136536,
+            0.8853658437728882,
+            0.8865308165550232,
+            0.8964270353317261,
+            0.8990159630775452,
+            0.8940352201461792,
+            0.8929464221000671,
+            0.8933855891227722
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 593.2,
+          "fit_wall_s": 1112.0,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "wd0.1": {
+      "stage": "1",
+      "changes_from_G0": {
+        "weight_decay": 0.1
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.1,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8918275237083435,
+      "mean_per_bin_r2": 0.897022008895874,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8918275237083435,
+          "per_bin_r2": 0.897022008895874,
+          "selected_step": 10764,
+          "selected_eval": 4,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8657066822052002,
+            0.8872875571250916,
+            0.8873946666717529,
+            0.8918275237083435,
+            0.8843822479248047,
+            0.8809235095977783,
+            0.8848648071289062,
+            0.8915543556213379,
+            0.888110876083374,
+            0.8854992389678955
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 598.2,
+          "fit_wall_s": 1132.8,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "sched": {
+      "stage": "1",
+      "changes_from_G0": {
+        "cortex_schedule": true
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": true,
+        "cortex_samples": false
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.897182822227478,
+      "mean_per_bin_r2": 0.9051441550254822,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.897182822227478,
+          "per_bin_r2": 0.9051441550254822,
+          "selected_step": 21528,
+          "selected_eval": 8,
+          "steps": 26910,
+          "eval_every": 2691,
+          "holdout_curve": [
+            0.8605578541755676,
+            0.8898540735244751,
+            0.8923139572143555,
+            0.8919679522514343,
+            0.8939600586891174,
+            0.894904375076294,
+            0.8957242965698242,
+            0.897182822227478,
+            0.8965141773223877,
+            0.896591067314148
+          ],
+          "samples": 861100,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 621.1,
+          "fit_wall_s": 1176.9,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "sched+long": {
+      "stage": "1",
+      "changes_from_G0": {
+        "cortex_schedule": true,
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": true,
+        "cortex_samples": true
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8998225927352905,
+      "mean_per_bin_r2": 0.905512809753418,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8998225927352905,
+          "per_bin_r2": 0.905512809753418,
+          "selected_step": 42000,
+          "selected_eval": 21,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8619199991226196,
+            0.8652425408363342,
+            0.8871082067489624,
+            0.89217209815979,
+            0.8891624808311462,
+            0.8826284408569336,
+            0.8937519192695618,
+            0.8963446617126465,
+            0.8934653997421265,
+            0.896071195602417,
+            0.8939635157585144,
+            0.8947882652282715,
+            0.8985037207603455,
+            0.8973971009254456,
+            0.8993836641311646,
+            0.8980557918548584,
+            0.8989903926849365,
+            0.8997285962104797,
+            0.8991619348526001,
+            0.8990986347198486,
+            0.8998225927352905,
+            0.8995246887207031,
+            0.8995444774627686,
+            0.8994917869567871
+          ],
+          "samples": 1536000,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 868.7,
+          "fit_wall_s": 1464.1,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "K": {
+      "stage": "2",
+      "changes_from_G0": {
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "finalist": true,
+      "mean_whole_trial_r2": 0.9020529190699259,
+      "mean_per_bin_r2": 0.9066699345906576,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.9018480777740479,
+          "per_bin_r2": 0.9051322937011719,
+          "selected_step": 46000,
+          "selected_eval": 23,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8667898178100586,
+            0.8696672320365906,
+            0.8851698637008667,
+            0.8884204626083374,
+            0.8641619682312012,
+            0.8833104372024536,
+            0.8898279666900635,
+            0.900802493095398,
+            0.8954422473907471,
+            0.8969428539276123,
+            0.8960294723510742,
+            0.8988683819770813,
+            0.8970204591751099,
+            0.8991554975509644,
+            0.9014188051223755,
+            0.8997220396995544,
+            0.8974087238311768,
+            0.9009201526641846,
+            0.9009577035903931,
+            0.8926728367805481,
+            0.9017330408096313,
+            0.895231306552887,
+            0.9018480777740479,
+            0.8950393199920654
+          ],
+          "samples": 1536000,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 379.2,
+          "fit_wall_s": 381.1,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 1,
+          "whole_trial_r2": 0.9007757902145386,
+          "per_bin_r2": 0.9034388065338135,
+          "selected_step": 10000,
+          "selected_eval": 5,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8704065084457397,
+            0.8783092498779297,
+            0.8906252384185791,
+            0.8915835022926331,
+            0.9007757902145386,
+            0.8930231332778931,
+            0.8956982493400574,
+            0.8889584541320801,
+            0.8923648595809937,
+            0.8933209180831909,
+            0.8930819034576416,
+            0.8948879241943359,
+            0.8926346302032471,
+            0.8971480131149292,
+            0.8922675848007202,
+            0.8941429853439331,
+            0.8944860696792603,
+            0.8888257741928101,
+            0.8980864882469177,
+            0.8959445953369141,
+            0.8989428281784058,
+            0.8980317115783691,
+            0.8975377678871155,
+            0.8872024416923523
+          ],
+          "samples": 1536000,
+          "train_windows": 86293,
+          "n_params": 502018,
+          "fit_cpu_s": 424.2,
+          "fit_wall_s": 428.0,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 2,
+          "whole_trial_r2": 0.9035348892211914,
+          "per_bin_r2": 0.9114387035369873,
+          "selected_step": 48000,
+          "selected_eval": 24,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8643337488174438,
+            0.8770045042037964,
+            0.8841367363929749,
+            0.8925635814666748,
+            0.8877689838409424,
+            0.8953475952148438,
+            0.9028764963150024,
+            0.8908533453941345,
+            0.8855577707290649,
+            0.9005236625671387,
+            0.9007793664932251,
+            0.899264931678772,
+            0.895948052406311,
+            0.8972235918045044,
+            0.8997565507888794,
+            0.894727885723114,
+            0.897656261920929,
+            0.9002722501754761,
+            0.8981839418411255,
+            0.9028321504592896,
+            0.8991492986679077,
+            0.9011701941490173,
+            0.8992265462875366,
+            0.9035348892211914
+          ],
+          "samples": 1536000,
+          "train_windows": 85971,
+          "n_params": 502018,
+          "fit_cpu_s": 423.7,
+          "fit_wall_s": 427.7,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "K-lr2": {
+      "stage": "2",
+      "changes_from_G0": {
+        "lr": 0.002,
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.002,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8854644894599915,
+      "mean_per_bin_r2": 0.8930699825286865,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8854644894599915,
+          "per_bin_r2": 0.8930699825286865,
+          "selected_step": 26000,
+          "selected_eval": 13,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.862372636795044,
+            0.8710548877716064,
+            0.8803250789642334,
+            0.8824880719184875,
+            0.8837697505950928,
+            0.8729223012924194,
+            0.8780471682548523,
+            0.875858724117279,
+            0.8747406601905823,
+            0.8850632905960083,
+            0.8854530453681946,
+            0.8802062273025513,
+            0.8854644894599915,
+            0.8805012106895447,
+            0.8799917697906494,
+            0.8846133947372437,
+            0.8761559128761292,
+            0.8781603574752808,
+            0.8830136060714722,
+            0.8715614080429077,
+            0.8788597583770752,
+            0.8831048011779785,
+            0.8818491697311401,
+            0.8828094005584717
+          ],
+          "samples": 1536000,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 519.3,
+          "fit_wall_s": 1707.1,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "K-lr0.5": {
+      "stage": "2",
+      "changes_from_G0": {
+        "lr": 0.0005,
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.0005,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.9009467363357544,
+      "mean_per_bin_r2": 0.9060837030410767,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.9009467363357544,
+          "per_bin_r2": 0.9060837030410767,
+          "selected_step": 42000,
+          "selected_eval": 21,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8634769916534424,
+            0.8651775121688843,
+            0.8825953006744385,
+            0.8892472982406616,
+            0.8883297443389893,
+            0.8865755200386047,
+            0.8900071382522583,
+            0.8955339193344116,
+            0.8948319554328918,
+            0.8960953950881958,
+            0.8944275379180908,
+            0.8942565321922302,
+            0.8931442499160767,
+            0.8982614278793335,
+            0.8963968753814697,
+            0.8948227763175964,
+            0.8966552019119263,
+            0.8959192633628845,
+            0.8961805105209351,
+            0.8964662551879883,
+            0.9009467363357544,
+            0.897957444190979,
+            0.8992377519607544,
+            0.8983314037322998
+          ],
+          "samples": 1536000,
+          "train_windows": 86110,
+          "n_params": 502018,
+          "fit_cpu_s": 519.8,
+          "fit_wall_s": 1707.4,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "K-stride": {
+      "stage": "2",
+      "changes_from_G0": {
+        "train_stride_ms": 5,
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 5,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "finalist": false,
+      "mean_whole_trial_r2": 0.8972837328910828,
+      "mean_per_bin_r2": 0.9010499715805054,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.8972837328910828,
+          "per_bin_r2": 0.9010499715805054,
+          "selected_step": 38000,
+          "selected_eval": 19,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8587238788604736,
+            0.8695037364959717,
+            0.8833121061325073,
+            0.8886266350746155,
+            0.8893406987190247,
+            0.8834646940231323,
+            0.8869554996490479,
+            0.8901738524436951,
+            0.8920285701751709,
+            0.8751307725906372,
+            0.889003336429596,
+            0.8908466100692749,
+            0.8918549418449402,
+            0.8932910561561584,
+            0.892752468585968,
+            0.8940305709838867,
+            0.8969473838806152,
+            0.8965570330619812,
+            0.8972837328910828,
+            0.8945220708847046,
+            0.8953561186790466,
+            0.8947929739952087,
+            0.8940280675888062,
+            0.8964813947677612
+          ],
+          "samples": 1536000,
+          "train_windows": 865837,
+          "n_params": 502018,
+          "fit_cpu_s": 521.3,
+          "fit_wall_s": 1710.5,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    },
+    "K-size": {
+      "stage": "2",
+      "changes_from_G0": {
+        "num_layers": 3,
+        "cortex_samples": true
+      },
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 3,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "finalist": true,
+      "mean_whole_trial_r2": 0.904700497786204,
+      "mean_per_bin_r2": 0.9094303448994955,
+      "fits": [
+        {
+          "seed": 0,
+          "whole_trial_r2": 0.9020496606826782,
+          "per_bin_r2": 0.9070999622344971,
+          "selected_step": 36000,
+          "selected_eval": 18,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.866553783416748,
+            0.8761751651763916,
+            0.8825891017913818,
+            0.8746137619018555,
+            0.8850581645965576,
+            0.8718645572662354,
+            0.8840227127075195,
+            0.8871008157730103,
+            0.8889765739440918,
+            0.8889336585998535,
+            0.890690803527832,
+            0.8900282979011536,
+            0.8923742175102234,
+            0.8964297771453857,
+            0.8917087912559509,
+            0.8895454406738281,
+            0.8908200860023499,
+            0.9020496606826782,
+            0.8940523862838745,
+            0.8915101289749146,
+            0.8931457996368408,
+            0.8956339359283447,
+            0.8930625915527344,
+            0.8916807174682617
+          ],
+          "samples": 1536000,
+          "train_windows": 86110,
+          "n_params": 798466,
+          "fit_cpu_s": 699.6,
+          "fit_wall_s": 1889.0,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 1,
+          "whole_trial_r2": 0.9043527841567993,
+          "per_bin_r2": 0.9082164764404297,
+          "selected_step": 28000,
+          "selected_eval": 14,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8410509824752808,
+            0.841336727142334,
+            0.8816472887992859,
+            0.8809318542480469,
+            0.8812905550003052,
+            0.8903821706771851,
+            0.8921523690223694,
+            0.8880990147590637,
+            0.8894795775413513,
+            0.8937885761260986,
+            0.8931408524513245,
+            0.8889532685279846,
+            0.8975006341934204,
+            0.9043527841567993,
+            0.8929647207260132,
+            0.8987382650375366,
+            0.8991143703460693,
+            0.9018080234527588,
+            0.8934105634689331,
+            0.894744873046875,
+            0.8976723551750183,
+            0.8918136358261108,
+            0.8954923152923584,
+            0.8923522233963013
+          ],
+          "samples": 1536000,
+          "train_windows": 86293,
+          "n_params": 798466,
+          "fit_cpu_s": 572.5,
+          "fit_wall_s": 580.2,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        },
+        {
+          "seed": 2,
+          "whole_trial_r2": 0.9076990485191345,
+          "per_bin_r2": 0.9129745960235596,
+          "selected_step": 44000,
+          "selected_eval": 22,
+          "steps": 48000,
+          "eval_every": 2000,
+          "holdout_curve": [
+            0.8557698726654053,
+            0.8590570688247681,
+            0.8750050067901611,
+            0.884772777557373,
+            0.8906712532043457,
+            0.8722167611122131,
+            0.8980660438537598,
+            0.8895257115364075,
+            0.8950521349906921,
+            0.8915542960166931,
+            0.8884848356246948,
+            0.8948842287063599,
+            0.8938367962837219,
+            0.8954533338546753,
+            0.9031901359558105,
+            0.8914792537689209,
+            0.8977919816970825,
+            0.9036961197853088,
+            0.9006555080413818,
+            0.8978154063224792,
+            0.8963263630867004,
+            0.9076990485191345,
+            0.9033134579658508,
+            0.9042536020278931
+          ],
+          "samples": 1536000,
+          "train_windows": 85971,
+          "n_params": 798466,
+          "fit_cpu_s": 574.5,
+          "fit_wall_s": 582.3,
+          "threads": 1,
+          "hardware": "cpu (Apple M4 Pro, 1 threads)",
+          "torch": "2.16.0"
+        }
+      ]
+    }
+  },
+  "covered": {
+    "lr3e-4": {
+      "recipe": {
+        "lr": 0.0003,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "seed0_holdout_r2": 0.897,
+      "source": "experiments/README.md, Closing the gap with the GRU (2026-12-21); up to 20 epochs",
+      "exact": true
+    },
+    "bs128": {
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 128,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "seed0_holdout_r2": 0.899,
+      "source": "experiments/README.md, Closing the gap with the GRU (2026-12-21); up to 20 epochs",
+      "exact": true
+    },
+    "long": {
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": true
+      },
+      "seed0_holdout_r2": 0.901,
+      "source": "experiments/README.md, Closing the gap with the GRU (2026-12-21); 20 epochs, 1.72 M samples",
+      "exact": false
+    },
+    "h256l2": {
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 256,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 50,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "seed0_holdout_r2": 0.894,
+      "source": "experiments/README.md, Closing the gap with the GRU (2026-12-21)",
+      "exact": true
+    },
+    "stride5": {
+      "recipe": {
+        "lr": 0.001,
+        "batch_size": 32,
+        "hidden_dim": 128,
+        "num_layers": 2,
+        "dropout": 0.1,
+        "weight_decay": 0.01,
+        "train_stride_ms": 5,
+        "cortex_schedule": false,
+        "cortex_samples": false
+      },
+      "seed0_holdout_r2": 0.8933761715888977,
+      "source": "dense_training_gru_holdout.json, G3 seed 0",
+      "exact": true
+    }
+  },
+  "finalists": [
+    "K-size",
+    "K"
+  ],
+  "finalist_minus_G0": {
+    "K-size": {
+      "whole_trial": {
+        "point": 0.0036075679509386394,
+        "lo": -0.0011502220241278532,
+        "hi": 0.008538065875854484,
+        "seeds": [
+          0.001037751291995459,
+          0.0031738463719617194,
+          0.00661110618885874
+        ]
+      },
+      "per_bin": {
+        "point": 0.004043121956664082,
+        "lo": -0.00023180787387937216,
+        "hi": 0.008745372679569506,
+        "seeds": [
+          0.0027512714552069273,
+          0.0051780934077158,
+          0.00420000100706952
+        ]
+      },
+      "passes_rule": false
+    },
+    "K": {
+      "whole_trial": {
+        "point": 0.0009600075463917316,
+        "lo": -0.002957016661830983,
+        "hi": 0.005153402138304682,
+        "seeds": [
+          0.000836220937232568,
+          -0.0004031431536125618,
+          0.0024469448555551887
+        ]
+      },
+      "per_bin": {
+        "point": 0.0012827122256819183,
+        "lo": -0.0020508803479394266,
+        "hi": 0.004668151739883848,
+        "seeds": [
+          0.0007836204142384062,
+          0.0004004206176517755,
+          0.002664095645155573
+        ]
+      },
+      "passes_rule": false
+    }
+  },
+  "finalist_minus_G0_1thread": {
+    "K-size": {
+      "whole_trial": {
+        "point": 0.0036075679509386394,
+        "lo": -0.0011502220241278532,
+        "hi": 0.008538065875854484,
+        "seeds": [
+          0.001037751291995459,
+          0.0031738463719617194,
+          0.00661110618885874
+        ]
+      },
+      "per_bin": {
+        "point": 0.004043121956664082,
+        "lo": -0.00023180787387937216,
+        "hi": 0.008745372679569506,
+        "seeds": [
+          0.0027512714552069273,
+          0.0051780934077158,
+          0.00420000100706952
+        ]
+      },
+      "passes_rule": false
+    },
+    "K": {
+      "whole_trial": {
+        "point": 0.0009600075463917316,
+        "lo": -0.002957016661830983,
+        "hi": 0.005153402138304682,
+        "seeds": [
+          0.000836220937232568,
+          -0.0004031431536125618,
+          0.0024469448555551887
+        ]
+      },
+      "per_bin": {
+        "point": 0.0012827122256819183,
+        "lo": -0.0020508803479394266,
+        "hi": 0.004668151739883848,
+        "seeds": [
+          0.0007836204142384062,
+          0.0004004206176517755,
+          0.002664095645155573
+        ]
+      },
+      "passes_rule": false
+    }
+  },
+  "tuned": "K-size",
+  "tuned_replaces_G0": false
+}
