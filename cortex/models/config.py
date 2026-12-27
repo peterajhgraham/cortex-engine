@@ -8,6 +8,8 @@ Three reference sizes:
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -47,6 +49,20 @@ class CortexConfig(BaseModel):
     per_dim_readout: bool = False
     use_masked_spike_head: bool = False  # self-supervised pretraining head (training only)
 
+    # Rate path (cortex.models.rate_path): one latent per token bin, the sum of the
+    # bin's spikes. max_time_bins is then the window length in tokens.
+    #   off      learned latents reading the spikes by cross-attention only
+    #   only     rate latents alone: no tokenizer, no cross-attention
+    #   tokens   rate latents that also cross-attend to their own bin's tokens
+    #   latents  rate latents next to the learned ones, which cross-attend as before
+    rate_path: Literal["off", "only", "tokens", "latents"] = "off"
+    rate_scale: Literal["linear", "sqrt", "log"] = "linear"  # of the spike count in the sum
+    causal: bool = False  # a time latent attends to itself and earlier ones only
+    recurrent_layers: int = Field(0, ge=0)  # first blocks with a GRU in place of attention
+    # Read behaviour from the last time latent with one linear layer, instead of by the
+    # pooled queries; with `causal`, every step can then be read (and trained) the same way.
+    last_step_readout: bool = False
+
     # Fused Triton tokenizer kernel: CUDA inference only (no autograd); the
     # PyTorch path runs whenever gradients are needed and on every other device.
     use_kernels: bool = False
@@ -56,6 +72,15 @@ class CortexConfig(BaseModel):
         for name in ("num_heads", "cross_attn_heads"):
             if self.latent_dim % getattr(self, name):
                 raise ValueError(f"latent_dim ({self.latent_dim}) must be divisible by {name}")
+        ordered = self.rate_path in ("only", "tokens")  # every latent is a time bin
+        if not ordered and (self.causal or self.recurrent_layers or self.last_step_readout):
+            raise ValueError(
+                "causal, recurrent_layers and last_step_readout need rate_path 'only' or 'tokens'"
+            )
+        if self.recurrent_layers > self.num_layers:
+            raise ValueError("recurrent_layers counts blocks among num_layers")
+        if self.rate_path == "only" and (self.num_sessions or self.use_masked_spike_head):
+            raise ValueError("rate_path 'only' has no tokenizer: no session table or spike head")
         return self
 
 

@@ -942,6 +942,318 @@ here used one thread.
 
 Reproduce with `make tune-gru` (holdout only).
 
+## A rate path for Cortex (2026-12-26, CPU)
+
+Can Cortex catch the GRU by getting the GRU's input? Scripts:
+`scripts/screen_rate_path.py`, and the sliding training loop. Apple M4 Pro, torch 2.16.0.
+
+**Conclusion.** Yes, but by borrowing the GRU's recurrence as well as its input. The new model, C2, scores 0.914
+sliding and 0.918 per-bin on val, against 0.899 and 0.903 for the GRU: +0.015 [+0.011, +0.019] in both. Trained from
+scratch on a second recording that chose nothing, it is again first, +0.010 [+0.001, +0.020] over a
+GRU given the same number of samples. The Perceiver part of Cortex did not close the gap. C2 keeps
+Cortex's spike-event input and has no attention left; the best design without recurrence only drew
+level with the tuned Transformer. The hypothesis that started this, that the softmax loses the
+spike counts, was mostly wrong. Cortex also had more settings tried than either rival (see Limits).
+
+### Hypothesis and rules (written 2026-12-25 09:23 EST, before any diagnosis or screen ran)
+
+**Hypothesis.** Cortex sees one token per nonzero (neuron, 50 ms bin), and its latents read
+them by softmax cross-attention, a weighted average. An average drops how many
+spikes there were and mixes the bins; silent neurons are invisible and the 32
+latents have no order. The GRU and the Transformer start from a linear map of the count
+vector of each bin: a sum over neurons of count × vector, in time order.
+
+**Diagnosis**, seed-0 holdout, committed checkpoints, before any new design is trained:
+- Ridge probes (30,000 train windows, penalty chosen on held-out train trials) from C1's
+  latents after the cross-attention, C1's final latents, the same latents of an
+  untrained C1, T1's input projection and the raw counts, to (a) the population
+  spike count of each of the 12 bins and (b) the velocity target. The hypothesis
+  predicts that C1's latents give (a) clearly worse than T1's input projection.
+- Squared error of C1, T1 and the GRU against the window's spike count, the count in
+  its last bin, and hand speed. The hypothesis predicts that C1's excess error over the
+  GRU grows with the spike count.
+
+**The change.** A rate path: for each time bin, the sum over its events of count ×
+learned neuron vector, plus a time vector. That is one latent per bin, in time order. It is the
+baselines' input projection computed from events, so the model still takes any number
+of neurons and any number of spikes.
+
+**Baseline.** C1, `make train-sliding`: holdout 0.8842 / 0.8898 / 0.8909. Unless an arm
+says otherwise it keeps C1's recipe: batch 128, lr 1e-4, 12,000 steps (1.536 M samples), 100 warmup
+steps, cosine to 0, gradient clip 1.0, 5 ms train stride, 24 holdout evals.
+
+**Selection** uses the whole-trial holdout R² only; the per-bin holdout R² is logged.
+Seed s trains and is scored on holdout draw s. Val is not read before the decision.
+
+**Stage 1**, seed 0: at most 24 settings, run in rounds. Each round's arms are written
+here, with the time and the results that prompted them, before the round starts.
+Screens may run on the Apple GPU (MPS) if C1 seed 0 retrained there lands close to its
+CPU score; the difference is reported. All 24 settings reuse one holdout draw of 172 trials,
+so the best seed-0 score is optimistic.
+
+**Stage 2**: the two settings with the best seed-0 holdout are trained on CPU, seeds 0, 1
+and 2, at one fixed thread count. The one with the better three-seed mean is **C2**. (The
+dense-training section called an unrelated 24,000-step probe "C2"; it was never adopted.)
+
+**Decision.** C2 replaces C1 only if every seed beats the C1 seed with the same holdout and the
+paired 95% interval of the mean difference excludes 0 (2,000 resamples of whole
+trials, each seed's holdout resampled independently). C2 minus the GRU on the same
+holdouts is logged. If C2 passes, val is scored once, in both protocols. If it fails, val
+is not read.
+
+**Limits on C2.** At most 3.2 M parameters (T1's size), spike events of any number
+of neurons as input, and the same serving path as C1.
+
+**Search so far.** On sliding windows Cortex has had 23 settings (20 in "Closing the gap", C1, its
+24,000-step probe and H1), the Transformer 19 and the GRU 8, with a search of up to
+13 more under way for the GRU. The total with this section's settings is reported
+with the results.
+
+### Diagnosis (seed-0 holdout, 10,197 windows)
+
+Raw numbers: [`rate_path_diagnosis.json`](rate_path_diagnosis.json), CPU, 3 threads.
+
+| Ridge probe from | Dimensions | Population count per bin, R² | Velocity, R² |
+|---|---|---|---|
+| C1, latents after the cross-attention | 8,192 | 0.923 | 0.651 |
+| C1, final latents | 8,192 | 0.852 | 0.883 |
+| C1 untrained, latents after the cross-attention | 8,192 | 0.926 | 0.480 |
+| T1, input projection | 3,072 | 1.000 | 0.572 |
+| Raw counts | 1,644 | 1.000 | 0.572 |
+
+**The hypothesis is mostly wrong.** The softmax does lose part of the counts (0.92 against
+1.00), but only a small part, and an untrained cross-attention loses no more. C1's latents
+are a better linear basis for velocity than the count projection. The excess error of C1 over
+the GRU does not follow the spike count either: its rank correlation is −0.02 with the
+window's count, −0.02 with the last bin's and −0.05 with speed. What separates the
+models is fast movement: the fastest tenth of the windows holds 80% of every model's squared
+error, and there C1's is 19% above the GRU's (T1's 8%). The rate path is still screened, because
+ordered latents and a loss at every step are worth testing on their own.
+
+### Can MPS rank arms?
+
+C1 seed 0 retrained on MPS scores 0.8856 (per-bin 0.8910) against 0.8842 (0.8895) on
+CPU: +0.0014, with the same selected step. Differences under about 0.005 between
+seed-0 screens mean little anyway (thread count alone moved T0 by up to 0.009). Screens run
+on MPS; the finalists run on CPU.
+
+### Round 1 (registered 2026-12-25 09:50 EST)
+
+Six arms. `rate` means rate latents only (12 of them), 2 self-attention blocks.
+The Transformer on the same kind of latents was best at lr 3e-4 and underfit at 1e-4 with batch
+128, so half of the arms use 3e-4.
+
+| Arm | Changes from C1 |
+|---|---|
+| `rate` | rate latents replace the 32 learned ones; no cross-attention |
+| `rate-tokens` | rate latents that also cross-attend to their own bin's tokens |
+| `rate-latents` | rate latents next to the 32 learned ones |
+| `rate-lr3` | `rate` at lr 3e-4 |
+| `dense-lr3` | `rate-lr3`, causal attention, linear readout of each latent, a loss at all 12 steps |
+| `gru1-lr3` | `rate-lr3`, first block recurrent (GRU in place of attention), causal, readout of the last latent, loss at the last step only |
+
+### Round 1 results and round 2 (registered 2026-12-26 08:12 EST)
+
+Round 1 was interrupted before `rate-latents` finished; that arm is started again
+together with round 2, and its score was not known when round 2 was written. Seed-0
+holdout, whole-trial (per-bin), MPS: `gru1-lr3` 0.8986 (0.9036), `rate-lr3` 0.8941 (0.8983),
+`dense-lr3` 0.8908 (0.8960), `rate` 0.8844 (0.8890), `rate-tokens` 0.8793 (0.8865); C1 on MPS
+0.8856 (0.8910), the GRU 0.9010.
+
+The rate latents alone match C1 at C1's learning rate and do better at 3e-4. The recurrent block
+is best. `dense-lr3` peaks at half its training and then falls, so it overfits. Six arms:
+
+| Arm | Changes from C1 | Why |
+|---|---|---|
+| `gru1-dense-lr3` | `gru1-lr3` with a loss at all 12 steps | dense targets with recurrence |
+| `gru2-lr3` | `gru1-lr3` with both blocks recurrent | more of what helped |
+| `gru1-lr10` | `gru1-lr3` at lr 1e-3, the GRU's own | |
+| `gru1-lr3-drop1` | `gru1-lr3` with dropout 0.1 | the GRU and T1 use 0.1 |
+| `dense-lr3-drop1` | `dense-lr3` with dropout 0.1 | overfitting; no recurrence |
+| `rate-lr3-bs32` | `rate-lr3` with batch 32, 48,000 steps (the same samples) | T1's recipe; no recurrence |
+
+### Round 2 results and round 3 (registered 2026-12-26 08:58 EST)
+
+Seed-0 holdout, whole-trial (per-bin), MPS: `gru2-lr3` 0.9037 (0.9085), `gru1-dense-lr3` 0.9006
+(0.9063), `gru1-lr10` 0.8989 (0.9045), `gru1-lr3-drop1` 0.8967 (0.9022), `rate-latents` 0.8958
+(0.9006), `dense-lr3-drop1` 0.8915 (0.8980), `rate-lr3-bs32` 0.8885 (0.8935).
+
+A second recurrent block helps most. A loss at every step helps the recurrent model a little and
+peaks early. Without recurrence, keeping the learned latents beside the rate latents is
+best, and it was only tried at lr 1e-4. Six arms:
+
+| Arm | Changes from C1 | Why |
+|---|---|---|
+| `gru3-lr3` | `gru2-lr3` with a third recurrent block | more of what helped |
+| `gru2-dense-lr3` | `gru2-lr3` with a loss at all 12 steps | the two best changes together |
+| `gru2-dense-lr3-drop1` | that with dropout 0.1 | its early peak |
+| `gru2-lr3-sqrt` | `gru2-lr3` with square-root counts in the sum | count scaling |
+| `latents-lr3` | `rate-latents` at lr 3e-4 | no recurrence |
+| `latents3-lr3` | that with 3 self-attention blocks (3.1 M params) | no recurrence |
+
+**Addition to stage 2.** The best setting without a recurrent block is also trained on CPU on
+seeds 0, 1 and 2, so that a reader can see what the recurrence adds. It is logged only: it can become C2
+only if it is one of the two best seed-0 settings.
+
+### Round 3 results and round 4, the last (registered 2026-12-26 09:24 EST)
+
+Seed-0 holdout, whole-trial (per-bin), MPS: `gru3-lr3` 0.9066 (0.9103), `gru2-dense-lr3` 0.9036
+(0.9080), `gru2-dense-lr3-drop1` 0.9025 (0.9090), `gru2-lr3-sqrt` 0.9022 (0.9061), `latents-lr3`
+0.8858 (0.8903), `latents3-lr3` 0.8843 (0.8895).
+
+One, two and three recurrent blocks give 0.8986, 0.9037 and 0.9066. With two, neither a loss at every step
+nor square-root counts adds anything. Without recurrence nothing beats `rate-latents` (0.8958).
+Six arms, which use up the 24 settings:
+
+| Arm | Changes from C1 | Why |
+|---|---|---|
+| `gru3-lr3-drop1` | `gru3-lr3` with dropout 0.1 | a larger model may need it |
+| `gru3-dense-lr3-drop1` | that with a loss at all 12 steps | |
+| `gru3-lr3-bs32` | `gru3-lr3` with batch 32, 48,000 steps | the GRU's and T1's batch size |
+| `gru4-lr3-mlp2` | four recurrent blocks, MLP width 2 × 256 to stay under 3.2 M | depth |
+| `gru2-att1-lr3` | two recurrent blocks, then one causal attention block | is the third block's gain recurrence or depth? |
+| `rate3-lr3-bs32-drop1` | `rate-lr3-bs32` with 3 attention blocks and dropout 0.1 | T1's recipe; no recurrence |
+
+### Round 4 results and the finalists (registered 2026-12-26 09:42 EST)
+
+Seed-0 holdout, whole-trial (per-bin), MPS: `gru4-lr3-mlp2` 0.9091 (0.9132), `gru3-dense-lr3-drop1`
+0.9085 (0.9134), `gru2-att1-lr3` 0.9063 (0.9106), `gru3-lr3-drop1` 0.9046 (0.9091),
+`gru3-lr3-bs32` 0.9039 (0.9081), `rate3-lr3-bs32-drop1` 0.8855 (0.8921).
+
+All 24 settings are used. The two best, `gru4-lr3-mlp2` and `gru3-dense-lr3-drop1`, go to stage 2:
+CPU, seeds 0, 1 and 2, 3 threads per fit. `rate-latents`, the best setting without
+recurrence, is trained the same way and logged only.
+
+### Stage 2 results and the decision (2026-12-26 13:58 EST, before val was read)
+
+Whole-trial holdout R², CPU, 3 threads per fit; holdouts paired by seed. Raw numbers, including every screen:
+[`rate_path_holdout.json`](rate_path_holdout.json).
+
+| Model | Params | Seeds 0, 1, 2 | Mean | − C1 [95% CI] | − GRU [95% CI] | − T1 [95% CI] |
+|---|---|---|---|---|---|---|
+| **`gru3-dense-lr3-drop1` (C2)** | 2.90 M | 0.9083, 0.9107, 0.9123 | **0.9104** | +0.0221 [+0.0167, +0.0274] | +0.0093 [+0.0040, +0.0144] | +0.0133 [+0.0083, +0.0182] |
+| `gru4-lr3-mlp2` | 2.77 M | 0.9093, 0.9065, 0.9113 | 0.9090 | +0.0207 [+0.0158, +0.0259] | +0.0080 [+0.0031, +0.0130] | +0.0119 [+0.0078, +0.0162] |
+| `rate-latents` (no recurrence, logged only) | 2.32 M | 0.8958, 0.8925, 0.9014 | 0.8966 | +0.0083 [+0.0037, +0.0130] | −0.0045 [−0.0100, +0.0007] | −0.0006 [−0.0050, +0.0040] |
+| C1 | 2.44 M | 0.8842, 0.8898, 0.8909 | 0.8883 | — | | |
+| GRU | 0.50 M | 0.9010, 0.9012, 0.9011 | 0.9011 | | — | |
+| T1, tuned Transformer | 3.20 M | 0.8943, 0.8946, 0.9026 | 0.8972 | | | — |
+
+`gru3-dense-lr3-drop1` has the best mean, beats C1 on every seed (+0.0241, +0.0209, +0.0214) and its
+interval excludes 0: **it passes and is C2.** Per-bin (logged): 0.9152 against the GRU's 0.9054,
++0.0098 [+0.0046, +0.0150]. Val is now scored once, for C2 only; `rate-latents` was
+registered as logged only and gets no val row.
+
+The val command was started three times, unchanged. The first run was stopped before any scoring because it was about to hit
+a time limit. The second stopped with an error, a missing checkpoint file of the committed
+trial-aligned rows, after it had scored the models in memory. It printed and saved no val score.
+Only the third wrote results.
+
+### A second recording: MC_Maze_Large (registered 2026-12-26 13:58 EST, before any fit on it)
+
+DANDI 000138: the same monkey and task on 2009-10-06, 375 train and 125 val trials. No sliding recipe was
+chosen on it. It appears in this log once, in "Multi-session pretraining": its train
+trials were part of a pretraining mix, and those models were scored on MC_Maze.
+
+- **Models**, trained from scratch, seeds 0, 1 and 2, CPU, 3 threads: C1, C2, the GRU and
+  T1, all with their MC_Maze hyperparameters. Script: `scripts/eval_second_session.py`.
+- **One extra row.** The GRU's recipe is 10 epochs, which on a recording this short is far fewer
+  samples than the 1.536 M steps give the other three. `GRU-long` is the GRU with those 1.536 M samples
+  and 24 holdout evals. C2 counts as ahead of the GRU here only if it is ahead of both.
+- **Selection**: the epoch or step with the best whole-trial holdout R² on Large (seed s, draw s). Nothing else
+  is chosen on Large.
+- **Val** is scored once, after all 15 fits, in both protocols, with paired 95% intervals (2,000 resamples
+  of whole trials). A difference counts only if its interval excludes 0. With 125 val trials the intervals will be
+  wider than on MC_Maze. The result is reported whichever way it goes.
+
+### Val on MC_Maze (scored once, 2026-12-26)
+
+574 trials, mean of 3 seeds, 10 threads. Every committed row reproduced exactly. Report:
+[`rate_path_val.md`](../rate_path_val.md), `make eval-rate-path`.
+
+| Model | Params | Sliding | Per-bin | C2 − model, sliding [95% CI] | C2 − model, per-bin [95% CI] |
+|---|---|---|---|---|---|
+| **Cortex C2** | 2.90 M | **0.914** (0.9136, 0.9130, 0.9141) | **0.918** (0.919, 0.918, 0.919) | — | — |
+| GRU | 0.50 M | 0.899 | 0.903 | +0.015 [+0.011, +0.019] | +0.015 [+0.011, +0.019] |
+| Transformer, tuned | 3.20 M | 0.895 | 0.900 | +0.019 [+0.015, +0.022] | +0.018 [+0.015, +0.022] |
+| Cortex C1 | 2.44 M | 0.892 | 0.897 | +0.022 [+0.018, +0.026] | +0.021 [+0.017, +0.025] |
+
+### Val on MC_Maze_Large (scored once, 2026-12-26)
+
+122 units, 125 trials, mean of 3 seeds, 3 threads. Raw numbers:
+[`second_session_val.json`](../second_session_val.json), `make eval-second-session`.
+
+| Model | Holdout, seeds 0, 1, 2 | Sliding | Per-bin | C2 − model, sliding [95% CI] | C2 − model, per-bin [95% CI] |
+|---|---|---|---|---|---|
+| **Cortex C2** | 0.9248, 0.9007, 0.9100 | **0.909** | **0.909** | — | — |
+| GRU, 1.536 M samples | 0.9102, 0.8992, 0.8887 | 0.899 | 0.900 | +0.010 [+0.001, +0.020] | +0.009 [+0.002, +0.018] |
+| Transformer, tuned | 0.9057, 0.8953, 0.8647 | 0.882 | 0.887 | +0.027 [+0.018, +0.037] | +0.022 [+0.014, +0.031] |
+| GRU, committed recipe (10 epochs) | 0.9040, 0.8946, 0.8660 | 0.881 | 0.882 | +0.028 [+0.018, +0.041] | +0.027 [+0.017, +0.039] |
+| Cortex C1 | 0.8568, 0.8647, 0.8398 | 0.864 | 0.865 | +0.045 [+0.032, +0.060] | +0.044 [+0.031, +0.059] |
+
+C2 is ahead of both GRU rows, so the registered condition holds. Against the GRU with equal samples the
+lead is only just resolved. C1 is last here: −0.017 [−0.030, −0.003] against the GRU's
+committed recipe, −0.035 [−0.049, −0.023] against the longer one.
+
+### Closing the trial edges
+
+A review after val was scored found that the split leaks a little. Trial edges are rounded to
+5 ms bins, so up to 2.5 ms at the edge of a val trial can fall in a bin that belongs to a train
+trial. On MC_Maze (seed 0) that puts 215 val spikes in C2's training windows, 0.009% of the 2.46 M
+spikes it trains on, and 28 in the GRU's, whose windows are ten times sparser. Also, 485 of
+the 10,197 holdout windows look back into a val trial, so val spikes, never val velocities, took
+part in choosing steps. Both apply to every model on this page.
+
+To see whether this explains the lead, C2 and the GRU were retrained from scratch with no bin
+touching a val trial in any training or holdout window (0 val spikes, counted by exact spike
+time), and scored on the same 574 val trials. Nothing was chosen from it. The GRU was
+also given C2's 1.536 M samples. Raw numbers: [`strict_edges_val.json`](strict_edges_val.json);
+the change to the split: [`strict_edges.patch`](strict_edges.patch).
+
+| Model, 3 seeds | Sliding | Per-bin | C2 − model, sliding [95% CI] | C2 − model, per-bin [95% CI] |
+|---|---|---|---|---|
+| **Cortex C2** | **0.914** | **0.919** | — | — |
+| GRU, 1.536 M samples | 0.901 | 0.907 | +0.013 [+0.010, +0.017] | +0.012 [+0.009, +0.016] |
+| GRU, committed recipe | 0.897 | 0.903 | +0.017 [+0.013, +0.021] | +0.016 [+0.012, +0.020] |
+
+The lead stays. The committed split is unchanged, because every report on this page uses it.
+
+### What C2 is, and what is left of Cortex in it
+
+- **Kept:** the input. C2 takes a variable-length set of (neuron, bin, count) events, has one learned vector per
+  neuron and no fixed neuron count (512 slots), and uses the same checkpoints and serving worker as C1.
+- **Gone:** everything that made Cortex a Perceiver. C2 has no attention at all: no cross-attention, no learned
+  latents, no self-attention and no query readout. Each 50 ms bin is the sum of its spikes' vectors, which
+  is the GRU baseline's linear input layer computed from events. Three residual blocks follow,
+  each a one-way GRU and an MLP, and a linear layer reads the last bin.
+- **Size and cost.** One window of 208 tokens, the MC_Maze mean, takes 33.0 M multiply-adds (66 MFLOPs) in C2, 90.6 M in
+  C1, 41.7 M in T1 and 6.0 M in the GRU.
+- **Speed.** On 2 threads of an Apple M4 Pro, C2 (seed 0) serves 20 people at once with p99 at or under
+  7.9 ms ([report](../../serving/cpu/latency_xs_rate_path.md)). C1's published figure is 18.
+- **Served equals offline** on all three seeds: 0.9136, 0.9130, 0.9141, difference 0
+  (`scripts/verify_serving.py`).
+
+### Where the gain comes from
+
+- **Mostly recurrence.** The best design without it, `rate-latents`, beats C1 by +0.0083 on the holdout and is level with T1.
+  Against the GRU it is −0.0045 [−0.0100, +0.0007]. C2 is +0.0138 [+0.0089, +0.0185] above it.
+  On seed 0, one, two and three recurrent blocks give 0.8986, 0.9037 and 0.9066.
+- **A loss at every bin plus dropout** adds about 0.002 to three blocks on seed 0 (0.9085), which is inside the noise.
+- Attention in place of the third recurrent block costs nothing measurable (0.9063), so depth matters as well as
+  recurrence.
+- Square-root counts, tokens read by each bin's latent, a third attention block without recurrence, and batch 32 did not help.
+
+### Limits
+
+- **Cortex was searched more than its rivals.** With these 24 settings it has had 47 on sliding windows, the
+  Transformer 19 and the GRU 20, each count including the first recipe and the dense-training
+  designs. Counted as in the tuning sections, it is about 17 + 24 for Cortex, 18 for the Transformer and 17 for the GRU.
+- The GRU was tuned as a plain stack. It was never given residual blocks, an MLP or 2.9 M parameters together, so
+  this does not show that C2 beats every recurrent network of its size.
+- The seed-0 scores of the 24 settings share one holdout and are optimistic. Seeds 1 and 2 only decided between
+  the two finalists, and nothing was chosen on either val set.
+- The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and
+  task, 11 days apart.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

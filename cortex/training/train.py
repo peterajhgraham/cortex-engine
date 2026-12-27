@@ -271,14 +271,16 @@ def compute_loss(
     The masked-spike term needs the model's masked_spike_head (config
     use_masked_spike_head) and a positive weight; otherwise only the behavior
     term runs. behavior_weight=0 with masked_spike_weight>0 is pure
-    self-supervised pretraining. Returns (loss, {component: detached scalar});
-    the components stay tensors so that only steps that log them pay the
-    device sync of .item().
+    self-supervised pretraining. A batch with "step_behavior" (data.train_step_targets)
+    trains the readout at every time bin instead of the last one only.
+    Returns (loss, {component: detached scalar}); the components stay tensors so
+    that only steps that log them pay the device sync of .item().
     """
     queries = targets = None
     if masked_spike_weight > 0 and getattr(model, "masked_spike_head", None) is not None:
         batch, queries, targets = mask_spikes(batch, mask_frac, generator)
-    out = model(*(batch[k] for k in EVENT_KEYS), queries=queries)
+    per_step = {"steps": True} if "step_behavior" in batch else {}
+    out = model(*(batch[k] for k in EVENT_KEYS), queries=queries, **per_step)
 
     components: dict[str, torch.Tensor] = {}
     total = torch.zeros((), device=out["behavior"].device)
@@ -287,6 +289,13 @@ def compute_loss(
         keep = batch["behavior_mask"]
         sq = (out["behavior"] - batch["behavior"]).pow(2).mean(-1)
         behavior_loss = (sq * keep).sum() / keep.sum().clamp(min=1)
+        total = total + behavior_weight * behavior_loss
+        components["behavior_loss"] = behavior_loss.detach()
+    elif behavior_weight > 0 and per_step:
+        # Dense targets: every labelled step of the window counts the same.
+        keep = batch["step_mask"]
+        sq = (out["behavior_steps"] - batch["step_behavior"]).pow(2).mean(-1)
+        behavior_loss = (sq * keep).sum() / keep.sum()
         total = total + behavior_weight * behavior_loss
         components["behavior_loss"] = behavior_loss.detach()
     elif behavior_weight > 0:
@@ -599,6 +608,8 @@ def _save_selected(
     }
     if d.get("train_stride_ms"):  # recorded only when set, so default records stay unchanged
         protocol["train_stride_ms"] = d.train_stride_ms
+    if d.get("train_step_targets"):
+        protocol["train_step_targets"] = True
     torch.save(
         {"model_state_dict": result.best_state, "config": config, "protocol": protocol},
         root / "selected.pt",

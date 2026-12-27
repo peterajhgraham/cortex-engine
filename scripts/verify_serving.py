@@ -5,7 +5,8 @@ through InferenceWorker as native 5 ms events, exactly as a client would, and
 scores the predictions. It also scores the same checkpoint offline (the val
 dataset at the checkpoint's token width, as `make eval` / `make eval-sliding` do)
 and exits 1 unless the two R² agree to 1e-4. The run without re-binning shows
-what ignoring the token width would cost.
+what ignoring the token width would cost (skipped for a model with too few time
+bins to take one).
 
     make data checkpoints
     python scripts/verify_serving.py \\
@@ -109,7 +110,9 @@ def main() -> None:
     )
 
     served: dict[int, float] = {}
-    for rebin in (factor, 1):
+    # A rate path has one slot per token bin, so its server rejects a window of native bins.
+    native_fits = protocol["window_ms"] // INPUT_BIN_MS <= config.max_time_bins
+    for rebin in (factor, 1) if native_fits else (factor,):
         worker = InferenceWorker(model, config, device, time_rebin=rebin)
         preds = [
             r["behavior"]

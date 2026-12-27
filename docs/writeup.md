@@ -133,7 +133,9 @@ with a gap and checks that the old reshape would have been off by about 1 s.
 The re-run found a second problem. The split shuffled overlapping windows into
 train and val at random, so nearly every val window shared 550 ms of spikes with a
 training window. Windows are now split by the NWB trial their target falls in, and
-training windows never contain a spike from a val or holdout trial. On that
+training windows never contain a 5 ms bin of a val or holdout trial. (Trial edges are
+rounded to those bins, which let 0.009% of the training spikes through; closing that
+[changes nothing](../benchmarks/training/experiments/README.md#closing-the-trial-edges).) On that
 protocol ([report](../benchmarks/training/sliding_window.md)) every model decodes:
 GRU **0.899**, Cortex-XS 0.886, Transformer 0.878, Wiener 0.572. The 574 val
 trials now give 33,650 targets, so the paired intervals are narrow and the

@@ -16,7 +16,7 @@ Script: `scripts/eval_sliding_window.py`; raw numbers: `sliding_window.json`.
 | Val trials | 574 |
 | Selection | holdout (10% of train trials, drawn per seed); val scored once |
 
-Training windows never contain a spike from a holdout or val trial.
+Training windows never contain a 5 ms bin of a holdout or val trial.
 
 ## Results (val R², mean over x/y velocity)
 
