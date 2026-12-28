@@ -1,7 +1,7 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
         eval-per-bin eval-dense tune-transformer tune-gru eval-tuned-transformer \
-        train-rate-path eval-rate-path eval-second-session \
+        train-cortex eval-cortex eval-second-session \
         bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -24,14 +24,14 @@ help:
 	@echo ""
 	@echo "  Data + training (DEVICE=cpu unless overridden):"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (284 MB)"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (318 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
 	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output;"
 	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
-	@echo "    train-sliding  Cortex-XS on sliding windows (5 ms train stride), FSDP loop, CPU (SEED=0)"
-	@echo "    train-rate-path  The same loop for Cortex with a rate path and recurrent blocks (SEED=0)"
+	@echo "    train-cortex   Cortex, the model the README scores, FSDP loop, CPU (SEED=0)"
+	@echo "    train-sliding  The same for the first version of Cortex, with attention (SEED=0)"
 	@echo "    eval-sliding   Sliding-window eval: the 50 ms-stride checkpoints + Wiener/GRU/Transformer"
 	@echo "    eval-per-bin   Per-bin eval (every 5 ms around onset) of the sliding models + onset"
 	@echo "                   comparison with the trial-aligned ones, 10 threads"
@@ -40,7 +40,7 @@ help:
 	@echo "                   20 CPU hours; JOBS=8 single-thread fits at a time)"
 	@echo "    tune-gru       The same for the GRU baseline (17 settings, about 4 CPU hours)"
 	@echo "    eval-tuned-transformer  eval-dense plus the tuned Transformer row"
-	@echo "    eval-rate-path  eval-tuned-transformer plus the rate-path Cortex row"
+	@echo "    eval-cortex    eval-tuned-transformer plus Cortex: every row of the README table"
 	@echo "    eval-second-session  Train every sliding recipe on MC_Maze_Large (149 MB) and score it"
 	@echo ""
 	@echo "  Benchmarks:"
@@ -219,12 +219,12 @@ eval-tuned-transformer:
 	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
 	    --out benchmarks/training/tuned_transformer_val.md
 
-# Cortex with a rate path (benchmarks/training/experiments/README.md, "A rate path for
-# Cortex"): one latent per 50 ms bin, the sum of the bin's spikes, then three blocks whose
+# Cortex (benchmarks/training/experiments/README.md, "A rate path for Cortex", where it
+# is C2): one latent per 50 ms bin, the sum of the bin's spikes, then three blocks whose
 # time mixing is a GRU, with a target at every bin. 3 threads, the setting of the
 # committed checkpoints.
 RATE_PATH_RUN = cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed$(1)
-train-rate-path:
+train-cortex:
 	OMP_NUM_THREADS=3 VECLIB_MAXIMUM_THREADS=3 python -m cortex.training.train \
 	    --config-name=cortex_xs seed=$(SEED) experiment_name=$(call RATE_PATH_RUN,$(SEED)) \
 	    model.rate_path=only model.max_time_bins=12 model.causal=true model.last_step_readout=true \
@@ -237,7 +237,7 @@ train-rate-path:
 	cp checkpoints/sliding/$(call RATE_PATH_RUN,$(SEED))/train.json $(SLIDING_DIR)/$(call RATE_PATH_RUN,$(SEED))_train.json
 
 RATE_PATH_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/$(call RATE_PATH_RUN,$(s))_final.pt)
-eval-rate-path:
+eval-cortex:
 	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
 	    $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f)) \
 	    $(foreach f,$(DENSE_CKPTS),--extra-checkpoint $(f)) \
@@ -267,8 +267,8 @@ bench-kernels:
 	python -m cortex.kernels.bench_fused_rmsnorm --output $(KERNELS_DIR)/fused_rmsnorm.json
 	python scripts/render_kernel_results.py $(KERNELS_DIR)
 
-# The checkpoint the README's accuracy numbers come from (seed 0 of the sliding recipe).
-SHIPPED := benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt
+# The checkpoint the README's accuracy numbers come from (seed 0 of make train-cortex).
+SHIPPED := $(SLIDING_DIR)/$(call RATE_PATH_RUN,0)_final.pt
 
 # Needs `make data checkpoints`. CORTEX_* variables reach the server.
 bench-latency:
@@ -294,7 +294,7 @@ bench-quant:
 verify-serving:
 	python scripts/verify_serving.py $(or $(CKPT),$(SHIPPED))
 
-# Hero figure: every point is read from the JSON written by `make eval-tuned-transformer`.
+# Hero figure: every point is read from the JSON written by `make eval-cortex`.
 figures:
 	python scripts/render_hero_figure.py
 	python scripts/render_diagrams.py

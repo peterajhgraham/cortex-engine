@@ -10,9 +10,10 @@ the "In flight" list below in the same PR.
 **Next:** the L4 session (step 7).
 Steps 1, 1b and 2 are done, including the dense-training follow-up
 ([report](benchmarks/training/dense_training.md)). A 5 ms train stride at the
-same compute is now the sliding recipe. Cortex reaches 0.897 per-bin (0.892
-sliding) and still trails the GRU 0.903 (−0.006, 95% CI −0.010 to −0.002). It is
-level with the tuned Transformer 0.900 (−0.003, 95% CI −0.006 to +0.001).
+same compute took the first version of Cortex to 0.897 per-bin. Its replacement (step 6e)
+sums the spikes of each bin and reads the bins with three GRU blocks. It reaches **0.918**
+and beats the GRU 0.903 (+0.015, 95% CI +0.011 to +0.019) and the tuned Transformer 0.900
+(+0.018, 95% CI +0.015 to +0.022).
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the end.
@@ -54,33 +55,39 @@ NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the en
    per-bin result with paired intervals. No website link.
 6b. ~~Speed test at a live pace, one 10 ms target for any load~~: done (#46). The old test
    waited for each answer before asking again and hid 24 ms garbage-collection freezes.
-   With those fixed, the shipped Cortex-XS serves 18 people at once inside 10 ms on a
+   With those fixed, the first version of Cortex served 18 people at once inside 10 ms on a
    laptop CPU ([report](benchmarks/serving/results.md#latency-at-a-live-pace)).
 6c. ~~Tune the Transformer baseline the way Cortex was tuned~~: done (#47). 18 settings
    chosen on the holdout took it from 0.884 to 0.900 per-bin, level with Cortex, so
    "beats the Transformer" is withdrawn
    ([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
 6d. ~~Tune the GRU baseline the same way~~: done (#49). 17 settings, none passed on the
-   holdout (best +0.004 [−0.001, +0.009]), so the GRU row is unchanged and still first
+   holdout (best +0.004 [−0.001, +0.009]), so the GRU row is unchanged
    ([log](benchmarks/training/experiments/README.md#tuning-the-gru-2026-12-25-cpu)).
+6e. ~~Beat the GRU~~: done (#50). 24 settings, chosen on the holdout; the winner replaces
+   attention with a running memory over time-ordered bins. It leads on both recordings and with
+   the trial edges closed, and serves 20 people at once on the laptop
+   ([log](benchmarks/training/experiments/README.md#a-rate-path-for-cortex-2026-12-26-cpu)).
 7. The L4 session: the item 1 list, top to bottom, once.
 
 **In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, #48, the
 move of the GPU session from an NVIDIA A10 to an NVIDIA L4, and #49, the GRU search, merged)
 
-None.
+- #50: the new Cortex, and the README rewritten around it.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
 
 | Phase | Item | Where it is handled |
 |---|---|---|
-| 1 | Cortex-M trains to convergence | L4 session, item 1 |
-| 1 | Best Cortex beats all three baselines. One target per trial: trails GRU 0.725 and Transformer 0.711, and the GRU gap (−0.022, 95% CI −0.051 to +0.007) is not resolvable. Sliding windows: resolvable; Cortex 0.886 beats the untuned Transformer 0.878 and Wiener 0.572 but trails the GRU 0.899 (−0.013, 95% CI −0.017 to −0.009). Per-bin: same ranking, Cortex 0.892 vs GRU 0.903 (−0.012, 95% CI −0.016 to −0.008). With a 5 ms train stride (the current recipe), still trails: sliding 0.892 vs 0.899 (−0.007, −0.012 to −0.003), per-bin 0.897 vs 0.903 (−0.006, −0.010 to −0.002). The tuned Transformer scores 0.895 sliding and 0.900 per-bin, level with Cortex (per-bin −0.003, −0.006 to +0.001) | item 2 |
+| 1 | Cortex-M trains to convergence (the first design; the new one exists in one size) | L4 session, item 1 |
 | 2 | Kernel speedup at production shapes, compared with SDPA / cuBLAS | L4 session, item 1 |
 | 3 | p99 under 10 ms at a live pace, and how many people fit on one GPU | L4 session, item 1 |
 | 3 | 5× throughput over naive PyTorch (CPU: 1.16×) | L4 session, item 1; item 4 |
 | 3 | GPU utilisation above 80% at peak | L4 session, item 1 |
+
+"The best Cortex beats all three baselines" is met since step 6e, on sliding windows and per bin. It
+was never re-tested with one target per trial, where the val set is too small to rank these models.
 
 The numbered items below are ordered by how much they change what the project
 can claim. The 2026-11 re-measurement turned several headline claims into open
@@ -100,14 +107,15 @@ complete, ordered and runnable top to bottom.
 
 Why a GPU: it shows how many people one machine can serve with 99 of 100 answers inside
 the 10 ms target ([why 10 ms](docs/slo.md#why-10-ms)), whether the larger Cortex-S
-meets it at all, and the Triton kernels only run on NVIDIA GPUs. One person on the
-shipped Cortex-XS does not need one
+meets it at all, and the Triton kernels only run on NVIDIA GPUs. One person on
+Cortex-XS does not need one
 ([CPU result](benchmarks/serving/results.md#latency-at-a-live-pace)).
 
-Why the L4: the model is small, so I picked a small card. One answer from the shipped
-Cortex-XS costs 0.18 GFLOP, and one from Cortex-S costs 13.1, counted with torch's
+Why the L4: the model is small, so I picked a small card. One answer from Cortex-XS costs
+0.07 GFLOP ([count](benchmarks/training/experiments/README.md#what-c2-is-and-what-is-left-of-cortex-in-it)),
+and one from Cortex-S costs 13.1, counted with torch's
 `FlopCounterMode` at 205 tokens, which is about what a 600 ms window holds. Cortex-XS
-already serves 18 people inside 10 ms on a laptop CPU, so I have no reason to rent a large
+already serves 20 people inside 10 ms on a laptop CPU, so I have no reason to rent a large
 card. The [L4](https://www.nvidia.com/en-us/data-center/l4/) has 24 GB of memory and draws
 at most 72 W, and NVIDIA sells it for video, AI inference and graphics. Its generation, Ada
 Lovelace, came after the Ampere one of the
@@ -146,7 +154,7 @@ Then, in the [Scaleway console](https://console.scaleway.com):
    L4-1-24G, image **Ubuntu Noble GPU OS 13 (NVIDIA)**, one 125 GB block volume, public IPv4
    on. 125 GB is the size Scaleway recommends for this image, and the list has to fit the
    9.5 GB CUDA image and its build layers, a Python environment with the same CUDA
-   libraries, ~690 MB of data and 284 MB of checkpoints. Billing starts here, by the minute.
+   libraries, ~690 MB of data and 318 MB of checkpoints. Billing starts here, by the minute.
    Note the availability zone you pick, because the console lists instances per zone.
 4. Log in as root, `ssh root@<address>`, and start `tmux`, so that a dropped connection does
    not end the run. To come back after one, log in again and type `tmux attach`.
@@ -209,9 +217,10 @@ Measurements:
 ```bash
 # Waits for a server's /ready, and gives up if the server has died instead of billing forever.
 ready() { until curl -sf localhost:8080/ready > /dev/null; do "$@" || { echo "SERVER DIED"; return 1; }; sleep 1; done; }
-# The model behind the README's accuracy numbers, and the larger Cortex-S. Both use
-# 50 ms tokens, so requests take the production re-binning path.
-XS=benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt
+# The model behind the README's accuracy numbers, and the larger Cortex-S, which is still the
+# first design, with attention. Both use 50 ms tokens, so requests take the production
+# re-binning path.
+XS=benchmarks/training/sliding/cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed0_final.pt
 CKPT=benchmarks/training/cortex_s_tok50_seed0_final.pt
 
 # 1. Correctness on CUDA, before any sweep. Triton tests, including the model-level
@@ -300,13 +309,14 @@ docker run -d --name ce --gpus all -p 127.0.0.1:8080:8080 cortex-engine:cuda \
 docker rm -f ce
 
 # 8. Real INT8 GEMM (item 6): torch._int_mm vs fp32 / bf16 / dequant / fake-quant at serving
-#    shapes (Cortex-S and the shipped Cortex-XS, batch 1-32, 256 events); records the GPU name.
+#    shapes (Cortex-S and Cortex-XS, batch 1-32, 256 events); records the GPU name. Only
+#    linear layers convert, so the GRU layers of Cortex-XS stay in fp32.
 mkdir -p benchmarks/quantization/l4
 python scripts/bench_int8_gemm.py --device cuda \
     --models $CKPT $XS --whole-model $CKPT \
     --out benchmarks/quantization/l4/int8_gemm.md
 
-# 9. Cortex-M, never trained (Phase 1: all three sizes train to convergence).
+# 9. Cortex-M, the first design, never trained (Phase 1: all three sizes train to convergence).
 #    DEVICE=cuda trains in bf16 autocast (fp32 weights and optimizer; BF16= for fp32).
 #    First a 20-step bf16 smoke run, and a check that its JSON says so:
 python scripts/train_benchmark.py --model xs --num-latents 32 --num-layers 2 --per-dim-readout \
@@ -361,11 +371,12 @@ BENCHMARKS.md row from "pending" to "measured" with a link to its report.
 
 ## 2. Close the gap to the baselines
 
-**Partly done.** Numbers and their history are in the
+**Done (2026-12-26, step 6e).** Cortex now leads the GRU and the tuned Transformer. The rest of this
+item is the record of how the first version got as far as it did. Numbers and their history are in the
 [experiment log](benchmarks/training/experiments/README.md); the summary is in
-[`BENCHMARKS.md`](BENCHMARKS.md). In short: holdout selection plus 50 ms token
+[`BENCHMARKS.md`](BENCHMARKS.md). In short, for the first version: holdout selection plus 50 ms token
 bins lifted Cortex-XS above the Wiener filter on every seed, but the baselines
-gain from the same bins and the GRU still leads. The selected recipe since
+gain from the same bins and the GRU led. The selected recipe since
 2026-12-14 is e20 (`make train-xs`: 32 latents, 2 layers, per-dimension readout,
 1,000 steps), chosen for the best holdout R²; it is level with the full XS
 preset on val with half the parameters. Tested and rejected: target-offset
@@ -400,8 +411,6 @@ within this item:
   [the design](docs/multi_session_pretraining.md) need a GPU and a larger
   download; not worth a GPU yet.
 
-Open:
-
 - **Per-bin targets (the NLB protocol): evaluated (2026-12-22,
   [report](benchmarks/training/per_bin.md)).** The sliding-trained models were
   scored at every 5 ms bin of [onset − 250, onset + 450) ms with causal inputs
@@ -414,10 +423,9 @@ Open:
   Matched for compute, that gain is not resolvable for the GRU, and a 5 ms
   train stride at the same samples helps Cortex
   ([dense training](benchmarks/training/dense_training.md)).
-- **Generalisation from ~1.7k trials.** Untested: time-ordered latents, the
-  inductive bias the GRU has and a set of latents lacks; narrower token
-  embeddings (256 wide for 137 neurons and 12 time bins). Any gain must be
-  judged with paired intervals, not single seeds.
+- **Generalisation from ~1.7k trials: done (2026-12-26).** Time-ordered latents were the missing
+  piece, together with recurrence over them
+  ([log](benchmarks/training/experiments/README.md#where-the-gain-comes-from)).
 
 ## 4. Serving latency at batch 1–8
 
@@ -443,6 +451,21 @@ GitHub Actions runs lint, mypy --strict, and the CPU suite, including the servin
 integration tests and a two-process sharded-checkpoint test. The Triton correctness
 tests still have no continuous coverage; they need a self-hosted CUDA runner. The L4
 session runs them once (item 1, step 1).
+
+## 8. Open questions about the decoder (CPU)
+
+Raised by a review of the repo on 2026-12-24 and by the new Cortex. None is started, and none
+needs a GPU. Any new score follows the same rules: choose on the holdout, read val once.
+
+- **Show it.** A figure of the predicted hand path beside the real one.
+- **A plain GRU with Cortex's extras** (residual blocks, an MLP, 2.9 M parameters). It would
+  say whether the lead comes from the design or from size and tuning.
+- **Lost electrodes.** Score against the share of neurons that go silent, for Cortex and the GRU.
+- **A Kalman filter row**, the other classic decoder besides the Wiener filter.
+- **The GRU's speed**, in the same live test as Cortex.
+- **INT8 accuracy of the new Cortex**, whose GRU layers do not convert.
+- **POYO.** It reports a transformer ahead of a GRU on this data under a different protocol.
+  Work out why the order differs and write it down.
 
 ## Closed
 

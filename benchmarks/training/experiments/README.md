@@ -1168,7 +1168,7 @@ trials were part of a pretraining mix, and those models were scored on MC_Maze.
 ### Val on MC_Maze (scored once, 2026-12-26)
 
 574 trials, mean of 3 seeds, 10 threads. Every committed row reproduced exactly. Report:
-[`rate_path_val.md`](../rate_path_val.md), `make eval-rate-path`.
+[`rate_path_val.md`](../rate_path_val.md), `make eval-cortex`. C2 is trained by `make train-cortex`.
 
 | Model | Params | Sliding | Per-bin | C2 − model, sliding [95% CI] | C2 − model, per-bin [95% CI] |
 |---|---|---|---|---|---|

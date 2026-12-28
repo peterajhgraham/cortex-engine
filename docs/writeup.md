@@ -1,6 +1,6 @@
 # Building Cortex-Engine: a Real-Time Inference Stack for Neural Decoders
 
-> An engineering postmortem: a Perceiver-style spike decoder, Triton kernels, INT8,
+> An engineering postmortem: a spike decoder that began as a Perceiver, Triton kernels, INT8,
 > a continuous-batching server and its observability stack, and what changed when
 > I re-measured every headline number against real data and fair baselines.
 
@@ -8,10 +8,11 @@
 
 ## TL;DR
 
-I built a training and serving stack for transformer neural decoders on real
+I built a training and serving stack for neural decoders on real
 macaque motor cortex recordings from the Neural Latents Benchmark (MC_Maze). It has:
 
-- Perceiver-style models from 2.4 M to 83.5 M parameters (the selected one has 2.4 M),
+- a 2.9 M-parameter decoder that sums spikes per time bin and reads the bins with GRU blocks,
+  and the Perceiver-style models it replaced (2.4 M to 83.5 M parameters),
 - an FSDP2 training loop with sharded checkpoints,
 - three Triton kernels with correctness tests,
 - per-channel INT8 quantization,
@@ -34,7 +35,7 @@ review and re-measurement found that each of those numbers measured the wrong th
 - **Every sliding-window model scored R² ≈ 0 because of a data bug.** Hand velocity has
   2,294 gaps, and the loader drifted it up to 128 s out of step with the spikes.
 - **The 27× kernel was measured against an eager reference.** Against SDPA, which is what
-  the model runs, it is slower at every serving shape.
+  the first version of the model runs, it is slower at every serving shape.
 - **The serving benchmark never exercised the scheduler.** It ran batch-1 requests one
   after another. What survives is a rough figure: about 3.9 ms per serial batch-1 request
   on the A10, warm-up and host overhead included.
@@ -44,6 +45,9 @@ real bugs: a WebSocket endpoint that had never worked, an input that could
 device-assert the GPU, a checkpoint typo that silently served random weights, and a
 distributed checkpoint save that would have deadlocked. A refactor in 2026-11 cut the
 package from 6,262 to 4,590 lines and reproduced every result bit for bit.
+
+Cortex trailed the GRU until I gave it what the GRU has. [Section 4](#what-finally-beat-the-gru)
+has that result: 0.918 against 0.903 at every 5 ms bin, with no attention left in the model.
 
 The lesson I'd put first: **give the baseline the same tuning effort as the model,
 and make every benchmark prove it measures the path it claims to.**
@@ -73,7 +77,9 @@ which of those ideas actually pay off here.
 
 ## 2. Architecture
 
-**Model.** Each spike event is a triplet (neuron_id, time_bin, value). The
+**Model.** This is the first version of Cortex, the one most of this post is about. Its replacement
+is in [section 4](#what-finally-beat-the-gru), and the serving stack runs both.
+Each spike event is a triplet (neuron_id, time_bin, value). The
 tokenizer sums three learned embeddings, one per field, the factorisation POYO
 uses. A cross-attention layer compresses the variable-length token sequence into
 a fixed latent array (256 latents for Cortex-S), and a stack of self-attention
@@ -141,13 +147,13 @@ GRU **0.899**, Cortex-XS 0.886, Transformer 0.878, Wiener 0.572. The 574 val
 trials now give 33,650 targets, so the paired intervals are narrow and the
 ranking is resolvable. Cortex first scored 0.861; a lower learning rate and a
 larger batch, chosen on the holdout, brought it to 0.886, and a denser training
-stride to 0.892. It trails the GRU by 0.007 (95% CI 0.003 to 0.012), and a search of 17
+stride to 0.892. It trailed the GRU by 0.007 (95% CI 0.003 to 0.012), and a search of 17
 settings for the GRU found no gain that could be told from noise
 ([log](../benchmarks/training/experiments/README.md#tuning-the-gru-2026-12-25-cpu)).
 
 For a while it also beat the Transformer, by 0.014. That lead came from tuning:
 Cortex had been given about 17 settings and the Transformer one. With 18 settings of
-its own, chosen on the same holdout, the Transformer reached 0.895 and the two can no
+its own, chosen on the same holdout, the Transformer reached 0.895 and the two could no
 longer be ranked (Cortex − Transformer −0.003, 95% CI −0.007 to +0.000,
 [log](../benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
 
@@ -247,6 +253,38 @@ neuron was asked about. With the Perceiver IO query residual the loss falls, but
 neither pretraining nor an auxiliary loss improves decoding on one 137-neuron
 session. An XS run takes 12–19 minutes on a 4-core CPU (Cortex-S: 2 h 13 min);
 none of it needed a GPU.
+
+### What finally beat the GRU
+
+I expected the cross-attention to be the problem. Softmax weights sum to 1 however many
+spikes there are, so I thought the latents lost the spike counts. A linear probe said that was
+mostly wrong: the latents still held the counts with R² 0.92, and an untrained
+cross-attention held them just as well. I tested time-ordered inputs anyway, with 24 settings
+registered in rounds and chosen on the holdout
+([log](../benchmarks/training/experiments/README.md#a-rate-path-for-cortex-2026-12-26-cpu)).
+
+Replacing the learned latents with one sum per 50 ms bin matched the old model, and did better at a
+higher learning rate. What closed the gap was a GRU in place of attention in the blocks above it.
+One, two and three such blocks scored 0.899, 0.904 and 0.907 on the seed-0 holdout. The best model
+without recurrence stayed level with the tuned Transformer.
+
+| Model, 3 seeds, val | Sliding | Every 5 ms bin | Cortex − model, every bin |
+|---|---|---|---|
+| **Cortex** (2.9 M) | **0.914** | **0.918** | — |
+| GRU (0.5 M) | 0.899 | 0.903 | +0.015 [+0.011, +0.019] |
+| Transformer, tuned (3.2 M) | 0.895 | 0.900 | +0.018 [+0.015, +0.022] |
+| Cortex, first version (2.4 M) | 0.892 | 0.897 | +0.021 [+0.017, +0.025] |
+
+The lead held on a second recording that no setting was chosen on (0.909 against 0.900 for a
+GRU with the same number of training samples, +0.009 [+0.002, +0.018]). It also held after a review
+found that rounding trial edges had let 0.009% of the training spikes come from val trials, and I
+retrained both without them (0.919 against 0.907, or 0.903 with the GRU's own recipe).
+
+Three things limit the claim. The winning model is a deeper GRU with residual blocks, so this is
+not a win for the Perceiver. Cortex had about 41 settings against 17 for the GRU. And I
+never gave a plain GRU the same depth, width and extras together, so I don't know how much of the lead
+is design and how much is size. What Cortex keeps from the first version is its input: any set of
+up to 512 neurons, as events.
 
 ---
 
@@ -418,7 +456,7 @@ sessions, one request per person every 10 ms, and times each answer from when it
 due. It found the server freezing for 24 ms on every full garbage collection, because
 Python rescanned the loaded model and libraries each time. Freezing those objects after
 warm-up and validating requests straight from the JSON took p99 with 8 people from 30 ms to
-3 ms on a laptop CPU, which now holds [18 people inside
+3 ms on a laptop CPU, which now holds [20 people inside
 10 ms](../benchmarks/serving/results.md#latency-at-a-live-pace). The target itself moved
 from an unsourced 30 ms to [10 ms at any load](slo.md#why-10-ms).
 
@@ -455,13 +493,14 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal, 50 ms bins | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 (4.8 M) ≈ 0.702 (2.4 M, selected) > Wiener 0.671 > Cortex-S 0.631 | measured |
+| Decoding, causal, every 5 ms bin | Cortex 0.918 > GRU 0.903 > tuned Transformer 0.900 ≈ first Cortex 0.897 > Wiener 0.697 | measured |
+| Decoding, causal, one target per trial, 50 ms bins (first version of Cortex) | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 (4.8 M) ≈ 0.702 (2.4 M, selected) > Wiener 0.671 > Cortex-S 0.631 | measured |
 | Decoding, causal, 5 ms bins | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
 | INT8 | ≤ 0.1% R² change vs bf16 on all four checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
-| Serving | Cortex-XS: 18 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending (NVIDIA L4) | measured / pending |
+| Serving | Cortex: 20 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending (NVIDIA L4) | measured / pending |
 | Tests | CPU suite incl. serving integration and 2-process checkpointing (`make test-fast`, run in CI) | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
@@ -512,8 +551,8 @@ A two-process CPU test would have caught the checkpoint deadlock on day one.
   per-batch failure isolation and request timeouts carry over directly. LLM serving
   adds per-request decode state on top.
 - **Caches, and when not to build one:** an LLM's KV cache pays because a token's
-  K/V never changes once computed. Here it does: tokens carry window-relative time,
-  so every surviving spike gets new K/V when the window slides. Even an exact
+  K/V never changes once computed. In the first version of Cortex it did: tokens carried
+  window-relative time, so every surviving spike got new K/V when the window slid. Even an exact
   per-token K/V table saved 0.3 ms of a 10 ms forward, so the paged embedding cache
   built in phase 3 was profiled and removed
   ([profile](../benchmarks/profiling/stream_cache.md)). Check the invariant the cache

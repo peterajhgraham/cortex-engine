@@ -10,7 +10,7 @@ bins to take one).
 
     make data checkpoints
     python scripts/verify_serving.py \\
-        benchmarks/training/sliding/cortex_xs_l32l2_tok50_stride5_sliding_seed0_final.pt
+        benchmarks/training/sliding/cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed0_final.pt
 """
 
 from __future__ import annotations

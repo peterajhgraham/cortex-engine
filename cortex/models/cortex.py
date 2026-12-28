@@ -1,4 +1,9 @@
-"""Cortex: spike tokenizer -> Perceiver encoder -> decoder heads."""
+"""Cortex: spike input -> encoder -> decoder heads.
+
+The trained model the README scores (`make train-cortex`) sums spikes per time bin
+(rate_path) and reads the bins with recurrent blocks. The XS / S / M presets are the
+first version: a spike tokenizer and a Perceiver encoder.
+"""
 
 from __future__ import annotations
 
@@ -112,7 +117,7 @@ class MaskedSpikeHead(nn.Module):
 
 
 class CortexModel(nn.Module):
-    """Perceiver-style neural decoder over variable-length spike events."""
+    """Neural decoder over variable-length spike events; the config picks the encoder."""
 
     def __init__(self, config: CortexConfig) -> None:
         super().__init__()

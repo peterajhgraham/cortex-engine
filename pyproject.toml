@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cortex-engine"
 version = "0.1.0"
-description = "Real-time inference engine for transformer-based neural decoders"
+description = "Real-time inference engine for neural decoders"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
