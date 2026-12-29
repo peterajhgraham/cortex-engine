@@ -30,6 +30,20 @@ all 19 landed at the same instant ([report](cpu/latency_xs_rerun.md)). The two a
 fast: the first version alone moved by one person between days, so these runs cannot say that
 the new model holds more.
 
+**The GRU baseline** (0.50 M, seed 0 of the committed recipe) holds **36 people** in the same test,
+measured 2026-12-28 with 100,000 answers per row ([report](cpu/latency_gru.md)). It sits behind the
+same server, so only the network differs (`scripts/serve_gru.py`, `make bench-latency GRU=1`), and
+its served val R² equals the offline one on all three seeds (0.8972, 0.9022, 0.8975).
+
+| People | Requests arrive | p50 ms | p99 ms, three servers | Inside 10 ms |
+|---|---|---|---|---|
+| 1 | independently | 4.3–4.4 | 6.1, 6.4, 6.8 | on 3 of 3 |
+| 36 | independently | 4.2–4.6 | 6.0, 6.1, 7.0 | on 3 of 3 |
+| 36 | at the same instant | 8.9 | 9.9, 10.0, 10.5 | on 1 of 3 |
+
+It fell behind at 37 people in a 15-second probe (p99 22 ms). Cortex holds 20, and all 20 may send
+at the same instant. The GRU needs 12 MFLOPs per window against 66, so its limit is further away.
+
 One person alone is slower than four (p50 4.8 against 1.3–1.8 ms with the first version). The
 likely reason is that the processor idles between requests and takes time to speed up again, as in
 [in-server worker time](#batch-timeout-5-ms-vs-0) below. This is a laptop with a desktop

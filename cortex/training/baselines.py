@@ -1,6 +1,6 @@
-"""Baseline decoders: Wiener filter (ridge), bidirectional GRU, vanilla Transformer.
+"""Baseline decoders: Wiener filter (ridge), Kalman filter, bidirectional GRU, vanilla Transformer.
 
-All three read the windows and z-scored targets of the dataset the Cortex
+All of them read the windows and z-scored targets of the dataset the Cortex
 model is scored on (NLBDataset sliding windows or TrialAlignedDataset trials),
 as dense spike counts (dense_windows), so their R² values are directly
 comparable. CausalGRU is a unidirectional GRU with a readout at every step,
@@ -60,6 +60,130 @@ class WienerFilter(nn.Module):
         W = torch.linalg.solve(Xc.T @ Xc + self.alpha * eye, Xc.T @ Yc)
         self.linear.weight.copy_(W.T)
         self.linear.bias.copy_(y_mean - x_mean @ W)
+
+
+class KalmanFilter(nn.Module):
+    """Linear-Gaussian decoder (Wu et al. 2006): hand kinematics drive binned spike counts.
+
+        x_k = A x_{k-1} + a + w,    w ~ N(0, W)
+        z_k = H x_{k+lag} + h + q,  q ~ N(0, Q)
+
+    x is the (state_dim,) kinematics at the end of step k, its first `behavior_dim`
+    entries the decoded ones; z is the step's (n_neurons,) counts. The state before
+    the first step is drawn from N(mean, cov) of the training states. With `lag` > 0
+    counts lead the kinematics by that many steps: the filter then tracks the last
+    lag + 1 states, so the estimate of x_k still uses every count up to step k. The
+    fit is closed form; `shrinkage` in [0, 1] pulls Q towards its diagonal.
+    """
+
+    A: Tensor
+    a: Tensor
+    W: Tensor
+    H: Tensor
+    h: Tensor
+    Q: Tensor
+    mean: Tensor
+    cov: Tensor
+
+    def __init__(
+        self,
+        state_dim: int,
+        n_neurons: int,
+        behavior_dim: int = 2,
+        lag: int = 0,
+        shrinkage: float = 0.0,
+        sqrt_counts: bool = False,
+    ) -> None:
+        super().__init__()
+        if not 0.0 <= shrinkage <= 1.0 or lag < 0:
+            raise ValueError(f"need shrinkage in [0, 1] and lag >= 0, got {shrinkage}, {lag}")
+        self.behavior_dim, self.lag = behavior_dim, lag
+        self.shrinkage, self.sqrt_counts = shrinkage, sqrt_counts
+        d, n = state_dim, n_neurons
+        for name, shape in {
+            "A": (d, d),
+            "a": (d,),
+            "W": (d, d),
+            "H": (n, d),
+            "h": (n,),
+            "Q": (n, n),
+            "mean": (d,),
+            "cov": (d, d),
+        }.items():
+            self.register_buffer(name, torch.zeros(shape, dtype=torch.float64))
+
+    def _observed(self, counts: Tensor) -> Tensor:
+        z = counts.to(torch.float64)
+        return z.sqrt() if self.sqrt_counts else z
+
+    @torch.no_grad()
+    def fit_closed_form(self, sequences: Iterable[tuple[Tensor, Tensor]]) -> None:
+        """Maximum likelihood from (K, state_dim) states and (K, n_neurons) counts of
+        consecutive steps, one pair per sequence: two least-squares regressions with
+        an intercept, their residual covariances, and the mean and covariance of the states."""
+        d, n = self.H.shape[1], self.H.shape[0]
+        # Second moments of (x_{k-1}, 1, x_k) and of (x_{k+lag}, 1, z_k), summed over sequences.
+        trans, obs = (torch.zeros(m, m, dtype=torch.float64) for m in (2 * d + 1, d + 1 + n))
+        for states, counts in sequences:
+            x, one = states.to(torch.float64), torch.ones(len(states), 1, dtype=torch.float64)
+            t = torch.cat([x[:-1], one[1:], x[1:]], dim=1)
+            m = len(x) - self.lag
+            o = torch.cat([x[self.lag :], one[self.lag :], self._observed(counts)[:m]], dim=1)
+            trans += t.T @ t
+            obs += o.T @ o
+
+        def regress(moments: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+            xx, xy, yy = (
+                moments[: d + 1, : d + 1],
+                moments[: d + 1, d + 1 :],
+                moments[d + 1 :, d + 1 :],
+            )
+            coef = torch.linalg.solve(xx, xy)
+            resid = (yy - coef.T @ xy) / moments[d, d]
+            return coef[:d].T, coef[d], (resid + resid.T) / 2
+
+        for name, value in zip("AaW", regress(trans), strict=True):
+            getattr(self, name).copy_(value)
+        for name, value in zip("HhQ", regress(obs), strict=True):
+            getattr(self, name).copy_(value)
+        self.Q.copy_((1 - self.shrinkage) * self.Q + self.shrinkage * self.Q.diag().diag())
+        self.mean.copy_(obs[d, :d] / obs[d, d])
+        self.cov.copy_(obs[:d, :d] / obs[d, d] - torch.outer(self.mean, self.mean))
+
+    @torch.no_grad()
+    def filter(self, counts: Tensor) -> Tensor:
+        """(B, K, n_neurons) counts from the prior -> (B, K, behavior_dim) float64
+        posterior means; the output at step k reads the counts of steps <= k."""
+        d, s = len(self.a), len(self.a) * (self.lag + 1)
+        # Tracked state: (x_{k+lag}, ..., x_k). The newest block moves, the others shift down.
+        A = torch.zeros(s, s, dtype=torch.float64)
+        A[:d, :d] = self.A
+        A[d:, :-d] = torch.eye(s - d, dtype=torch.float64)
+        W = nn.functional.pad(self.W, (0, s - d, 0, s - d))
+        a = nn.functional.pad(self.a, (0, s - d))
+        mean, P = self.mean.repeat(self.lag + 1), self.cov.repeat(self.lag + 1, self.lag + 1)
+        for _ in range(self.lag):
+            mean, P = A @ mean + a, A @ P @ A.T + W
+        # Counts enter only through H' Q^-1 (z - h), so every update is an s x s solve:
+        # gain = P H' (H P H' + Q)^-1 = (I + P H' Q^-1 H)^-1 P H' Q^-1.
+        QiH = torch.linalg.solve(self.Q, self.H)
+        info = nn.functional.pad((self._observed(counts) - self.h) @ QiH, (0, s - d))
+        J = nn.functional.pad(self.H.T @ QiH, (0, s - d, 0, s - d))
+        eye = torch.eye(s, dtype=torch.float64)
+        x = mean.expand(len(counts), s)
+        out = []
+        for k in range(counts.shape[1]):
+            if k:
+                x, P = x @ A.T + a, A @ P @ A.T + W
+            P = torch.linalg.solve(eye + P @ J, P)
+            P = (P + P.T) / 2
+            x = x + (info[:, k] - x @ J) @ P
+            out.append(x[:, s - d : s - d + self.behavior_dim])
+        return torch.stack(out, dim=1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """(B, K, n_neurons) counts -> (B, behavior_dim) float32 estimate at the last step"""
+        return self.filter(x)[:, -1].float()
 
 
 class GRUDecoder(nn.Module):

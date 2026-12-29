@@ -91,10 +91,16 @@ def main() -> None:
         "--model", choices=list(PRESETS), default="xs", help="preset for checkpoints without config"
     )
     parser.add_argument("--data-root", type=Path, default=Path("data"))
+    parser.add_argument(
+        "--gru", action="store_true", help="the checkpoint is a GRU baseline (scripts/serve_gru.py)"
+    )
     args = parser.parse_args()
 
     device = torch.device("cpu")
-    model, config, protocol = load_model_with_protocol(PRESETS[args.model], args.checkpoint, device)
+    load = load_model_with_protocol
+    if args.gru:
+        from serve_gru import load_gru as load
+    model, config, protocol = load(PRESETS[args.model], args.checkpoint, device)
     if "window_ms" not in protocol:
         sys.exit(f"{args.checkpoint} records no protocol (window_ms, ...); nothing to compare to")
     val = val_windows(protocol, config, args.data_root)

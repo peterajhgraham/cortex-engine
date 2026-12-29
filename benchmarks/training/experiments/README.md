@@ -1254,6 +1254,254 @@ The lead stays. The committed split is unchanged, because every report on this p
 - The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and
   task, 11 days apart.
 
+## A Kalman filter (2026-12-28, CPU)
+
+The Wiener filter is one of the two classic decoders. This section adds the other. Script:
+`scripts/eval_kalman.py`, model: `KalmanFilter` in `cortex/training/baselines.py`. Apple M4 Pro CPU, 4 threads, torch 2.16.0.
+
+**Conclusion.** The Kalman filter scores 0.471 sliding and 0.612 per-bin on val. That is 0.10 and 0.08 below the Wiener
+filter, and 0.44 and 0.31 below Cortex. Running it from the start of the trial instead of on 600 ms does not help (0.470 and
+0.612). Report: [`kalman_val.md`](../kalman_val.md).
+
+### Rules (written 2026-12-28 20:03 EST, before any fit on MC_Maze)
+
+Only synthetic data had been used at this point: the filter matches a textbook recursion and the
+exact conditional mean of a known linear-Gaussian model (`tests/unit/test_baseline_kalman.py`).
+
+**Model** (Wu et al. 2006). State: hand kinematics at the end of each step, i.e. in its last 5 ms bin.
+Observation: the spike counts of the step, all 137 units. Both the state transition and the observation are linear with
+an intercept and Gaussian noise, fitted by least squares on the train trials, with steps starting
+at every 5 ms phase. The state before the first step is drawn from the mean and covariance of the training
+states. Hand position, where used, comes from the same file and enters only the fit.
+
+**Main row: 600 ms.** The filter starts from that prior at the start of each 600 ms window and is read at its last
+step, so its inputs, windows and targets are those of every other model.
+**Logged: from the trial's start.** One run per trial, started 600 ms before the trial begins, so that no target has less
+history than the 600 ms of the others. Most have much more. It uses the same fit and setting as the main row and is not a
+like-for-like comparison.
+
+**Hypothesis.** The gain of a Kalman filter does not depend on the data, so on a fixed window it is an affine map of the
+counts. That is the family the Wiener filter searches directly for the smallest error. With raw
+counts and steps of 50 ms or longer the Kalman filter should therefore not beat the Wiener filter (0.572 on val) by more than noise. Shorter steps,
+square-root counts or more history could. It should stay far below the GRU and Cortex.
+
+**Settings, at most 17.** Each is fitted without holdout draw s and scored on it, s = 0, 1, 2 (the fit has no randomness
+of its own).
+1. Nine: state (velocity; velocity and position; velocity, position and acceleration) × step (20, 50, 100 ms), with raw counts, no lag, and the
+   full noise covariance. Acceleration is the change of velocity over one step.
+2. Up to three: the best of stage 1 with counts leading the kinematics by 40, 100 or 160 ms (20 ms steps), 50, 100 or 150 ms
+   (50 ms steps), 100 or 200 ms (100 ms steps). The estimate still uses every spike up to the target bin.
+3. Five: the best so far with raw or square-root counts × the observation noise covariance shrunk to its diagonal by 0, 0.5 or 1.
+
+**Selection.** The highest mean whole-trial holdout R² over the three draws, 600 ms version. Per-bin holdout R² and the scores of
+the version from the trial's start are logged only.
+
+**Val.** The chosen setting is refitted on all train trials, holdout included, as the Wiener filter is, so it is one row
+without seeds. It is scored once in both protocols, beside the committed Wiener (12 × 50 ms), GRU and Cortex C2 rows,
+which must reproduce exactly. Paired intervals: 2,000 resamples of whole trials.
+
+### Addition after the choice (2026-12-28 20:28 EST, val not read)
+
+The rules chose velocity, position and acceleration, 100 ms steps, a 100 ms lag, raw counts and no shrinkage (holdout 0.4748).
+100 ms is the longest step tried, so longer ones might do better. Two more settings, 150 and 200 ms steps with a lag of
+one step, are run on the holdout to see how much the choice may miss. They are logged only and cannot be chosen.
+That makes 18 settings.
+
+### Results
+
+Holdout, mean of draws 0, 1 and 2, 600 ms version. All 18 settings, with the per-bin scores and those from the trial's start,
+are in the report.
+
+| Step | v | v, p | v, p, a |
+|---|---|---|---|
+| 20 ms | −0.041 | 0.002 | 0.336 |
+| 50 ms | 0.199 | 0.215 | 0.364 |
+| 100 ms | 0.315 | 0.321 | 0.371 |
+
+From velocity, position and acceleration at 100 ms, a lag of 100 ms gives **0.4748, the choice**, and 200 ms gives 0.4627. Shrinking the
+noise covariance by 0.5 and 1 gives 0.4652 and 0.3432. Square-root counts give 0.4284, 0.4184 and 0.2884 at a shrinkage of 0, 0.5
+and 1. The two logged settings are not better: 0.4737 at 150 ms and 0.4439 at 200 ms.
+
+Val, 574 trials, scored once on 2026-12-28. The three committed rows reproduced exactly.
+
+| Model | Sliding | Per-bin | Kalman (600 ms) − model, sliding [95% CI] | Kalman (600 ms) − model, per-bin [95% CI] |
+|---|---|---|---|---|
+| **Kalman filter, 600 ms** | **0.471** | **0.612** | — | — |
+| Kalman filter, from the trial's start (more history than the others) | 0.470 | 0.612 | +0.001 [+0.001, +0.002] | −0.000 [−0.000, +0.000] |
+| Wiener filter, 12 × 50 ms | 0.572 | 0.697 | −0.101 [−0.108, −0.094] | −0.084 [−0.091, −0.078] |
+| GRU | 0.899 | 0.903 | −0.428 [−0.440, −0.416] | −0.291 [−0.302, −0.280] |
+| Cortex C2 | 0.914 | 0.918 | −0.442 [−0.456, −0.430] | −0.306 [−0.318, −0.295] |
+
+- **As predicted, it does not beat the Wiener filter.** On a fixed window both are affine maps of the counts, and the Wiener
+  filter picks its map for the smallest error. The Kalman filter's map follows from a model of how
+  velocity drives spikes, and that model is not right here.
+- **Short steps are where the model fails most.** It takes the noise in the counts to be independent from step to step. Checked
+  on holdout draw 0, it is not: along the two directions that carry velocity, the noise of consecutive 50 ms steps correlates at 0.16 to 0.20.
+  With velocity alone and 50 ms steps, the filter therefore claims an error variance of 0.58 and 0.71 (x, y) when the real one is
+  0.77 and 0.88. The chosen setting is close to calibrated: 0.50 and 0.51 against 0.51 and 0.55.
+- **More history adds nothing**, because the filter has forgotten its starting point well before 600 ms.
+- The low scores are not an implementation error as far as I can tell: on the same holdout windows a second, textbook
+  implementation gives the same outputs to 3e-7.
+
+### Limits
+
+- One shared linear model with one lag for all units. Variants from the literature that go further (a lag per unit, a tuned scale on the process
+  noise, nonlinear observations) were not tried, so this is the standard filter, not the best possible one.
+- 18 settings scored on the same three holdout draws, so the chosen score is slightly optimistic there. Val is not affected.
+- The intervals cover which trials were drawn. The fit has no seeds.
+
+## Lost electrodes (2026-12-28, CPU)
+
+Electrodes in a real implant stop working. How far does each trained decoder fall when some go silent and
+nothing is retrained? Script: `scripts/eval_lost_electrodes.py`. Apple M4 Pro CPU, 1 thread per model, torch 2.16.0.
+
+**Conclusion.** With many electrodes gone, Cortex C2 falls faster than the GRU. Its lead of 0.015 holds up to 20% silent, is gone at 30%
+(0.764 against 0.765) and is a deficit at 50%: 0.475 against 0.527, −0.052 [−0.077, −0.027]. At 50% the older Cortex C1 is
+the best of all (0.551). The tuned Transformer falls faster than C2 at every share. Report:
+[`lost_electrodes.md`](../lost_electrodes.md).
+
+### Rules (written 2026-12-28 20:03 EST, before any model was run with a silent electrode)
+
+**What goes silent.** Whole electrodes. The file's units table gives one electrode for each unit, and the 137 units the models read sit on
+80 electrodes (one to four each). A silent electrode sends no spikes from any of its units: Cortex gets no events from
+them, the other models get zero counts.
+
+**Draws.** 20 random orders of the 80 electrodes, seed 0. At a share of 5, 10, 20, 30 or 50%, draw j silences the first 4, 8, 16, 24 or 40
+of order j, so within a draw the losses add up. Every model and seed gets the same draws. They are stored in the report's JSON.
+
+**Models.** Cortex C2, the GRU, the tuned Transformer and Cortex C1, three seeds each, from their committed checkpoints. The Wiener filter
+(12 × 50 ms) and the Kalman filter's 600 ms row, one closed-form fit each. Nothing is trained or chosen, and no model
+is told what is silent.
+
+**Protocol.** Sliding windows, the 33,650 val windows of 574 trials. The per-bin protocol is not run. With nothing silent each model must
+reproduce its committed val R² exactly, or the script stops.
+
+**Report.** Mean R² over draws and seeds, and its spread over the 20 draws. C2 minus each model, and the change of that lead from
+nothing silent. Intervals are 95%, 2,000 resamples that draw whole trials and, independently, the 20 orders, the same
+for every model and share. They do not cover the training seeds.
+
+**Reading.** C2 falls faster than a model at a share if the interval of the change of its lead lies wholly below 0, and
+slower if wholly above. If C2 falls faster than any other model, that is the headline. R² falls are compared in absolute terms, so
+a model that starts low has less to lose; the share of its own R² that each model keeps is logged too.
+
+### Results (2026-12-28)
+
+With nothing silent every model reproduced its committed val R² exactly. Mean of 20 draws and all seeds, ± SD over draws:
+
+| Electrodes silent (units, mean) | 0 | 5% (6%) | 10% (11%) | 20% (21%) | 30% (31%) | 50% (50%) |
+|---|---|---|---|---|---|---|
+| **Cortex C2** | **0.914** | **0.903** ± 0.006 | **0.889** ± 0.013 | **0.846** ± 0.032 | 0.764 ± 0.065 | 0.475 ± 0.164 |
+| GRU | 0.899 | 0.887 ± 0.008 | 0.871 ± 0.015 | 0.829 ± 0.041 | **0.765** ± 0.065 | 0.527 ± 0.171 |
+| Transformer, tuned | 0.895 | 0.882 ± 0.009 | 0.862 ± 0.020 | 0.799 ± 0.052 | 0.697 ± 0.087 | 0.366 ± 0.162 |
+| Cortex C1 | 0.892 | 0.875 ± 0.009 | 0.855 ± 0.017 | 0.810 ± 0.032 | 0.744 ± 0.060 | **0.551** ± 0.133 |
+| Wiener filter | 0.572 | 0.552 ± 0.013 | 0.527 ± 0.031 | 0.479 ± 0.040 | 0.430 ± 0.044 | 0.335 ± 0.063 |
+| Kalman filter | 0.471 | 0.451 ± 0.017 | 0.425 ± 0.036 | 0.383 ± 0.048 | 0.332 ± 0.062 | 0.265 ± 0.067 |
+
+C2 − model, with intervals over trials and draws:
+
+| Silent | GRU | Transformer, tuned | Cortex C1 | Wiener filter | Kalman filter |
+|---|---|---|---|---|---|
+| 0 | +0.015 [+0.011, +0.019] | +0.019 [+0.015, +0.022] | +0.022 [+0.018, +0.026] | +0.341 [+0.330, +0.353] | +0.442 [+0.430, +0.456] |
+| 5% | +0.016 [+0.013, +0.021] | +0.022 [+0.018, +0.026] | +0.028 [+0.024, +0.032] | +0.351 [+0.340, +0.363] | +0.453 [+0.440, +0.467] |
+| 10% | +0.018 [+0.013, +0.023] | +0.027 [+0.021, +0.033] | +0.033 [+0.028, +0.039] | +0.362 [+0.349, +0.376] | +0.463 [+0.447, +0.481] |
+| 20% | +0.018 [+0.009, +0.026] | +0.047 [+0.036, +0.061] | +0.036 [+0.027, +0.045] | +0.368 [+0.352, +0.383] | +0.463 [+0.443, +0.483] |
+| 30% | −0.001 [−0.011, +0.010] | +0.068 [+0.053, +0.083] | +0.021 [+0.005, +0.038] | +0.335 [+0.310, +0.356] | +0.432 [+0.400, +0.459] |
+| 50% | **−0.052 [−0.077, −0.027]** | +0.109 [+0.080, +0.138] | **−0.076 [−0.110, −0.042]** | +0.141 [+0.085, +0.192] | +0.211 [+0.151, +0.264] |
+
+By the registered reading:
+- **C2 falls faster than the GRU at 30% and 50%.** Its lead changes by −0.015 [−0.025, −0.006] and −0.066 [−0.092, −0.042]. At 5% and
+  10% it falls very slightly slower (+0.002 and +0.004, both intervals just above 0), and at 20% there is no resolved
+  difference. C2 is ahead in 20, 20, 19, 12 and 2 of the 20 draws. At 50% every GRU seed (0.516 to 0.533) beats every C2 seed (0.468
+  to 0.483).
+- **C2 falls faster than C1, the Wiener filter and the Kalman filter at 50%**, and slower than them up to 20%. It stays far ahead of the two
+  classic filters. C1 passes it at 50%.
+- **C2 falls slower than the tuned Transformer at every share.**
+- In share of its own R² kept at 50%: C1 62%, GRU 59%, Wiener 58%, Kalman 56%, C2 52%, Transformer 41%.
+- Which electrodes go matters a lot. At 50% C2 ranges from 0.031 upwards over the 20 draws, and the GRU from 0.053.
+
+### Limits
+
+- Why C2 falls faster is not tested. No model was trained with missing units, which would be the obvious
+  thing to try, and no model is told what is silent. A real system would notice a dead electrode and could refit the two filters without it.
+- Electrodes go silent at random and completely. Real ones also get noisy, drift, or fail in groups.
+- One recording and the sliding protocol only. The intervals do not cover the training seeds. At 50% the three seeds span 0.0149
+  for C2, 0.0179 for the GRU, 0.0355 for C1 and 0.0649 for the Transformer (table in the report).
+
+## Why POYO finds the opposite order (2026-12-28, CPU)
+
+POYO ([Azabou et al. 2023](https://arxiv.org/abs/2310.16046)), Table 3, reports a transformer at
+0.947 and a GRU at 0.889 on MC_Maze. Here the GRU is ahead of the Transformer. Script:
+`scripts/screen_poyo_order.py`. Only the holdout is used.
+
+**Conclusion.** The time step is enough to turn the order around here. On the 5 ms bins that POYO gives its GRU, the
+GRU of this repo falls from 0.901 to 0.876 and is 0.021 [0.015, 0.029] behind the Transformer. Seeing spikes from
+after the target, as POYO's transformer does, does not turn it around: both networks gain, and a GRU read at the
+right step stays ahead. This shows what can produce POYO's order on this data. It is not a rerun of POYO, whose GRU
+is described in one paragraph.
+
+### What the paper does differently (from its text, read before any run)
+
+| | POYO's comparison | This repo |
+|---|---|---|
+| Spikes the transformer sees | a 1 s window, every time point of it predicted at once, overlapping windows averaged (§2.4, A.2): most outputs also use spikes from **after** them | only spikes up to the target |
+| Spikes its GRU sees | the past only: "a history window of neural activity [t − T, t]" (C.1) | only spikes up to the target |
+| Time resolution | 5 ms bins for the baselines (C.1), exact spike times for POYO | 50 ms bins for the baselines and Cortex |
+| Units | 182 (Table 1), which is every unit in the file | the 137 that the benchmark lets a decoder see |
+| Search | POYO's settings from a random search with 300 runs on each of two example sessions (C.3); no search is described for the baselines | about as many settings for each network |
+| Other | 1 s context, unit dropout as augmentation, a loss weighted 5 times higher during reaches (A.4) | 600 ms, no augmentation |
+
+### Hypotheses and rules (registered 2026-12-28 20:06 EST, before any fit)
+
+Two of these differences can be tested on the models here, with their committed recipes frozen:
+
+1. **Fine bins hurt the GRU.** The committed GRU (G0) retrained on 5 ms bins: 120 steps per window in place of 12.
+2. **Seeing the future helps the Transformer more.** Every window also gets the 400 ms of spikes after
+   its target, 1 s in total as in POYO, for G0, for G0 with 1.536 M samples (K in "Tuning the GRU") and for
+   the tuned Transformer (T1), which also has 1.536 M. K is trained a second time with its output read at the target's step,
+   where its two directions meet, in case reading the last step holds it back.
+
+Seeds 0, 1 and 2, each on its own holdout draw. The targets are the same windows as in every other
+section, so each arm is paired with the same model without the change. Train windows whose added 400 ms touch a holdout or
+val trial are dropped. Nothing is selected and val is not read.
+
+**Reading.** A difference counts if its paired 95% interval (2,000 resamples of whole trials) excludes 0.
+Bins explain the order if T1 is ahead of the GRU on 5 ms bins. The future explains it if T1 with the
+future is ahead of the better of the two K arms with the future. Otherwise the reversal stays unexplained by
+these two and the text says so. T1 is not run on 5 ms bins: 120 tokens cost about
+ten times as much per window.
+
+### Results (2026-12-28)
+
+Whole-trial holdout R², Apple M4 Pro, torch 2.16.0, one thread per fit. Raw numbers, with the per-bin scores:
+[`poyo_order_holdout.json`](poyo_order_holdout.json).
+
+| Model | Windows | Seeds 0, 1, 2 | Mean | − the same model on 600 ms of 50 ms bins [95% CI] |
+|---|---|---|---|---|
+| GRU (G0) | 600 ms, 50 ms bins | 0.9010, 0.9012, 0.9011 | 0.9011 | — |
+| GRU (G0) | 600 ms, **5 ms bins** | 0.8724, 0.8782, 0.8764 | 0.8757 | −0.025 [−0.033, −0.019] |
+| GRU (G0) | and 400 ms after the target | 0.8923, 0.8949, 0.8938 | 0.8937 | −0.007 [−0.014, −0.000] |
+| GRU, 1.536 M samples (K) | 600 ms, 50 ms bins | 0.9018, 0.9008, 0.9035 | 0.9021 | — |
+| K | and 400 ms after the target | 0.9020, 0.9010, 0.9013 | 0.9015 | −0.001 [−0.007, +0.006] |
+| K, read at the target's step | and 400 ms after the target | 0.9194, 0.9203, 0.9184 | **0.9194** | +0.017 [+0.012, +0.022] |
+| Transformer, tuned (T1) | 600 ms, 50 ms bins | 0.8943, 0.8946, 0.9026 | 0.8972 | — |
+| T1 | and 400 ms after the target | 0.9121, 0.9103, 0.9092 | 0.9105 | +0.013 [+0.009, +0.018] |
+
+| Transformer − GRU | Difference [95% CI] |
+|---|---|
+| Both on 50 ms bins, past only (T1 − K) | −0.005 [−0.010, −0.000] |
+| GRU on 5 ms bins (T1 − G0) | **+0.021 [+0.015, +0.029]** |
+| Both with the future, GRU read at the last step | +0.009 [+0.003, +0.015] |
+| Both with the future, GRU read at the target's step | −0.009 [−0.013, −0.005] |
+
+- **Bins: yes.** By the rule above they explain the order. A GRU takes one step per bin, so 5 ms bins mean 120 steps of
+  almost empty input, and it has to carry what it learns through all of them.
+- **Future: no**, but how the GRU is read matters. Read at the end of the window, 400 ms after its target, it gains
+  nothing from the future and the Transformer passes it. Read at the target's step it gains more than the Transformer does.
+- **The size of POYO's gap is not reproduced.** It is 0.058 there and 0.021 here. The other differences in the table above
+  (units, search, augmentation, weighted loss) were not tested.
+- The Transformer was not trained on 5 ms bins, so this does not show that it would cope with them. The 5 ms GRU keeps
+  settings chosen on 50 ms bins, and with more tuning it might lose less.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

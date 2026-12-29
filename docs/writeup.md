@@ -401,6 +401,11 @@ in 3.7 MB of weights instead of 9.8 MB fp32; Cortex-S goes from 49.6 MB in bf16 
 [selected Cortex-XS](../benchmarks/quantization/results_causal_xs_l32l2_tok50.md),
 [4.83 M Cortex-XS](../benchmarks/quantization/results_causal_xs_tok50.md).
 
+The Cortex that replaced these models keeps its score too: 0.9136 on sliding windows in INT8 against
+0.9137 in bf16 ([table](../benchmarks/quantization/results_rate_path.md)). Only its linear layers
+convert, which hold 54% of the parameters. The GRU layers stay in fp32, so it shrinks from 11.6 MB
+to 6.9 MB and no further.
+
 W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
 calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
 honest caveat: weights are dequantized in every forward pass, so this saves storage, not time

@@ -35,6 +35,7 @@ one machine. It does not cover the recording hardware, a network or a display.
 
 CORTEX_* variables reach the server (CORTEX_DEVICE=cuda, CORTEX_COMPILE=1, ...) and
 are recorded in the report. For maximum throughput use scripts/load_test.py.
+--gru times the GRU baseline behind the same server (scripts/serve_gru.py).
 """
 
 from __future__ import annotations
@@ -67,7 +68,12 @@ import websockets
 from cortex.data.nlb import NLBDataset, load_sessions
 from cortex.models.config import PRESETS
 from cortex.serve.app import ServerSettings
-from cortex.serve.worker import InferenceWorker, load_model_with_protocol, rebin_factor
+from cortex.serve.worker import (
+    InferenceWorker,
+    LoadedModel,
+    load_model_with_protocol,
+    rebin_factor,
+)
 from cortex.utils.device import hardware_name, select_device
 from cortex.utils.logging import configure_logging
 
@@ -108,10 +114,20 @@ def server_device() -> torch.device:
     return select_device(os.environ.get("CORTEX_DEVICE", "auto").partition(":")[0])
 
 
-def build_pool(checkpoint: str, model_name: str, data_root: Path, interval_ms: int) -> Pool:
-    """Consecutive val windows as JSON, with the checkpoint's own offline predictions."""
-    device = server_device()
-    model, config, protocol = load_model_with_protocol(PRESETS[model_name], checkpoint, device)
+def load(args: argparse.Namespace, device: torch.device) -> LoadedModel:
+    """The model the server under test serves."""
+    if args.gru:
+        from serve_gru import load_gru  # importing it makes this process's app serve a GRU
+
+        return load_gru(PRESETS[args.model], str(args.checkpoint), device)
+    return load_model_with_protocol(PRESETS[args.model], str(args.checkpoint), device)
+
+
+def build_pool(
+    loaded: LoadedModel, device: torch.device, data_root: Path, interval_ms: int
+) -> Pool:
+    """Consecutive val windows as JSON, with the served model's own offline predictions."""
+    model, config, protocol = loaded
     sessions = load_sessions(data_root, "000128", BIN_MS, config.max_neurons, download=False)
     window_ms = int(protocol.get("window_ms", 600))
     val = NLBDataset(sessions, "val", BIN_MS, window_ms, interval_ms, config.max_neurons)
@@ -322,7 +338,8 @@ def fresh_server(args: argparse.Namespace) -> Iterator[int]:
     }
     if args.threads:
         env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = str(args.threads)
-    cmd = [sys.executable, "-m", "uvicorn", "cortex.serve.app:app", "--port", str(port)]
+    app = ["--app-dir", "scripts", "serve_gru:app"] if args.gru else ["cortex.serve.app:app"]
+    cmd = [sys.executable, "-m", "uvicorn", *app, "--port", str(port)]
     proc = subprocess.Popen([*cmd, "--log-level", "warning"], env=env)
     try:
         while True:
@@ -515,6 +532,7 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--gru", action="store_true", help="--checkpoint is a GRU baseline")
     p.add_argument("--model", choices=list(PRESETS), default="xs")
     p.add_argument("--data-root", type=Path, default=Path("data"))
     p.add_argument("--streams", type=int, nargs="+", default=[1], help="people at once; repeatable")
@@ -540,7 +558,9 @@ def main() -> None:
     if args.threads:  # hardware_name() reports this process's count
         torch.set_num_threads(args.threads)
 
-    pool = build_pool(str(args.checkpoint), args.model, args.data_root, args.interval_ms)
+    device = server_device()
+    loaded = load(args, device)
+    pool = build_pool(loaded, device, args.data_root, args.interval_ms)
     points = []
     for n in args.streams:
         print(f"{n} at once, {args.answers} answers over {args.repeats} fresh servers", flush=True)
@@ -563,19 +583,16 @@ def main() -> None:
         print(f"Capacity: {capacity} at once within {args.target_ms:g} ms")
 
     if args.output:
-        model, _, protocol = load_model_with_protocol(
-            PRESETS[args.model], str(args.checkpoint), torch.device("cpu")
-        )
         meta = {
             "date": time.strftime("%Y-%m-%d"),
-            "hardware": hardware_name(server_device()),
+            "hardware": hardware_name(device),
             "platform": platform.platform(),
             "torch": torch.__version__,
             "cuda": torch.version.cuda,
             "threads": args.threads,
             "checkpoint": str(args.checkpoint),
-            "params": sum(q.numel() for q in model.parameters()),
-            "window_ms": int(protocol.get("window_ms", 600)),
+            "params": sum(q.numel() for q in loaded.model.parameters()),
+            "window_ms": int(loaded.protocol.get("window_ms", 600)),
             "server_env": {k: v for k, v in sorted(os.environ.items()) if k.startswith("CORTEX_")},
             "interval_ms": args.interval_ms,
             "target_ms": args.target_ms,

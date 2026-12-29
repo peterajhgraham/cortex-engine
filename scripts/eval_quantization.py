@@ -4,8 +4,8 @@ This is the measurement Phase 2 asks for ("INT8 loses < 1% R² vs fp16"), on a
 trained checkpoint and real MC_Maze trials, instead of random weights and
 synthetic inputs.
 
-  - Calibration: activation statistics from `--calib-trials` TRAIN trials
-    (never val), as the project plan prescribes.
+  - Calibration: activation statistics from `--calib-trials` TRAIN trials (train
+    windows for a sliding checkpoint), never val, as the project plan prescribes.
   - Modes: fp32, bf16 (autocast), INT8 weight-only (per-channel), INT8 W8A8
     (weights + calibrated per-tensor activations, fake-quantized). --int8-gemm
     adds W8A8 run as a real int8 matmul (torch._int_mm), on the same scales.
@@ -33,11 +33,19 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from cortex.data.nlb import MC_MAZE_NWB, build_trial_aligned_datasets, collate_events
+from cortex.data.nlb import (
+    MC_MAZE_NWB,
+    NLBDataset,
+    TrialAlignedDataset,
+    build_trial_aligned_datasets,
+    collate_events,
+    load_sessions,
+)
 from cortex.models import CortexModel
-from cortex.models.config import config_from_checkpoint
+from cortex.models.config import CortexConfig, config_from_checkpoint
 from cortex.models.cortex import load_weights, read_checkpoint, unwrap_state_dict
 from cortex.quantization.calibrate import (
+    QuantizedLinear,
     attach_calibration_hooks,
     convert_model,
     count_quantized_linears,
@@ -50,6 +58,37 @@ from cortex.utils.device import hardware_name
 from cortex.utils.logging import configure_logging
 
 SIZES = {256: "Cortex-XS", 512: "Cortex-S", 768: "Cortex-M"}  # by latent_dim
+BIN_MS = 5
+
+
+def train_and_val(
+    protocol: dict[str, Any], config: CortexConfig, data_root: Path
+) -> tuple[NLBDataset, NLBDataset] | tuple[TrialAlignedDataset, TrialAlignedDataset]:
+    """The checkpoint's train and val sets, at the token width it was trained with."""
+    token_bin_ms = protocol.get("token_bin_ms", BIN_MS)
+    if protocol.get("protocol") == "sliding_window":
+        sessions = load_sessions(data_root, "000128", BIN_MS, config.max_neurons, download=False)
+        train, val = (
+            NLBDataset(
+                sessions,
+                split,
+                BIN_MS,
+                protocol["window_ms"],
+                protocol["stride_ms"],
+                config.max_neurons,
+                config.spike_value_buckets,
+                token_bin_ms=token_bin_ms,
+            )
+            for split in ("train", "val")
+        )
+        return train, val
+    return build_trial_aligned_datasets(
+        data_root / MC_MAZE_NWB,
+        window_ms=protocol["window_ms"],
+        target_offset_ms=protocol["target_offset_ms"],
+        post_target_ms=protocol["post_target_ms"],
+        token_bin_ms=token_bin_ms,
+    )
 
 
 @torch.no_grad()
@@ -87,18 +126,13 @@ def main() -> None:
     if protocol is None:
         raise ValueError("checkpoint has no protocol metadata; pass --legacy-acausal if it is old")
 
-    train_ds, val_ds = build_trial_aligned_datasets(
-        Path(args.data_root) / MC_MAZE_NWB,
-        window_ms=protocol["window_ms"],
-        target_offset_ms=protocol["target_offset_ms"],
-        post_target_ms=protocol["post_target_ms"],
-        token_bin_ms=protocol.get("token_bin_ms", 5),  # score at the trained token resolution
-    )
+    config = config_from_checkpoint(state.get("config"))  # architecture saved with the weights
+    train_ds, val_ds = train_and_val(protocol, config, Path(args.data_root))
+    unit = "windows" if isinstance(val_ds, NLBDataset) else "trials"
     calib_idx = torch.randperm(len(train_ds))[: args.calib_trials].tolist()
     calib = DataLoader(Subset(train_ds, calib_idx), batch_size=32, collate_fn=collate_events)
     val = DataLoader(val_ds, batch_size=64, collate_fn=collate_events)
 
-    config = config_from_checkpoint(state.get("config"))  # architecture saved with the weights
     fp32 = CortexModel(config)
     load_weights(fp32, unwrap_state_dict(state))
     fp32.eval()
@@ -132,13 +166,18 @@ def main() -> None:
         print(f"{name:>24}: R²={r2:.4f}  {nbytes / 1e6:.1f} MB")
 
     ref = rows[1]["r2"]  # the plan's comparison point is fp16/bf16
+    name = "Cortex" if config.rate_path == "only" else SIZES.get(config.latent_dim, "Cortex")
+    n_int8 = sum(m.weight_int8.numel() for m in w8.modules() if isinstance(m, QuantizedLinear))
+    share = n_int8 / sum(p.numel() for p in fp32.parameters())
+    kept = "embeddings, norms and GRU layers" if config.recurrent_layers else "embeddings and norms"
     md = [
-        f"# INT8 Quantization: {SIZES.get(config.latent_dim, 'Cortex')} on real MC_Maze trials",
+        f"# INT8 Quantization: {name} on real MC_Maze trials",
         "",
         f"Measured {time.strftime('%Y-%m-%d')} on {hardware_name(torch.device('cpu'))}. "
         f"Checkpoint `{args.checkpoint}`, protocol {protocol}.",
-        f"Calibration: {len(calib_idx)} train trials. Evaluation: {len(val_ds)} val trials.",
-        f"Quantized {n_q}/{n_lin} `nn.Linear` layers (embeddings and norms stay fp32).",
+        f"Calibration: {len(calib_idx)} train {unit}. Evaluation: {len(val_ds)} val {unit}.",
+        f"Quantized {n_q}/{n_lin} `nn.Linear` layers, {share:.0%} of the parameters "
+        f"({kept} stay fp32).",
         "",
         "| Mode | Val R² | Δ R² vs bf16 | Relative Δ | Weight + buffer memory |",
         "|---|---|---|---|---|",

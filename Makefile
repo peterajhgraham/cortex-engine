@@ -1,7 +1,8 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
         eval-per-bin eval-dense tune-transformer tune-gru eval-tuned-transformer \
-        train-cortex eval-cortex eval-second-session \
+        train-cortex eval-cortex eval-second-session eval-hand-paths eval-kalman \
+        eval-lost-electrodes \
         bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
         docker-down clean
@@ -42,16 +43,20 @@ help:
 	@echo "    eval-tuned-transformer  eval-dense plus the tuned Transformer row"
 	@echo "    eval-cortex    eval-tuned-transformer plus Cortex: every row of the README table"
 	@echo "    eval-second-session  Train every sliding recipe on MC_Maze_Large (149 MB) and score it"
+	@echo "    eval-hand-paths  Decoded against real hand paths on val: the data of the README picture"
+	@echo "    eval-kalman    Choose a Kalman filter on the holdout, then score it on val"
+	@echo "    eval-lost-electrodes  Every trained decoder with 0 to 50% of the electrodes silent"
 	@echo ""
 	@echo "  Benchmarks:"
 	@echo "    bench-kernels  Triton kernel sweeps (CUDA) + regenerate results.md"
 	@echo "                   (KERNELS_DIR=benchmarks/kernels/l4 keeps the committed A10 results)"
-	@echo "    bench-latency  Live-paced sessions: p99 against 10 ms, and how many people fit (CKPT=path)"
+	@echo "    bench-latency  Live-paced sessions: p99 against 10 ms, and how many people fit (CKPT=path;"
+	@echo "                   GRU=1 times the GRU baseline behind the same server)"
 	@echo "    bench-serving  Maximum throughput, Cortex-S random weights: naive vs scheduler"
 	@echo "    bench-serving-http  k6 against a running server (CORTEX_BASE=http://localhost:8080)"
 	@echo "    bench-quant    INT8 R² on a trained checkpoint, one report per checkpoint (CKPT=path)"
 	@echo "    verify-serving Serving R² on MC_Maze val matches the offline eval (CKPT=path)"
-	@echo "    figures        Render the README hero figure (from the eval JSON) and flowcharts"
+	@echo "    figures        Render the README figures (from the eval JSONs) and flowcharts"
 	@echo ""
 	@echo "  Serving:"
 	@echo "    demo           Start server, send REST + WebSocket requests, stop"
@@ -198,8 +203,8 @@ eval-dense:
 # Transformer" and "Tuning the GRU"). A sweep reads the holdout only: the committed
 # recipe (T0 or G0) at the 10 threads of sliding_window.json, which it must
 # reproduce, then every arm at one thread. It resumes: finished fits in
-# checkpoints/tune_<baseline> are skipped. Only the Transformer passed its rule, so
-# only its tuned checkpoints are exported.
+# checkpoints/tune_<baseline> are skipped. The export is the checkpoints behind the
+# baseline's row: the tuned Transformer, which passed its rule, and the first GRU recipe.
 JOBS ?= 8
 tune-transformer: BASE := T0
 tune-gru: BASE := G0
@@ -208,7 +213,7 @@ tune-transformer tune-gru: tune-%:
 	    python scripts/tune_baseline.py $* fit $(BASE) --seed $$s --threads 10 || exit 1; done
 	for s in 1 2 3; do python scripts/tune_baseline.py $* stage $$s --jobs $(JOBS) || exit 1; done
 	python scripts/tune_baseline.py $* report
-	$(if $(filter transformer,$*),python scripts/tune_baseline.py transformer export)
+	python scripts/tune_baseline.py $* export
 
 TUNED_TRANSFORMER_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/transformer_tuned_sliding_seed$(s)_final.pt)
 eval-tuned-transformer:
@@ -252,6 +257,17 @@ eval-second-session:
 	    python scripts/eval_second_session.py fit $$m --seed $$s || exit 1; done; done
 	python scripts/eval_second_session.py score
 
+# Needs `make data checkpoints`. `make figures` draws the result.
+eval-hand-paths:
+	python scripts/eval_hand_paths.py
+
+eval-kalman:
+	python scripts/eval_kalman.py screen
+	python scripts/eval_kalman.py score
+
+eval-lost-electrodes:
+	python scripts/eval_lost_electrodes.py --jobs 4
+
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).
 eval:
@@ -272,8 +288,9 @@ SHIPPED := $(SLIDING_DIR)/$(call RATE_PATH_RUN,0)_final.pt
 
 # Needs `make data checkpoints`. CORTEX_* variables reach the server.
 bench-latency:
-	python scripts/latency_test.py --checkpoint $(or $(CKPT),$(SHIPPED)) --streams 1 \
-	    --find-capacity --output benchmarks/serving/latest_latency.md
+	python scripts/latency_test.py $(if $(GRU),--gru) --streams 1 --find-capacity \
+	    --checkpoint $(or $(CKPT),$(if $(GRU),$(SLIDING_DIR)/gru_sliding_seed0_final.pt,$(SHIPPED))) \
+	    --output benchmarks/serving/latest_latency.md
 
 bench-serving:
 	python scripts/load_test.py --compare --model s --concurrency 8 --requests 500 \
@@ -294,9 +311,10 @@ bench-quant:
 verify-serving:
 	python scripts/verify_serving.py $(or $(CKPT),$(SHIPPED))
 
-# Hero figure: every point is read from the JSON written by `make eval-cortex`.
+# Every point is read from the JSONs written by `make eval-cortex` and `make eval-hand-paths`.
 figures:
 	python scripts/render_hero_figure.py
+	python scripts/render_hand_paths.py
 	python scripts/render_diagrams.py
 
 demo:
