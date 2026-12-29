@@ -275,9 +275,10 @@ def sliding_windows(
     A window belongs to the split of the trial its target bin (end - 1) falls
     in; targets between trials or in a velocity gap are dropped. `holdout_frac`
     of the train trials (drawn by trial with `holdout_seed`) form the "holdout"
-    split. Train windows never contain a bin of a holdout, val or test trial, so
-    training never sees the spikes it is scored or selected on; val and holdout
-    windows may look back into the trial before theirs.
+    split. Train windows never contain a bin of a holdout, val or test trial. Trial
+    edges are rounded to whole bins, so up to half a bin at the edge of such a trial
+    can fall in a bin that train windows use (experiments/README.md, "Closing the
+    trial edges"). Val and holdout windows may look back into the trial before theirs.
     """
     spans, labels = _split_labels(session, fractions, holdout_frac, holdout_seed)
     T = len(session.bin_counts)
@@ -384,6 +385,10 @@ class NLBDataset(Dataset[Sample]):
     [onset - 250, onset + 450) ms. The z-score statistics stay those of every
     train-trial bin, never per offset, so all offsets and splits share one scale.
 
+    `step_targets` (training only) adds a target at the end of every token bin of a
+    window: "step_behavior" (tokens, D), z-scored velocity in the token's last native
+    bin, and "step_mask" (tokens,), False outside train trials or without velocity.
+
     Attributes:
         windows: (session index, start, end) bins of every window, in order
         trial_ids: (session index, trial index) of every window
@@ -406,6 +411,7 @@ class NLBDataset(Dataset[Sample]):
         holdout_seed: int = 0,
         token_bin_ms: int | None = None,
         target_offsets_ms: Sequence[int] | None = None,
+        step_targets: bool = False,
     ) -> None:
         if split not in (*SPLITS, "holdout"):
             raise ValueError(f"split must be one of {(*SPLITS, 'holdout')}, got {split!r}")
@@ -427,6 +433,17 @@ class NLBDataset(Dataset[Sample]):
         self.window_bins = window_ms // bin_size_ms
         self.max_neurons = max_neurons
         self.spike_value_buckets = spike_value_buckets
+        self.step_ok: list[np.ndarray] | None = None
+        if step_targets:
+            if split != "train":
+                raise ValueError("step_targets are for the train split")
+            self.step_ok = [
+                np.isfinite(s.behavior).all(axis=1)
+                & training_segments(
+                    s, self.window_bins, split_fractions, holdout_frac, holdout_seed
+                )[1]
+                for s in sessions
+            ]
 
         self.windows: list[tuple[int, int, int]] = []
         self.trial_ids: list[tuple[int, int]] = []
@@ -483,13 +500,21 @@ class NLBDataset(Dataset[Sample]):
     def __getitem__(self, idx: int) -> Sample:
         session_idx, start, end = self.windows[idx]
         s = self.sessions[session_idx]
-        return make_sample(
-            rebin(s.bin_counts[start:end], self.token_bin_ms // self.bin_size_ms),
+        factor = self.token_bin_ms // self.bin_size_ms
+        sample = make_sample(
+            rebin(s.bin_counts[start:end], factor),
             self.targets_normalized[idx],
             self.spike_value_buckets,
             self.max_neurons,
             s.neuron_id_offset,
         )
+        if self.step_ok is not None:
+            at = slice(start + factor - 1, end, factor)
+            ok = self.step_ok[session_idx][at]
+            target = (s.behavior[at] - self.behavior_mean) / self.behavior_std
+            sample["step_behavior"] = torch.from_numpy(np.where(ok[:, None], target, 0.0))
+            sample["step_mask"] = torch.from_numpy(ok)
+        return sample
 
 
 # ── Trial-aligned windows ─────────────────────────────────────────────────────
@@ -770,7 +795,8 @@ def collate_events(batch: list[Sample]) -> Sample:
     sizes = torch.tensor([len(b["neuron_ids"]) for b in batch])
     out["batch_indices"] = torch.repeat_interleave(torch.arange(len(batch)), sizes)
     out["behavior"] = torch.stack([b["behavior"] for b in batch])
-    for k in ("behavior_mask", "unit_range"):  # per-window extras of multi-session samples
+    # Per-window extras: multi-session samples, and per-step training targets.
+    for k in ("behavior_mask", "unit_range", "step_behavior", "step_mask"):
         if k in batch[0]:
             out[k] = torch.stack([b[k] for b in batch])
     return out
@@ -790,6 +816,9 @@ def build_dataloaders(
     `stride_ms`, so selection and scoring see the same windows either way.
     The holdout draw and the z-score statistics do not depend on the stride,
     and each train window is still dropped if it touches a holdout or val trial.
+
+    `cfg.train_step_targets` gives train windows a target at every token bin
+    (see NLBDataset); holdout and val are scored on the last one as always.
     """
     sessions = load_sessions(Path(cfg.data_root), cfg.dandiset_id, cfg.bin_size_ms, cfg.max_neurons)
     train_stride_ms = cfg.get("train_stride_ms") or cfg.stride_ms
@@ -804,6 +833,7 @@ def build_dataloaders(
             holdout_frac=cfg.get("holdout_frac", 0.0),
             holdout_seed=seed,
             token_bin_ms=cfg.get("token_bin_ms"),
+            step_targets=split == "train" and bool(cfg.get("train_step_targets")),
         )
         for split in ("train", "holdout", "val")
     )
@@ -834,11 +864,12 @@ def build_dataloaders(
 def download_mc_maze(data_root: str | Path = "./data") -> Path:
     """Download MC_Maze (DANDI 000128) into data_root unless present; returns its directory."""
     root = Path(data_root)
-    _ensure_dandiset(root, "000128")
+    ensure_dandiset(root, "000128")
     return root / "000128"
 
 
-def _ensure_dandiset(data_root: Path, dandiset_id: str) -> None:
+def ensure_dandiset(data_root: Path, dandiset_id: str) -> None:
+    """Download a DANDI dandiset into data_root unless its NWB files are already there."""
     target = data_root / dandiset_id
     if target.exists() and any(target.rglob("*.nwb")):
         return
@@ -865,7 +896,7 @@ def load_sessions(
     from pynwb import NWBHDF5IO
 
     if download:
-        _ensure_dandiset(data_root, dandiset_id)
+        ensure_dandiset(data_root, dandiset_id)
     root = data_root / dandiset_id
     files = sorted(root.rglob(nwb_glob)) or sorted(root.rglob("*.nwb"))
     if not files:

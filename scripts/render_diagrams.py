@@ -131,16 +131,27 @@ def funnel(cx: float, cy: float, t: Theme) -> str:
     return "".join(out)
 
 
-def mesh(cx: float, cy: float, t: Theme) -> str:
-    """Slots exchanging information, every one with every other."""
-    pts = [
-        (cx + 27 * math.cos(math.tau * k / 6), cy + 27 * math.sin(math.tau * k / 6))
-        for k in range(6)
-    ]
-    out = [
-        line(*p, *q, t["orange"], 1, 'opacity="0.45"') for i, p in enumerate(pts) for q in pts[:i]
-    ]
-    return "".join(out + [dot(x, y, 5.5, t["orange"]) for x, y in pts])
+def sums(cx: float, cy: float, t: Theme) -> str:
+    """The spikes of each time step stacked up, and one summary under every stack."""
+    out = []
+    for i, count in enumerate((3, 1, 4, 2, 3)):
+        x = cx - 44 + 22 * i
+        out += [dot(x, cy + 6 - 10 * k, 3, t["blue"]) for k in range(count)]
+        out.append(rect(x - 7, cy + 18, 14, 10, 3, t["orange"], t["orange"]))
+    return "".join(out)
+
+
+def chain(cx: float, cy: float, t: Theme) -> str:
+    """Summaries read left to right, the memory carried from each step to the next."""
+    out = []
+    for i in range(4):
+        x = cx - 45 + 30 * i
+        out.append(rect(x - 7, cy + 18, 14, 10, 3, t["orange"], t["orange"]))
+        out.append(line(x, cy + 14, x, cy + 2, t["orange"], 1, 'opacity="0.45"'))
+        out.append(dot(x, cy - 8, 7, t["orange"], f'fill-opacity="{0.25 * (i + 1):g}"'))
+        if i:
+            out.append(arrow(x - 21, cy - 8, x - 10, cy - 8, t["line"]))
+    return "".join(out)
 
 
 def hand_motion(cx: float, cy: float, t: Theme) -> str:
@@ -258,8 +269,8 @@ def model_steps(t: Theme) -> tuple[int, str]:
     return card_row(
         (
             ("1. List the spikes", "which cell, when,", "how many", tokens, "plain"),
-            ("2. Summarize", "32 slots each collect", "what matters", funnel, "plain"),
-            ("3. Combine", "the slots share what", "they found, twice", mesh, "plain"),
+            ("2. Add them up", "one summary for", "every 50 ms", sums, "plain"),
+            ("3. Read in order", "oldest to newest, with", "a running memory", chain, "plain"),
             ("4. Predict", "hand speed", "and direction", velocity, "plain"),
         ),
         t,
@@ -271,19 +282,18 @@ def model_layers(t: Theme) -> tuple[int, str]:
     rows = (
         ("Spike events", "neuron_id, time_bin, value", "E events", "blue"),
         (
-            "SpikeTokenizer",
-            "3 embedding lookups, summed (fused Triton kernel optional)",
-            "E tokens",
+            "Rate path",
+            "neuron vectors × spike counts, summed per 50 ms bin, + position",
+            "12 steps",
             "blue",
         ),
         (
-            "Cross-attention",
-            "L latent queries read the E spike tokens (SDPA)",
-            "L latents",
+            "Recurrent block × 3",
+            "LayerNorm → one-way GRU → LayerNorm → MLP, with residuals",
+            "12 steps",
             "orange",
         ),
-        ("Self-attention × N", "LayerNorm → QKV → SDPA → MLP", "L latents", "orange"),
-        ("Behavior head", "one learned query per output", "velocity (x, y)", "orange"),
+        ("Readout", "LayerNorm → linear, on the last step only", "velocity (x, y)", "orange"),
     )
     w, h, gap, x = 640, 64, 30, 120
     out = []

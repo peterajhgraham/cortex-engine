@@ -1,4 +1,4 @@
-"""Cortex model: spike tokenizer, Perceiver encoder, decoder heads, checkpoint loading."""
+"""Cortex model: spike input, recurrent or Perceiver encoder, decoder heads, checkpoint loading."""
 
 from cortex.models.config import CortexConfig
 from cortex.models.cortex import CortexModel

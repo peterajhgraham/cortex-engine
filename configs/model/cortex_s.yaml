@@ -15,3 +15,10 @@ spike_value_buckets: 8
 behavior_dim: 2
 per_dim_readout: false  # one readout vector per behaviour dim (see CortexConfig)
 use_masked_spike_head: false
+
+# Rate path (see CortexConfig); off reproduces every earlier checkpoint.
+rate_path: "off"  # off | only | tokens | latents
+rate_scale: linear  # linear | sqrt | log
+causal: false
+recurrent_layers: 0
+last_step_readout: false

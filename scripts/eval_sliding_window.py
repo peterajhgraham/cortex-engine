@@ -4,7 +4,7 @@ Each window is 600 ms of spikes ending at the target bin (causal); the target is
 hand velocity in that bin; windows step by 50 ms through every trial. Windows
 are split by the NWB trials `split` column (val = the 574 val trials, the same
 ones the trial-aligned protocol scores), and training windows never contain a
-spike from a val or holdout trial (see cortex.data.nlb.sliding_windows).
+bin of a val or holdout trial (see cortex.data.nlb.sliding_windows).
 
 Selection on the holdout, val scored once per model:
 - Cortex: checkpoints trained by the FSDP loop (`python -m cortex.training.train`,
@@ -19,7 +19,8 @@ whole trials, so the ~60 overlapping windows of a trial move together).
 Optional extra rows (off by default; the committed rows do not change with
 them): --gru-variant adds one dense-training GRU (see GRU_VARIANTS, trained
 and selected like the GRU), --extra-checkpoint a second Cortex model (e.g. a
-5 ms train-stride recipe), --transformer-checkpoint the tuned Transformer
+5 ms train-stride recipe), --cortex-row a further one under its own label
+(repeatable), --transformer-checkpoint the tuned Transformer
 (scripts/tune_baseline.py transformer export). Each extra row also gets its paired difference
 against every other row ("this_minus"), including the committed row it would
 replace ("baseline").
@@ -507,6 +508,15 @@ def add_protocol_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--extra-label", default="Cortex, 5 ms train stride", help="its row name")
     p.add_argument(
+        "--cortex-row",
+        nargs="+",
+        action="append",
+        default=[],
+        metavar=("LABEL", "CHECKPOINT"),
+        help="label and every seed of a further Cortex row, compared with the Cortex row "
+        "before it; repeat",
+    )
+    p.add_argument(
         "--transformer-checkpoint",
         action="append",
         default=[],
@@ -539,6 +549,13 @@ def sliding_runs(
         if args.extra_label in ("", "Cortex"):
             raise ValueError("--extra-label must differ from the reference row's label (Cortex)")
         cortex_rows.append((args.extra_label, args.extra_checkpoint))
+    for label, *checkpoints in args.cortex_row:
+        if not args.checkpoint or not checkpoints or label in ("Cortex", *dict(cortex_rows)):
+            raise ValueError(
+                f"--cortex-row {label!r}: needs its own label, checkpoints and a "
+                "--checkpoint row to compare with"
+            )
+        cortex_rows.append((label, checkpoints))
     for label, checkpoints in cortex_rows:
         if not checkpoints:
             continue
@@ -549,6 +566,7 @@ def sliding_runs(
             raise ValueError(f"checkpoints differ in size or token width: {sorted(kinds)}")
         ((n_params, token_bin_ms),) = kinds
         name = f"{label or 'Cortex'} ({n_params / 1e6:.2f} M)"
+        replaces = next(reversed(runs), None)  # the Cortex row before this one
         runs[name] = {
             "preds": [p for p, *_ in scored],
             "extra_preds": [e for _, e, *_ in scored],
@@ -556,7 +574,7 @@ def sliding_runs(
         }
         notes[name] = f"{token_bin_ms} ms tokens, step chosen on holdout"
         if label:
-            runs[name]["baseline"] = next(iter(runs))
+            runs[name]["baseline"] = replaces
             strides = {p.get("train_stride_ms", p["stride_ms"]) for *_, p in scored}
             notes[name] += f", train stride {'/'.join(map(str, sorted(strides)))} ms"
     for n_hist, label in ((1, "Wiener, mean rate"), (12, "Wiener, 12×50 ms history")):
@@ -626,7 +644,7 @@ Script: `scripts/eval_sliding_window.py`; raw numbers: `{out.with_suffix('.json'
 | Val trials | {p['n_val_trials']} |
 | Selection | holdout ({p['holdout_frac']:.0%} of train trials, drawn per seed); val scored once |
 
-Training windows never contain a spike from a holdout or val trial.
+Training windows never contain a 5 ms bin of a holdout or val trial.
 
 ## Results (val R², mean over x/y velocity)
 

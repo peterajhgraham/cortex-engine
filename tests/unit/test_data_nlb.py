@@ -205,6 +205,34 @@ def test_train_stride_changes_train_windows_only(monkeypatch: pytest.MonkeyPatch
         assert all(end <= a or start >= b for a, b in blocked)
 
 
+def test_step_targets_are_the_velocity_at_every_token_end() -> None:
+    session = _trial_session(["train", "train", "val"] * 4)
+    session.behavior = session.behavior.copy()
+    session.behavior[30] = np.nan  # one unlabelled bin inside the first (train) trial
+    kwargs = {"holdout_frac": 0.25, "holdout_seed": 1, "token_bin_ms": 50}
+    plain = NLBDataset([session], "train", 5, 200, 5, 64, **kwargs)
+    ds = NLBDataset([session], "train", 5, 200, 5, 64, **kwargs, step_targets=True)
+    assert ds.windows == plain.windows
+    spans = session.trial_spans
+    assert spans is not None
+    in_trial = np.zeros(len(session.behavior), dtype=bool)
+    for lo, hi in spans:
+        in_trial[lo:hi] = True
+    partly_masked = 0
+    for i, (_, start, end) in enumerate(ds.windows):
+        s = ds[i]
+        ends = np.arange(start + 9, end, 10)
+        ok = in_trial[ends] & np.isfinite(session.behavior[ends]).all(axis=1)
+        np.testing.assert_array_equal(s["step_mask"].numpy(), ok)
+        want = (session.behavior[ends] - ds.behavior_mean) / ds.behavior_std
+        np.testing.assert_allclose(s["step_behavior"].numpy()[ok], want[ok], rtol=1e-6)
+        assert s["step_behavior"].dtype == torch.float32
+        torch.testing.assert_close(s["step_behavior"][-1], s["behavior"])
+        assert "step_behavior" not in plain[i]
+        partly_masked += not ok.all()
+    assert partly_masked
+
+
 def test_training_segments_avoid_holdout_and_val_trials() -> None:
     splits = ["train", "train", "val", "train"] * 3
     session = _trial_session(splits)

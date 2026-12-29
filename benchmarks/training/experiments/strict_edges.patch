@@ -1,0 +1,33 @@
+--- a/cortex/data/nlb.py
++++ b/cortex/data/nlb.py
+@@ -282,13 +282,16 @@
+     spans, labels = _split_labels(session, fractions, holdout_frac, holdout_seed)
+     T = len(session.bin_counts)
+     trial_of_bin = np.full(T, -1, dtype=np.int64)
+-    blocked = []
++    blocked, unseen = [], []
+     for k, (a, b) in enumerate(spans):
+         a, b = max(int(a), 0), min(int(b), T)
+         trial_of_bin[a:b] = k
+         if labels[k] != "train":
+-            blocked.append((a, b))
+-    n_blocked = _covered_prefix(blocked, T)
++            blocked.append((max(a - 1, 0), min(b + 1, T)))
++        if labels[k] in ("val", "test"):
++            unseen.append((max(a - 1, 0), min(b + 1, T)))
++    n_blocked = _covered_prefix(sorted(blocked), T)
++    n_unseen = _covered_prefix(sorted(unseen), T)
+ 
+     starts = _window_starts(T, window_bins, stride_bins)
+     ends = starts + window_bins
+@@ -299,7 +302,9 @@
+     clean = n_blocked[ends] == n_blocked[starts]
+     out: dict[str, list[tuple[int, int, int]]] = {}
+     for split in (*SPLITS, "holdout"):
+-        m = (split_of == split) & (clean if split == "train" else True)
++        m = (split_of == split) & (
++            clean if split == "train" else n_unseen[ends] == n_unseen[starts] if split == "holdout" else True
++        )
+         out[split] = list(zip(starts[m].tolist(), ends[m].tolist(), trial[m].tolist(), strict=True))
+     return out
+ 

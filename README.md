@@ -15,10 +15,10 @@ ML, the right side of this table is the short version and the full numbers are u
 
 | | In plain words | For machine learning readers |
 |---|---|---|
-| **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.4 M-parameter Perceiver-style spike decoder behind a deadline-aware batching scheduler |
-| **Accuracy** | Scores **0.897**, where 1 is perfect. The best decoder I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: −0.006, 95% CI −0.010 to −0.002. Cortex − tuned Transformer: −0.003, 95% CI −0.006 to +0.001 |
-| **Speed** | A laptop can run it live for **18 people at once**, with 99 out of 100 answers back within 10 milliseconds | `/stream`, 100 requests/s per session sent on a fixed clock, 2 threads of an Apple M4 Pro: p50 5.4 to 5.5 ms, p99 7.7 to 8.2 ms over 3 servers. GPU pending |
-| **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes | MC_Maze, 3 seeds, paired bootstrap over 574 val trials |
+| **What it is** | A neural network that reads brain signals, and a server that runs it live | 2.9 M-parameter spike decoder (summed event embeddings, then three residual GRU blocks) behind a deadline-aware batching scheduler |
+| **Accuracy** | Scores **0.918**, where 1 is perfect. The best of the others I tested, a smaller network called a GRU, scores 0.903 | Causal per-bin val R². Cortex − GRU: +0.015, 95% CI +0.011 to +0.019. Cortex − tuned Transformer: +0.018, 95% CI +0.015 to +0.022 |
+| **Speed** | A laptop can run it live for **20 people at once**, with 99 out of 100 answers back within 10 milliseconds | `/stream`, 100 requests/s per session sent on a fixed clock, 2 threads of an Apple M4 Pro: p50 5.4 to 5.6 ms, p99 7.7 to 7.9 ms over 3 servers. GPU pending |
+| **Tested on** | A public recording of 137 brain cells in a monkey reaching through mazes, and a second one from another day | MC_Maze, 3 seeds, paired bootstrap over 574 val trials. Repeated from scratch on MC_Maze_Large |
 
 ## The problem
 
@@ -50,7 +50,7 @@ reaching through on-screen mazes, which comes from the
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_steps_dark.svg">
-  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Summarize: 32 slots each collect what matters. 3. Combine: the slots share what they found, twice. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
+  <img alt="Flowchart of the model in four steps. 1. List the spikes: which cell, when, how many. 2. Add them up: one summary for every 50 milliseconds. 3. Read in order: oldest to newest, with a running memory. 4. Predict: hand speed and direction." src="docs/figures/flow_model_steps_light.svg" width="100%">
 </picture>
 
 The model, which I call Cortex, goes from spikes to a movement in four steps:
@@ -58,20 +58,31 @@ The model, which I call Cortex, goes from spikes to a movement in four steps:
 1. It lists the spikes. Time is cut into steps of 50 milliseconds, and each cell that fired during a
    step becomes one entry, called a **token**, that says which cell it was, when it fired and how
    many times. Quiet moments make fewer tokens, so they take less work to process.
-2. It summarizes them. The number of tokens changes from one moment to the next, so Cortex has 32
-   fixed slots, called **latents**, and each one looks over all of the tokens and collects what
-   matters.
-3. It combines the summaries by having the slots exchange information with each other, in two rounds.
-4. It predicts two numbers from the result, which are how fast the hand is moving sideways and how
-   fast it is moving up or down.
+2. It adds them up. Cortex learns a list of numbers for every cell, and for each step it adds
+   together the lists of the cells that fired, counting a cell twice if it fired twice. The last 0.6
+   seconds always become 12 summaries this way, however many cells fired.
+3. It reads the 12 summaries in order, from the oldest to the newest, while keeping a running memory
+   of what came before. It does this three times, and each pass, called a layer, reads what the one
+   before it wrote down at every step.
+4. It predicts two numbers from the memory at the last step, which are how fast the hand is moving
+   sideways and how fast it is moving up or down.
 
-This design is called a **Perceiver** ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)). I
-chose it because the summary stays the same size no matter how many cells were recorded, while a
-GRU is built for one fixed set of cells. That should give a Perceiver the edge when it learns from
+The part that keeps the running memory is called a **GRU**
+([Cho et al., 2014](https://arxiv.org/abs/1406.1078)), and it is the same building block as in the
+smaller network I compare Cortex with. Cortex did not start out this way. The first version was a
+**Perceiver** ([Jaegle et al., 2021](https://arxiv.org/abs/2107.14795)), which makes a fixed number
+of summaries, and each one looks over all of the spikes at once and decides how much weight to give
+to each. That weighing is called **attention**. The Perceiver lost to the GRU by 0.006, so I tried 24
+changes, and the one that helped the most was replacing the attention with a running memory that
+takes in one step at a time. There is no attention left in the version I use now.
+
+I had picked a Perceiver because it does not depend on which cells were recorded, while an ordinary
+GRU is built for one fixed set of them. The new version still works with any set of up to 512 cells,
+since it only adds together the lists of whichever ones fired. That should help when learning from
 many recordings and many animals at once, as an earlier model called POYO does
-([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)). I have not been able to show
-that here, since my first small attempt with several recordings did not help and I have not run the
-larger ones, which need a graphics card.
+([Azabou et al., 2023](https://arxiv.org/abs/2310.16046)), but I have not been able to show it here.
+I tried it once on a small scale with the first version and it did not help, and I have not run the
+larger experiments because they need a graphics card.
 
 ### The server
 
@@ -85,7 +96,7 @@ breaks, I raised the load step by step until the server could not keep up:
 
 ![Response times over 13 minutes: they climb as requests start to queue](docs/figures/grafana_latency.png)
 
-<sub>Response times on an ordinary 4-core processor with Cortex-S, a larger version of the model.
+<sub>Response times on an ordinary 4-core processor with Cortex-S, a larger model of the first design.
 The dashed line is the 30 ms target I had when I took this picture. It is 10 ms now.</sub>
 
 ## Results
@@ -97,27 +108,32 @@ scores 0. I compared Cortex with three other decoders on the same data:
 
 | Decoder | What it is | Size | Score (R²) |
 |---|---|---|---|
-| GRU | A small network that reads the signal step by step and keeps a running memory | 0.5 M | **0.903** |
+| **Cortex (this project)** | Adds up the spikes in each time step, then reads the steps in order through three layers of running memory | 2.9 M | **0.918** |
+| GRU | A small network that reads the signal step by step and keeps a running memory | 0.5 M | 0.903 |
 | Transformer | The general design behind modern chatbots, applied to the same data | 3.2 M | 0.900 |
-| **Cortex (this project)** | Boils the spikes down to a short summary, then predicts from it | 2.4 M | **0.897** |
+| Cortex, first version | Uses attention to boil the spikes down to a fixed number of summaries, then predicts from them | 2.4 M | 0.897 |
 | Wiener filter | A classic formula with no neural network, long used for this task | — | 0.697 |
 
 <sub>Size is how many numbers the model learns during training, in millions.</sub>
 
-Cortex beats the classic formula by a wide margin, but it does not beat the GRU, which is ahead by
-0.006 at about a fifth of the size. That gap is small, but the GRU stays ahead when I redraw the
-test reaches at random, which I explain under [How I tested it](#how-i-tested-it). The Transformer
-is ahead by 0.003, and there the lead changes hands between redraws, so I count the two as level.
-All three networks got a similar amount of tuning, about 17 settings each, and for the GRU none of
-those was clearly better than the version I started with.
+Cortex is ahead of the GRU by 0.015, and it stays ahead when I pick the test reaches again at random
+and compare the two on those, which I explain under [How I tested it](#how-i-tested-it). I also trained all of the networks again
+from scratch on a second recording, with the same monkey and task on another day, without changing
+any settings. Cortex came first there as well, with 0.909 against 0.900 for a GRU that learned from
+the same amount of data.
 
-![Left: scores of Cortex, the GRU and the Transformer. Right: the difference between Cortex and each of them, with its 95% range](docs/figures/hero_r2.png)
+The comparison is not perfectly even, because I tried about 41 settings for Cortex, counting both
+versions, against 17 for the GRU and 18 for the Transformer. Cortex is also about six times the size
+of the GRU, and I never gave the GRU all of the same extras at once. So I can say that Cortex beats
+the GRU I tuned, but not that it would beat every GRU of its own size.
+
+![Left: scores of Cortex, the GRU, the Transformer and the first version of Cortex. Right: the difference between Cortex and each of the others, with its 95% range](docs/figures/hero_r2.png)
 
 <sub>On the left, each large dot is a decoder's average score and the small dots are its three
 training runs, so further right is better. On the right is how far Cortex is ahead of each decoder
 (right of the dashed line) or behind it (left). If the bar does not touch the dashed line, the
 difference is unlikely to come from which reaches happened to be in the test. Drawn from
-[`tuned_transformer_val.json`](benchmarks/training/tuned_transformer_val.json) by `make figures`.</sub>
+[`rate_path_val.json`](benchmarks/training/rate_path_val.json) by `make figures`.</sub>
 
 ### Speed
 
@@ -125,8 +141,8 @@ Speed matters because a late answer makes the cursor lag, and people overshoot w
 target is 99 out of 100 answers within 10 milliseconds, however many people are connected, since a
 [system tested with a person with paralysis](https://pmc.ncbi.nlm.nih.gov/articles/PMC11021878/)
 takes in new data every 10 milliseconds. My laptop, an Apple M4 Pro without using its graphics card,
-does that for 18 people at once, running one of the three trained copies of Cortex behind the score
-above. A typical answer at that load takes 5.4 milliseconds.
+does that for 20 people at once, running one of the three trained copies of Cortex behind the score
+above. A typical answer at that load takes about 5.5 milliseconds.
 
 To measure it I replay real recordings to the server the way they would arrive live, with a new
 request from every person each 10 milliseconds whether or not the last answer has come back. My
@@ -140,23 +156,25 @@ I have not measured these response times on a graphics card yet. An earlier numb
 withdrawn, because that test skipped part of the server.
 
 I also tried making the model smaller by storing its numbers in 8 bits each, which is called
-**INT8**. That took it from 9.8 MB to 3.7 MB without losing accuracy, although I measured this on an
-earlier version of Cortex of the same size and have not repeated it on the one scored above. By
-default the numbers are converted back before they are used, so the smaller model takes up less space
-but does not run any faster.
+**INT8**. That took the first version of Cortex from 9.8 MB to 3.7 MB without losing accuracy. I have
+not checked the accuracy of the new version this way, and it would shrink less, because its
+running-memory layers stay at full size. By default the numbers are converted back before they are
+used, so the smaller model takes up less space but does not run any faster.
 
 ### What I tried along the way
 
 | What I tried | Did it help? | What happened |
 |---|---|---|
+| Reading the time steps in order with a running memory, instead of attention | Yes | Together with a few smaller changes it added 0.021, which put Cortex ahead of the GRU ([log](benchmarks/training/experiments/README.md#where-the-gain-comes-from)) |
 | Grouping spikes into steps of 50 milliseconds instead of 5 | Yes | The score went from 0.617 to 0.705 on an earlier test\*, and the other decoders gained too |
-| Cutting the recording into ten times as many overlapping pieces, for the same amount of computing | Yes | It added 0.006, which halved the gap to the GRU ([report](benchmarks/training/dense_training.md)) |
+| Cutting the recording into ten times as many overlapping pieces, for the same amount of computing | Yes | It added 0.006, which halved the gap the first version had to the GRU ([report](benchmarks/training/dense_training.md)) |
 | A model ten times the size | No | The score dropped from 0.702 to 0.631 on the earlier test\*, which suggests I am limited by the amount of data and not the size of the model |
 | Looking back over 1.2 seconds of spikes instead of 0.6 | No | I could not tell the difference apart from luck |
 | Hiding some spikes and having the model learn to fill them in first | No | It was no better on this recording |
 | Averaging the numbers the model learns over the course of training | No | It was no better |
 
-<sub>\* The earlier test scores a single moment per reach, so its scores are lower overall. On it, the
+<sub>Everything below the first row was tried on the first version of Cortex.
+\* The earlier test scores a single moment per reach, so its scores are lower overall. On it, the
 bigger model and the 5 millisecond version were each trained once, while the versions they are
 compared with average three runs. Every experiment, including the failed ones, is in the
 [experiment log](benchmarks/training/experiments/README.md).</sub>
@@ -178,10 +196,16 @@ had slipped out of step by up to 128 seconds, and in the other I had set up the 
 badly, which made Cortex look better than it was. The old numbers are still in the
 [training results](benchmarks/training/results.md), marked as replaced.
 
-I also used to say that Cortex beat the Transformer. That comparison was unfair, because I had tried
-about 17 settings for Cortex and only one for the Transformer. When I gave the Transformer 18
-settings of its own, its score went from 0.884 to 0.900 and the lead was gone
-([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)).
+I also used to say that the first version of Cortex beat the Transformer. That comparison was unfair,
+because I had tried about 17 settings for Cortex and only one for the Transformer. When I gave the
+Transformer 18 settings of its own, its score went from 0.884 to 0.900 and the lead was gone
+([log](benchmarks/training/experiments/README.md#tuning-the-transformer-2026-12-24-cpu)). The scores
+above use that better Transformer.
+
+The last thing I found was a small leak. The start and end of each reach were rounded to the nearest
+5 milliseconds, so about 1 in every 11,000 spikes that Cortex learned from came from a test reach. I
+trained Cortex and the GRU again without them, and Cortex was still ahead, with 0.919 against
+0.903 ([check](benchmarks/training/experiments/README.md#closing-the-trial-edges)).
 
 ## Try it
 
@@ -198,17 +222,17 @@ request moves through the system and not a real prediction.
 
 ![The demo in a terminal: the server starts, receives spikes and returns hand velocity](docs/figures/demo.gif)
 
-<sub>For this recording I loaded a trained copy of Cortex-XS, the 2.4 M version of the model, on a
-4-core CPU. You can record it again with `make demo-gif`.</sub>
+<sub>For this recording I loaded a trained copy of the first version of Cortex on a 4-core CPU. You
+can record it again with `make demo-gif`.</sub>
 
 To use the trained models or train your own, install [Git LFS](https://git-lfs.com/) first, because
 a normal clone does not download the models.
 
 ```bash
-make checkpoints                    # trained checkpoints (284 MB)
+make checkpoints                    # trained checkpoints (318 MB)
 make data                           # download MC_Maze (~690 MB)
-make train-sliding SEED=0           # train Cortex-XS, continuous-decoding recipe
-make eval-tuned-transformer         # score Cortex and the baselines at every 5 ms bin
+make train-cortex SEED=0            # train Cortex
+make eval-cortex                    # score Cortex and the baselines at every 5 ms bin
 ```
 
 `make help` lists the rest, including the tests, the larger models, multi-GPU training, the load
@@ -218,11 +242,12 @@ test and the full server stack.
 
 The next step is one rented session on an NVIDIA L4, a graphics card that several cloud companies
 rent out by the hour, where I will measure response times, time the code I wrote specifically for
-graphics cards and train the largest model for the first time. The graphics card numbers I already
-have come from a different card, the A10, so the new ones will sit beside them. The commands are in
-order in [the roadmap](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu). The open question after
-that is whether learning from many recordings would let Cortex pass the GRU, since on one recording
-the GRU is still the better decoder.
+graphics cards and train the largest model of the first design, which has never been trained. The
+graphics card numbers I already have come from a different card, the A10, so the new ones will sit
+beside them. The commands are in order in
+[the roadmap](ROADMAP.md#1-the-l4-session-numbers-that-need-a-gpu). The open question after that is
+whether the lead over the GRU holds for other animals and other tasks, since both of the recordings
+I have used come from the same monkey doing the same task.
 
 ## Technical details
 
@@ -233,23 +258,30 @@ These are for machine learning and systems readers. Click a line to open it.
 <br>
 
 MC_Maze, causal 600 ms windows, 3 seeds, val R². Intervals are paired bootstraps over whole val
-trials ([per-bin report](benchmarks/training/tuned_transformer_val.md),
-[sliding-window report](benchmarks/training/sliding_window.md)):
+trials ([report](benchmarks/training/rate_path_val.md),
+[how the design was chosen](benchmarks/training/experiments/README.md#a-rate-path-for-cortex-2026-12-26-cpu)):
 
 | Model | Params | Sliding windows | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|---|
-| **Cortex-XS** (`make train-sliding`) | 2.4 M | 0.892 | **0.897** | reference |
-| GRU (17 settings tried, first recipe kept) | 0.5 M | **0.899** | **0.903** | −0.006 [−0.010, −0.002] |
-| Transformer, tuned (18 settings) | 3.2 M | 0.895 | 0.900 | −0.003 [−0.006, +0.001] |
-| Transformer, first recipe | 3.2 M | 0.878 | 0.884 | +0.014 [+0.010, +0.017] |
-| Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.201 [+0.191, +0.211] |
+| **Cortex** (`make train-cortex`) | 2.9 M | **0.914** | **0.918** | reference |
+| GRU (17 settings tried, first recipe kept) | 0.5 M | 0.899 | 0.903 | +0.015 [+0.011, +0.019] |
+| Transformer, tuned (18 settings) | 3.2 M | 0.895 | 0.900 | +0.018 [+0.015, +0.022] |
+| Cortex, first version (`make train-sliding`) | 2.4 M | 0.892 | 0.897 | +0.021 [+0.017, +0.025] |
+| Transformer, first recipe | 3.2 M | 0.878 | 0.884 | +0.035 [+0.031, +0.038] |
+| Wiener filter, 12×50 ms history | — | 0.572 | 0.697 | +0.222 [+0.211, +0.232] |
 
 "Sliding windows" scores the velocity at the end of a window placed every 50 ms through each
 trial. "Every 5 ms bin" scores each bin from 250 ms before movement onset to 450 ms after, and
 is the score quoted above. Neither is the NLB leaderboard metric, which decodes acausally with a
 100 ms lag.
 
-**One target per trial** (velocity at movement onset, 574 targets;
+**Second recording** (MC_Maze_Large, 122 units, 125 val trials, every bin, trained from scratch with
+no setting changed; [log](benchmarks/training/experiments/README.md#val-on-mc_maze_large-scored-once-2026-12-26)):
+Cortex 0.909, GRU with Cortex's 1.536 M training samples 0.900, tuned Transformer 0.887, GRU with its
+own recipe 0.882, first version of Cortex 0.865. Cortex − GRU at equal samples is
++0.009 [+0.002, +0.018].
+
+**One target per trial** (velocity at movement onset, 574 targets, first version of Cortex;
 [report](benchmarks/training/trial_aligned_causal.md)): Wiener 0.671, GRU 0.725 ± 0.007,
 Transformer 0.711 ± 0.012, Cortex-XS 0.702 ± 0.007. With one target per trial the val set is too
 small to rank these models: the Cortex − GRU interval is −0.051 to +0.007, and every
@@ -265,14 +297,18 @@ the differences measurable.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_model_layers_dark.svg">
-  <img alt="Flowchart of the layers. Spike events (neuron_id, time_bin, value), then SpikeTokenizer (3 embedding lookups, summed; fused Triton kernel optional) giving E tokens, then cross-attention (L latent queries read the E spike tokens, SDPA) giving L latents, then N self-attention blocks (LayerNorm, QKV, SDPA, MLP), then the behavior head (one learned query per output) giving velocity x and y." src="docs/figures/flow_model_layers_light.svg" width="100%">
+  <img alt="Flowchart of the layers. Spike events (neuron_id, time_bin, value), then the rate path (one learned vector per neuron, times its count, summed in every 50 ms bin, plus a position vector) giving 12 steps, then three recurrent blocks (LayerNorm, one-way GRU, LayerNorm, MLP, with residuals) giving 12 steps, then the readout (LayerNorm and one linear layer on the last step) giving velocity x and y." src="docs/figures/flow_model_layers_light.svg" width="100%">
 </picture>
 
-Nothing is cached between streaming windows. Tokens carry window-relative time bins, so a
-spike's cross-attention K/V changes every time the window slides. An exact per-token K/V table
-would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier embedding cache
-([profile](benchmarks/profiling/stream_cache.md)). The engineering decisions are written up in
-[`docs/writeup.md`](docs/writeup.md).
+The rate path is the GRU baseline's linear input layer computed from events, plus a learned vector for
+each of the 12 positions, so it needs no fixed list of neurons (up to 512). In training every step
+that falls in a training trial and has a recorded velocity is a target, and in use only the last one
+is read. One window costs 66 MFLOPs against 181 for the first version. No state is carried
+between windows, so every answer runs its whole 600 ms window again.
+
+The first version (tokenizer, cross-attention into 32 latents, two self-attention blocks) is still in
+the code and still the default configuration, and the larger Cortex-S and Cortex-M use it. The Triton
+kernels and most of the engineering in [`docs/writeup.md`](docs/writeup.md) were built around it.
 
 </details>
 
@@ -292,14 +328,16 @@ would save 0.3 ms of a 10 ms CPU forward, so I removed the earlier embedding cac
 <br>
 
 Warm-up discarded ([details](benchmarks/serving/results.md)). The first three rows send requests at a
-live pace on a fixed clock. The throughput rows keep the server saturated:
+live pace on a fixed clock. The throughput rows keep the server saturated. The first version of Cortex
+held 18 sessions in the same test, and 19 when I ran it again on the day I measured the new one, so
+the two are about equally fast:
 
 | Hardware | Model | Measurement | Result |
 |---|---|---|---|
-| Apple M4 Pro, 2 threads | Cortex-XS, scored above | 18 sessions at 100 requests/s each, `/stream` p50 / p99 | 5.4–5.5 / 7.7–8.2 ms |
-| Apple M4 Pro, 2 threads | Same | 18 sessions sending at the same instant | 8.4–8.5 / 9.3–9.4 ms |
-| Apple M4 Pro, 2 threads | Same | 1 session | 4.8 / 6.2–6.8 ms |
-| 4-core CPU | Cortex-XS | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
+| Apple M4 Pro, 2 threads | Cortex, scored above | 20 sessions at 100 requests/s each, `/stream` p50 / p99 | 5.4–5.6 / 7.7–7.9 ms |
+| Apple M4 Pro, 2 threads | Same | 20 sessions sending at the same instant | 8.7 / 9.1–9.2 ms |
+| Apple M4 Pro, 2 threads | Same | 1 session | 5.0 / 6.6–6.9 ms |
+| 4-core CPU | Cortex-XS, first version | Throughput, naive batch 1 → scheduler, 8 clients | 160 → 184 req/s (1.15×) |
 | 4-core CPU | Cortex-S | Same | 27 → 32 req/s (1.16×) |
 | NVIDIA L4 | Cortex-XS and Cortex-S | Sessions served with p99 under 10 ms | pending |
 
@@ -330,12 +368,13 @@ because this ran on a CPU, and the L4 session will check the measurements behind
 <summary><b>GPU: custom Triton kernels</b></summary>
 <br>
 
-NVIDIA A10, against the baseline the model actually runs
+I wrote these for the first version of Cortex. The new one has no tokenizer or attention, so it uses
+none of them. NVIDIA A10, against the baseline the first version actually runs
 ([details](benchmarks/kernels/results.md)):
 
 | Kernel | Result at serving shapes | Used by model |
 |---|---|---|
-| Fused tokenizer | 0.64–0.79× (slower) at batch ≤ 4, 2.5–7.9× at batch ≥ 16 | opt-in |
+| Fused tokenizer | 0.64–0.79× (slower) at batch ≤ 4, 2.5–7.9× at batch ≥ 16 | opt-in, first version only |
 | Block-sparse cross-attention | 0.27–0.53× vs SDPA; 1.57× only at E=2048 / 25% density | no |
 | Fused RMSNorm + linear | 0.78–1.87×; model uses LayerNorm | no |
 
@@ -352,8 +391,9 @@ is a different card, those results will sit beside the A10 ones above and not re
 
 Per-channel ([details](benchmarks/quantization/results_causal_xs_l32l2_tok50.md)): weight-only
 0.7071 and W8A8 0.7072 against bf16 0.7067 for the trial-aligned Cortex-XS, in 3.7 MB instead of
-9.8 MB fp32. I have not repeated this on the sliding-window checkpoint. The default forward pass
-still dequantizes, so it is no faster. A real INT8 GEMM is available as an opt-in, and its GPU
+9.8 MB fp32. All of this is the first version of Cortex. I have not repeated the accuracy check on the
+new one, where only the linear layers convert and the GRU layers stay in fp32. The default forward
+pass still dequantizes, so it is no faster. A real INT8 GEMM is available as an opt-in, and its GPU
 speed will be measured in the L4 session.
 
 </details>
@@ -364,7 +404,7 @@ speed will be measured in the L4 session.
 
 ```
 cortex/
-  models/        tokenizer, perceiver, cortex (XS/S/M)
+  models/        rate path, recurrent and attention blocks, tokenizer, cortex (XS/S/M)
   kernels/       Triton kernels + benchmarks
   quantization/  per-channel INT8 (weight-only and W8A8)
   training/      FSDP2 loop, eval, sharded checkpointing, baselines
@@ -389,7 +429,7 @@ docs/            writeup, runbook, SLOs
 | **95% interval (CI)** | The range a result stays in when the test reaches are redrawn at random. If it excludes 0, I call the difference real |
 | **Parameters** | The numbers a model learns during training. More parameters means a bigger model |
 | **Token** | One entry in the model's input: which cell, when, how many spikes |
-| **Latents** | The model's fixed set of summary slots |
+| **GRU** | A network that reads a signal step by step and keeps a running memory |
 | **Seed** | The random starting point of a training run |
 | **Millisecond (ms)** | One thousandth of a second |
 | **p50 / p99** | Half of all answers are faster than p50; 99 out of 100 are faster than p99 |

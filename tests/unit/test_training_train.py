@@ -429,6 +429,34 @@ def test_behavior_mask_drops_unlabelled_windows_from_the_loss() -> None:
     assert loss.item() < 100  # the 1e6 target of the unlabelled window is ignored
 
 
+def test_step_targets_train_every_labelled_step_and_no_other() -> None:
+    config = CORTEX_XS.model_copy(
+        update={
+            "rate_path": "only",
+            "max_time_bins": 6,
+            "causal": True,
+            "last_step_readout": True,
+            "num_layers": 1,
+        }
+    )
+    model = CortexModel(config)
+    batch = _synthetic_batch()
+    batch["time_bins"] = batch["time_bins"] % 6
+    b = len(batch["behavior"])
+    batch["step_behavior"] = torch.randn(b, 6, 2)
+    batch["step_mask"] = torch.rand(b, 6) > 0.4
+    kwargs = {"behavior_weight": 1.0, "masked_spike_weight": 0.0}
+    loss, _ = compute_loss(model, batch, **kwargs)
+    out = model(
+        *(batch[k] for k in ("neuron_ids", "time_bins", "values", "batch_indices")), steps=True
+    )
+    keep = batch["step_mask"]
+    want = (out["behavior_steps"] - batch["step_behavior"])[keep].pow(2).mean()
+    torch.testing.assert_close(loss, want)
+    batch["step_behavior"][~keep] = 1e6  # an unlabelled step carries no loss
+    torch.testing.assert_close(compute_loss(model, batch, **kwargs)[0], loss)
+
+
 def test_masked_spike_pretraining_step_reduces_loss() -> None:
     torch.manual_seed(0)
     config = CORTEX_XS.model_copy(update={"use_masked_spike_head": True, "num_layers": 1})

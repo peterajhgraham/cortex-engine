@@ -8,28 +8,33 @@ pending, on an NVIDIA L4
 
 ## Latency at a live pace
 
-2026-12-25, Apple M4 Pro laptop, CPU only, 2 threads for the server, the shipped Cortex-XS
-(2.44 M, seed 0 of the 5 ms-stride sliding recipe). Report:
-[`cpu/latency_xs.md`](cpu/latency_xs.md).
+2026-12-26, Apple M4 Pro laptop, CPU only, 2 threads for the server, Cortex (2.90 M, seed 0
+of `make train-cortex`). Report: [`cpu/latency_xs_rate_path.md`](cpu/latency_xs_rate_path.md).
 
-**18 people at once with 99 of 100 answers inside 10 ms**, on each of three freshly started
-servers, also when all 18 requests land at the same instant.
+**20 people at once with 99 of 100 answers inside 10 ms**, on each of three freshly started
+servers, also when all 20 requests land at the same instant.
 
 | People | Requests arrive | p50 ms | p99 ms, three servers | Inside 10 ms |
 |---|---|---|---|---|
-| 1 | independently | 4.8 | 6.2, 6.5, 6.8 | on 3 of 3 |
-| 18 | independently | 5.4–5.5 | 7.7, 7.8, 8.2 | on 3 of 3 |
-| 18 | at the same instant | 8.4–8.5 | 9.3, 9.4, 9.4 | on 3 of 3 |
-| 19 | independently | 5.9–6.2 | 8.7, 8.8, 17.0 | on 2 of 3 |
+| 1 | independently | 5.0 | 6.6, 6.7, 6.9 | on 3 of 3 |
+| 20 | independently | 5.4–5.6 | 7.7, 7.8, 7.9 | on 3 of 3 |
+| 20 | at the same instant | 8.7 | 9.1, 9.2, 9.2 | on 3 of 3 |
+| 21 | independently | 5.7–5.9 | 8.4, 10.1, 21.2 | on 1 of 3 |
 
-All 400,053 requests were answered, and no answer differed from the same model run offline.
+Every request was answered, and every answer matched the same model run offline to within 0.001.
 
-One person alone is slower than four (p50 4.8 against 1.3–1.8 ms). The likely reason is that
-the processor idles between requests and takes time to speed up again, as in
+**The first version of Cortex** (2.44 M, seed 0 of `make train-sliding`) held 18 people in the
+same test on 2026-12-25 ([report](cpu/latency_xs.md)). Rerun on 2026-12-26, right before the
+table above and with 30,000 answers per row instead of 100,000, it held 19, although not when
+all 19 landed at the same instant ([report](cpu/latency_xs_rerun.md)). The two are about equally
+fast: the first version alone moved by one person between days, so these runs cannot say that
+the new model holds more.
+
+One person alone is slower than four (p50 4.8 against 1.3–1.8 ms with the first version). The
+likely reason is that the processor idles between requests and takes time to speed up again, as in
 [in-server worker time](#batch-timeout-5-ms-vs-0) below. This is a laptop with a desktop
 session running, so short interruptions are part of these numbers: one person's single worst
-answer took 211 ms. An earlier run, in which all three servers saw the same arrival pattern,
-gave 19 people, and the harness now varies the pattern.
+answer took 56 ms here and 211 ms on 2026-12-25.
 
 **Method.** Each person holds one `/stream` connection and sends the last 600 ms of real
 MC_Maze val spikes every 10 ms, on a clock that never waits for the server. An answer is timed
@@ -37,7 +42,7 @@ from when its request was due, so a stall counts against every request it delays
 generator is a separate process and a run is marked invalid if it falls behind its own clock.
 The time covers JSON, validation, queueing, batching and the model, and leaves out recording
 hardware, network and display. The search used 15-second probes; the table is 100,000 answers
-per row. Replaying a recording shows speed, not better control.
+per row, and the three servers see different arrival patterns. Replaying a recording shows speed, not better control.
 
 ### What the paced test found
 
@@ -51,7 +56,7 @@ stopped asking. At a live pace two costs showed up, both now fixed:
 - **One object per spike.** Each request built a Pydantic object per event and turned it back
   into a dictionary. Requests are now validated straight from the JSON.
 
-Both fixes together, same test, same machine, three fresh servers each, 36,000 answers per row
+Both fixes together, first version of Cortex, same machine, three fresh servers each, 36,000 answers per row
 ([before](cpu/latency_before_fixes.md), [after](cpu/latency_after_fixes.md)):
 
 | People | p99 before, ms | p99 after, ms |

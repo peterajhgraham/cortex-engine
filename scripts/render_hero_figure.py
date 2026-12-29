@@ -1,8 +1,8 @@
 """Render the README hero figure from the per-bin eval JSON.
 
-Every number is read from benchmarks/training/tuned_transformer_val.json (written
-by `make eval-tuned-transformer`), so re-running that eval and then this script
-keeps the figure true to the data.
+Every number is read from benchmarks/training/rate_path_val.json (written by
+`make eval-cortex`), so re-running that eval and then this script keeps the
+figure true to the data.
 
     make figures
 
@@ -27,17 +27,19 @@ import numpy as np
 from matplotlib.ticker import MaxNLocator
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_JSON = ROOT / "benchmarks" / "training" / "tuned_transformer_val.json"
+DEFAULT_JSON = ROOT / "benchmarks" / "training" / "rate_path_val.json"
 DEFAULT_OUT = ROOT / "docs" / "figures" / "hero_r2.png"
 
-# The sliding recipe (`make train-sliding`), then the baselines it is compared with.
-CORTEX = "Cortex, 5 ms train stride (2.44 M)"
-BASELINES = ("GRU", "Transformer, tuned")
+# Cortex (`make train-cortex`), then the models it is compared with.
+CORTEX = "Cortex, rate path (2.90 M)"
+FIRST_CORTEX = "Cortex, 5 ms train stride (2.44 M)"
+BASELINES = ("GRU", "Transformer, tuned", FIRST_CORTEX)
 WIENER = "Wiener, 12×50 ms history"
 LABELS = {
-    CORTEX: "Cortex-XS\n(2.4 M params)",
+    CORTEX: "Cortex\n(2.9 M params)",
     "GRU": "GRU\n(0.5 M params)",
     "Transformer, tuned": "Transformer\n(3.2 M params)",
+    FIRST_CORTEX: "Cortex, first version\n(2.4 M params)",
 }
 
 # Reference categorical palette, slots 1-2 (validated adjacent pair).
@@ -54,7 +56,7 @@ def render(d: dict[str, Any], out: Path) -> None:
     rows = (CORTEX, *BASELINES)
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "svg.hashsalt": "0"})
     fig, (ax_r2, ax_diff) = plt.subplots(
-        1, 2, figsize=(10, 3.9), dpi=150, sharey=True, gridspec_kw={"width_ratios": [3, 2]}
+        1, 2, figsize=(10, 4.4), dpi=150, sharey=True, gridspec_kw={"width_ratios": [3, 2]}
     )
     fig.patch.set_facecolor("white")
     y = {name: i for i, name in enumerate(reversed(rows))}
