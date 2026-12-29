@@ -1501,6 +1501,158 @@ Whole-trial holdout R², Apple M4 Pro, torch 2.16.0, one thread per fit. Raw num
   (units, search, augmentation, weighted loss) were not tested.
 - The Transformer was not trained on 5 ms bins, so this does not show that it would cope with them. The 5 ms GRU keeps
   settings chosen on 50 ms bins, and with more tuning it might lose less.
+## A GRU of Cortex's size (2026-12-28)
+
+Does C2's lead over the GRU come from its design, or from its size (2.90 M parameters against
+0.50 M) and its training recipe? Script: `scripts/size_matched_gru.py`.
+
+**Conclusion.** From size and training. A plain three-layer GRU with C2's parameter count, trained on C2's sample budget,
+scores 0.913 sliding and 0.918 per-bin on val against C2's 0.914 and 0.918. C2 − GRU is +0.0005 [−0.0026, +0.0037] sliding and
++0.0007 [−0.0023, +0.0036] per-bin. On MC_Maze_Large the two cannot be told apart either. C2's lead over the committed GRU is real,
+but a plain GRU of its size gets the same lead.
+
+The rules come next as they were written before the first fit, then the results.
+
+### Question, arms and rules (written 2026-12-28 20:01 EST, before any fit)
+
+**What this can show.** C2's rate path is a linear map of each bin's count vector plus a position
+vector. That is the plain GRU's input layer, computed from events. A GRU given every extra of C2
+is therefore almost the same network, and a tie there is expected and says little about size.
+The informative arm is a plain stack of C2's size.
+
+**Arms.** All read binned counts (12 bins of 50 ms), like the committed GRU (G0), and all run forward
+in time only. All use C2's recipe unless an arm says otherwise: AdamW (weight decay 0.01, betas 0.9 and 0.95),
+batch 128, 12,000 steps (1.536 M samples), 5 ms train stride, 100 warmup steps, cosine to 0, gradient
+clip 1.0, 24 holdout evals, lr 3e-4, dropout 0.1, a loss at all 12 steps.
+
+| Arm | Network | Params on MC_Maze | Search |
+|---|---|---|---|
+| `big` | plain stacked GRU, dropout between layers, linear readout; no residuals, LayerNorm or MLP | 2.89 M (C2: 2.90 M) | 16 settings, below |
+| `small` | the same with hidden 214, 2 layers | 0.50 M (G0: 0.50 M) | none |
+| `blocks` | a linear layer, C2's three residual GRU+MLP blocks (width 256), LayerNorm, linear readout; no position vector | 2.80 M | none |
+
+`small` is not G0's own network. G0 is bidirectional, so a loss at every step would let a step read later
+bins of its window. `small` is a one-way GRU of the same size instead, so it differs from G0
+in direction and width as well as in recipe.
+
+**Search for `big`**, seed 0, on the Apple GPU (MPS), at most 16 settings in two rounds:
+- Round 1, 12 settings, dropout 0.1: 2, 3 or 4 layers (hidden 544, 425, 361) × lr 3e-4 or 1e-3 × a loss at
+  the last step or at all 12.
+- Round 2, 4 settings: the four best of round 1 with dropout 0.3.
+- The two best of the 16 are trained on CPU, seeds 0, 1 and 2, 3 threads per fit. The better three-seed mean is `big`.
+
+`small` and `blocks` are trained on CPU the same way.
+
+**Selection** uses the whole-trial holdout R² only; the per-bin one is logged. Seed s trains and is
+scored on holdout draw s. C2 and G0 are the committed models and are not retrained.
+
+**Second recording.** The chosen `big`, frozen (same width, lr, dropout and loss), is trained from scratch on
+MC_Maze_Large, seeds 0, 1 and 2, before any val score is read. C2, the GRU and the GRU with 1.536 M samples are
+the fits already scored in "A second recording".
+
+**Val** is read once, by one command, after every fit above and after the choice of `big` is written here.
+Both protocols, both recordings, paired 95% intervals over 2,000 resamples of whole val trials: C2 minus each arm, and
+each arm minus G0.
+
+**Reading, fixed now.**
+- If the interval of C2 − `big` on MC_Maze contains 0 in either protocol, or `big` is ahead, C2's lead is explained by size
+  and training, and the README must say so.
+- If C2 is ahead with an interval that excludes 0 in both, size and recipe do not explain all of the lead.
+  `big` − G0 then says how much they do explain.
+- `small` − G0 is the effect of the recipe (with the change of direction). C2 − `blocks` is expected to contain 0.
+- MC_Maze_Large is reported beside it. If C2 − `big` contains 0 there, the README may not claim a lead over a GRU of
+  equal size on both recordings.
+
+### Screens and the finalists (written 2026-12-28 21:19 EST, before any finalist was trained on CPU)
+
+Seed-0 holdout, MPS (Apple M4 Pro), torch 2.16.0. C2 seed 0 scores 0.9083 on this holdout, G0 0.9010.
+
+| Layers × hidden | lr | Loss | Dropout | Round | Whole-trial R² | Per-bin (logged) | Selected step |
+|---|---|---|---|---|---|---|---|
+| 3 × 425 | 1e-3 | last step | 0.1 | 1 | 0.9143 | 0.9187 | 12,000 |
+| 2 × 544 | 1e-3 | last step | 0.1 | 1 | 0.9120 | 0.9175 | 11,500 |
+| 3 × 425 | 1e-3 | all 12 steps | 0.3 | 2 | 0.9114 | 0.9160 | 12,000 |
+| 4 × 361 | 1e-3 | last step | 0.1 | 1 | 0.9113 | 0.9166 | 10,000 |
+| 3 × 425 | 1e-3 | last step | 0.3 | 2 | 0.9109 | 0.9163 | 12,000 |
+| 2 × 544 | 1e-3 | last step | 0.3 | 2 | 0.9108 | 0.9168 | 11,000 |
+| 3 × 425 | 1e-3 | all 12 steps | 0.1 | 1 | 0.9101 | 0.9147 | 9,000 |
+| 4 × 361 | 1e-3 | last step | 0.3 | 2 | 0.9081 | 0.9144 | 12,000 |
+| 4 × 361 | 1e-3 | all 12 steps | 0.1 | 1 | 0.9068 | 0.9117 | 8,000 |
+| 4 × 361 | 3e-4 | all 12 steps | 0.1 | 1 | 0.9061 | 0.9093 | 9,500 |
+| 3 × 425 | 3e-4 | all 12 steps | 0.1 | 1 | 0.9039 | 0.9089 | 10,500 |
+| 3 × 425 | 3e-4 | last step | 0.1 | 1 | 0.9023 | 0.9067 | 10,500 |
+| 2 × 544 | 1e-3 | all 12 steps | 0.1 | 1 | 0.9016 | 0.9075 | 2,000 |
+| 4 × 361 | 3e-4 | last step | 0.1 | 1 | 0.9010 | 0.9035 | 12,000 |
+| 2 × 544 | 3e-4 | all 12 steps | 0.1 | 1 | 0.8994 | 0.9050 | 4,000 |
+| 2 × 544 | 3e-4 | last step | 0.1 | 1 | 0.8994 | 0.9044 | 10,500 |
+
+lr 1e-3 beats 3e-4 at every depth and loss. At lr 1e-3 and dropout 0.1 a loss at the last step beats one at all
+12 steps, the choice C2 uses. Dropout 0.3 helps one of its four settings. The two best, 3 × 425 and 2 × 544, both at lr 1e-3 with a last-step
+loss and dropout 0.1, go to CPU on seeds 0, 1 and 2.
+
+### Three seeds and the choice of `big` (written 2026-12-28 22:31 EST, before any fit on MC_Maze_Large and before val was read)
+
+Whole-trial holdout R², CPU (Apple M4 Pro), 3 threads per fit, torch 2.16.0. Holdouts are paired by seed. Raw numbers, with every
+screen and eval curve: [`size_matched_gru_holdout.json`](size_matched_gru_holdout.json).
+
+| Model | Params | Seeds 0, 1, 2 | Mean | C2 − model [95% CI] | Model − G0 [95% CI] | Per-bin (logged) | Selected step of 12,000 |
+|---|---|---|---|---|---|---|---|
+| C2 (committed) | 2.90 M | 0.9083, 0.9107, 0.9123 | 0.9104 | — | +0.0093 [+0.0040, +0.0144] | 0.9152 | — |
+| G0 (committed) | 0.50 M | 0.9010, 0.9012, 0.9011 | 0.9011 | +0.0093 [+0.0040, +0.0144] | — | 0.9054 | — |
+| **3 × 425 (`big`)** | 2.89 M | 0.9131, 0.9133, 0.9178 | 0.9147 | −0.0043 [−0.0088, −0.0001] | +0.0136 [+0.0090, +0.0183] | 0.9185 | 10,500, 9,000, 10,000 |
+| 2 × 544 | 2.89 M | 0.9093, 0.9126, 0.9166 | 0.9128 | −0.0024 [−0.0073, +0.0019] | +0.0117 [+0.0073, +0.0164] | 0.9174 | 10,000, 10,500, 11,000 |
+| `small` | 0.50 M | 0.8961, 0.9051, 0.9054 | 0.9022 | +0.0082 [+0.0044, +0.0121] | +0.0011 [−0.0037, +0.0059] | 0.9067 | 5,000, 12,000, 7,000 |
+| `blocks` | 2.80 M | 0.9022, 0.9099, 0.9087 | 0.9070 | +0.0035 [−0.0004, +0.0074] | +0.0059 [−0.0001, +0.0113] | 0.9113 | 10,500, 10,500, 9,000 |
+
+**`big` is the 3 × 425 stack** (lr 1e-3, loss at the last step, dropout 0.1), the better three-seed mean. It is
+trained next on MC_Maze_Large with these settings. Then val is read once.
+
+### Val on both recordings (read once, 2026-12-28 22:53 EST)
+
+Mean of 3 seeds, Apple M4 Pro CPU, 3 threads, torch 2.16.0, 2,000 resamples of whole val trials. The committed C2 and GRU rows
+reproduced their committed val scores to 1e-5. Raw numbers: [`size_matched_gru_val.json`](../size_matched_gru_val.json).
+
+MC_Maze, 574 trials:
+
+| Model | Params | Sliding (seeds 0, 1, 2) | Per-bin (seeds) | C2 − model, sliding | C2 − model, per-bin | Model − G0, sliding | Model − G0, per-bin |
+|---|---|---|---|---|---|---|---|
+| Cortex C2 | 2.90 M | 0.914 (0.9136, 0.9130, 0.9141) | 0.918 (0.9185, 0.9177, 0.9189) | — | — | +0.015 [+0.011, +0.019] | +0.015 [+0.011, +0.019] |
+| **Plain GRU, 3 × 425 (`big`)** | 2.89 M | 0.913 (0.9124, 0.9140, 0.9128) | 0.918 (0.9182, 0.9180, 0.9168) | +0.000 [−0.003, +0.004] | +0.001 [−0.002, +0.004] | +0.014 [+0.011, +0.017] | +0.014 [+0.011, +0.017] |
+| GRU with C2's blocks (`blocks`) | 2.80 M | 0.914 (0.9146, 0.9134, 0.9145) | 0.917 (0.9176, 0.9171, 0.9178) | −0.001 [−0.003, +0.002] | +0.001 [−0.001, +0.003] | +0.015 [+0.011, +0.019] | +0.014 [+0.011, +0.018] |
+| One-way GRU, 2 × 214, C2's recipe (`small`) | 0.50 M | 0.907 (0.9060, 0.9064, 0.9084) | 0.912 (0.9122, 0.9116, 0.9130) | +0.007 [+0.004, +0.010] | +0.006 [+0.004, +0.009] | +0.008 [+0.004, +0.012] | +0.009 [+0.005, +0.012] |
+| GRU, committed (G0) | 0.50 M | 0.899 (0.8972, 0.9022, 0.8975) | 0.903 (0.9021, 0.9055, 0.9027) | +0.015 [+0.011, +0.019] | +0.015 [+0.011, +0.019] | — | — |
+
+MC_Maze_Large, 125 trials:
+
+| Model | Params | Sliding (seeds 0, 1, 2) | Per-bin (seeds) | C2 − model, sliding | C2 − model, per-bin | Model − GRU-long, sliding | Model − GRU-long, per-bin |
+|---|---|---|---|---|---|---|---|
+| Cortex C2 | 2.90 M | 0.909 (0.9049, 0.9166, 0.9060) | 0.909 (0.9047, 0.9167, 0.9065) | — | — | +0.010 [+0.001, +0.020] | +0.009 [+0.002, +0.018] |
+| **Plain GRU, 3 × 425 (`big`)** | 2.87 M | 0.912 (0.9132, 0.9105, 0.9111) | 0.908 (0.9095, 0.9047, 0.9092) | −0.002 [−0.011, +0.007] | +0.001 [−0.009, +0.013] | +0.012 [+0.002, +0.023] | +0.008 [−0.003, +0.018] |
+| GRU, 1.536 M samples | 0.49 M | 0.899 (0.8964, 0.9031, 0.8982) | 0.900 (0.8998, 0.9041, 0.8960) | +0.010 [+0.001, +0.020] | +0.009 [+0.002, +0.018] | — | — |
+| GRU, committed recipe | 0.49 M | 0.881 (0.8802, 0.8820, 0.8797) | 0.882 (0.8810, 0.8827, 0.8823) | +0.028 [+0.018, +0.041] | +0.027 [+0.017, +0.039] | — | — |
+
+**By the registered reading, size and training explain C2's lead over the GRU.** C2 − `big` contains 0 in both protocols
+on both recordings.
+
+- On MC_Maze the interval is about ±0.003, so a real difference from the plain stack, either way, is unlikely to be larger than
+  0.004. On Large it is about ±0.01, which only rules out a large one.
+- A plain stack reaches C2's score without residual connections, LayerNorm, an MLP or a position vector. C2 − `blocks` also contains
+  0, as expected of nearly the same network.
+- Both parts matter. A one-way GRU of G0's size on C2's recipe already gains +0.008 over G0. The searched stack of
+  C2's size adds about 0.006 more (0.9069 to 0.9131, no interval computed for this pair). That step also changes lr, loss and depth, so it is
+  not size alone.
+
+### Limits
+
+- `big` had 16 settings and C2 had 24. C2's three-block design was never tried at lr 1e-3, which was the better value for the plain stack at
+  every depth, so this does not show the best score C2's design can reach.
+- The two finalists were picked on seed 0's holdout, and the holdout put `big` ahead of C2 (−0.0043 [−0.0088, −0.0001]). Val
+  does not confirm that, so `big` is level with C2, not better.
+- `small` differs from G0 in direction and width as well as in recipe.
+- C2 caps a neuron's count at 7 spikes per 50 ms bin and the GRUs do not.
+- The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and task.
+
+Reproduce with the commands at the top of `scripts/size_matched_gru.py`; `score` refuses to run twice into the same file.
 
 ## Selected recipe (since 2026-12-14: e20)
 

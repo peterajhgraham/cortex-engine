@@ -5,7 +5,8 @@ model is scored on (NLBDataset sliding windows or TrialAlignedDataset trials),
 as dense spike counts (dense_windows), so their R² values are directly
 comparable. CausalGRU is a unidirectional GRU with a readout at every step,
 trained on windows (through LastStep) or on streaming segments with a loss at
-every step (StreamingSegments, fit_steps_on_holdout).
+every step (StreamingSegments, fit_steps_on_holdout). BlockGRU is the same with
+Cortex's residual GRU+MLP blocks.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from torch.optim.lr_scheduler import LRScheduler
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from cortex.data.nlb import SessionData, rebin, training_segments
+from cortex.models.config import CORTEX_XS
+from cortex.models.perceiver import RecurrentBlock
 from cortex.training.eval import r2_score
 from cortex.utils.logging import get_logger
 
@@ -223,14 +226,36 @@ class GRUDecoder(nn.Module):
 class CausalGRU(nn.Module):
     """Unidirectional GRU with a readout at every step: output g sees inputs <= g."""
 
-    def __init__(self, n_neurons: int, hidden: int = 128, layers: int = 2) -> None:
+    def __init__(
+        self, n_neurons: int, hidden: int = 128, layers: int = 2, dropout: float = 0.1
+    ) -> None:
         super().__init__()
-        self.gru = nn.GRU(n_neurons, hidden, layers, batch_first=True, dropout=0.1)
+        self.gru = nn.GRU(n_neurons, hidden, layers, batch_first=True, dropout=dropout)
         self.head = nn.Linear(hidden, 2)
 
     def forward(self, x: Tensor) -> Tensor:
         """(B, T, N) -> (B, T, 2)"""
         out: Tensor = self.head(self.gru(x)[0])
+        return out
+
+
+class BlockGRU(nn.Module):
+    """Cortex's residual GRU+MLP blocks on binned counts: a linear input layer, the blocks,
+    a LayerNorm and a readout at every step. Output g sees inputs <= g."""
+
+    def __init__(
+        self, n_neurons: int, hidden: int = 256, layers: int = 3, dropout: float = 0.1
+    ) -> None:
+        super().__init__()
+        config = CORTEX_XS.model_copy(update={"latent_dim": hidden, "dropout": dropout})
+        self.input_proj = nn.Linear(n_neurons, hidden)
+        self.blocks = nn.Sequential(*(RecurrentBlock(config) for _ in range(layers)))
+        self.norm = nn.LayerNorm(hidden)
+        self.head = nn.Linear(hidden, 2)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """(B, T, N) -> (B, T, 2)"""
+        out: Tensor = self.head(self.norm(self.blocks(self.input_proj(x))))
         return out
 
 
@@ -572,6 +597,7 @@ def fit_steps_on_holdout(
     weight_decay: float = 0.01,
     grad_clip: float | None = None,
     make_scheduler: Callable[[torch.optim.Optimizer], LRScheduler] | None = None,
+    betas: tuple[float, float] = (0.9, 0.999),
 ) -> tuple[M, int, float, list[float]]:
     """AdamW on MSE for `steps` optimizer steps (masked to the scored targets
     when the batch has a mask), calling `score` every `eval_every` steps and at
@@ -582,9 +608,10 @@ def fit_steps_on_holdout(
     per-step schedule around `lr`.
 
     The step-count analogue of fit_on_holdout, for budgets set in samples or
-    compute rather than epochs. CPU only.
+    compute rather than epochs. Trains where the model is: `next_batch` and `score`
+    must use the same device.
     """
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay, betas=betas)
     scheduler = make_scheduler(opt) if make_scheduler else None
     best: tuple[float, int, dict[str, Tensor]] = (float("-inf"), 0, {})
     curve: list[float] = []

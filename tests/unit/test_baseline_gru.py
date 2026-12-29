@@ -12,6 +12,7 @@ import torch
 
 from cortex.data.nlb import NLBDataset, SessionData
 from cortex.training.baselines import (
+    BlockGRU,
     CausalGRU,
     GRUDecoder,
     LastStep,
@@ -215,3 +216,15 @@ def test_fit_on_holdout_returns_the_best_holdout_epoch(monkeypatch: pytest.Monke
     assert (epoch, r2) == (2, 0.6)
     for k, v in out.state_dict().items():
         assert torch.equal(v, states[1][k]), k
+
+
+def test_block_gru_step_outputs_ignore_later_inputs() -> None:
+    torch.manual_seed(0)
+    model = BlockGRU(6, hidden=8, layers=2).eval()
+    x = torch.poisson(torch.full((3, 10, 6), 0.5))
+    later = x.clone()
+    later[:, 5:] += 1
+    with torch.no_grad():
+        a, b = model(x), model(later)
+    torch.testing.assert_close(a[:, :5], b[:, :5])
+    assert not torch.allclose(a[:, 5:], b[:, 5:])
