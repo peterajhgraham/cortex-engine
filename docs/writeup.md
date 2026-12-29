@@ -40,14 +40,15 @@ review and re-measurement found that each of those numbers measured the wrong th
   after another. What survives is a rough figure: about 3.9 ms per serial batch-1 request
   on the A10, warm-up and host overhead included.
 
-INT8 held up: within 0.1% R² of bf16 on every checkpoint tested (four reports). The review also found and fixed
+INT8 held up: within 0.1% R² of bf16 on every checkpoint tested (five reports). The review also found and fixed
 real bugs: a WebSocket endpoint that had never worked, an input that could
 device-assert the GPU, a checkpoint typo that silently served random weights, and a
 distributed checkpoint save that would have deadlocked. A refactor in 2026-11 cut the
 package from 6,262 to 4,590 lines and reproduced every result bit for bit.
 
-Cortex trailed the GRU until I gave it what the GRU has. [Section 4](#what-finally-beat-the-gru)
-has that result: 0.918 against 0.903 at every 5 ms bin, with no attention left in the model.
+Cortex trailed a 0.5 M-parameter GRU until I gave it what the GRU has. [Section 4](#how-cortex-caught-up-with-the-gru)
+has that result: 0.918 against 0.903 at every 5 ms bin, with no attention left in the model. A plain
+GRU of the same size then scored 0.918 too, so the lead did not depend on my design.
 
 The lesson I'd put first: **give the baseline the same tuning effort as the model,
 and make every benchmark prove it measures the path it claims to.**
@@ -78,7 +79,7 @@ which of those ideas actually pay off here.
 ## 2. Architecture
 
 **Model.** This is the first version of Cortex, the one most of this post is about. Its replacement
-is in [section 4](#what-finally-beat-the-gru), and the serving stack runs both.
+is in [section 4](#how-cortex-caught-up-with-the-gru), and the serving stack runs both.
 Each spike event is a triplet (neuron_id, time_bin, value). The
 tokenizer sums three learned embeddings, one per field, the factorisation POYO
 uses. A cross-attention layer compresses the variable-length token sequence into
@@ -254,7 +255,7 @@ neither pretraining nor an auxiliary loss improves decoding on one 137-neuron
 session. An XS run takes 12–19 minutes on a 4-core CPU (Cortex-S: 2 h 13 min);
 none of it needed a GPU.
 
-### What finally beat the GRU
+### How Cortex caught up with the GRU
 
 I expected the cross-attention to be the problem. Softmax weights sum to 1 however many
 spikes there are, so I thought the latents lost the spike counts. A linear probe said that was
@@ -271,20 +272,33 @@ without recurrence stayed level with the tuned Transformer.
 | Model, 3 seeds, val | Sliding | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|
 | **Cortex** (2.9 M) | **0.914** | **0.918** | — |
-| GRU (0.5 M) | 0.899 | 0.903 | +0.015 [+0.011, +0.019] |
+| GRU, plain, same size (2.9 M) | 0.913 | **0.918** | +0.001 [−0.002, +0.004] |
+| GRU, small (0.5 M) | 0.899 | 0.903 | +0.015 [+0.011, +0.019] |
 | Transformer, tuned (3.2 M) | 0.895 | 0.900 | +0.018 [+0.015, +0.022] |
 | Cortex, first version (2.4 M) | 0.892 | 0.897 | +0.021 [+0.017, +0.025] |
 
-The lead held on a second recording that no setting was chosen on (0.909 against 0.900 for a
-GRU with the same number of training samples, +0.009 [+0.002, +0.018]). It also held after a review
+The lead over the small GRU held on a second recording that no setting was chosen on (0.909 against
+0.900 for that GRU with the same number of training samples, +0.009 [+0.002, +0.018]). It also held after a review
 found that rounding trial edges had let 0.009% of the training spikes come from val trials, and I
 retrained both without them (0.919 against 0.907, or 0.903 with the GRU's own recipe).
 
-Three things limit the claim. The winning model is a deeper GRU with residual blocks, so this is
-not a win for the Perceiver. Cortex had about 41 settings against 17 for the GRU. And I
-never gave a plain GRU the same depth, width and extras together, so I don't know how much of the lead
-is design and how much is size. What Cortex keeps from the first version is its input: any set of
-up to 512 neurons, as events.
+The winning model is a deeper GRU with residual blocks, so this is not a win for the Perceiver. It is
+not a win for the new design either. I gave a plain three-layer GRU the same 2.9 M parameters and the
+same number of training samples, tried 16 settings on the holdout, and it scored the same on both
+recordings ([log](../benchmarks/training/experiments/README.md#a-gru-of-cortexs-size-2026-12-28)).
+The 0.5 M GRU was the wrong opponent, and I only found that out by building the right one. What
+Cortex keeps over a plain GRU is its input: any set of up to 512 neurons, as events.
+
+Two more tests put the lead over the small GRU in proportion. With electrodes silenced at random and
+nothing retrained, it holds to 20% silent, is gone at 30%, and at 50% Cortex is behind, 0.475 against 0.527
+([report](../benchmarks/training/lost_electrodes.md)). And behind the same server the small GRU holds
+36 people inside 10 ms where Cortex holds 20.
+
+**POYO's opposite order.** POYO reports a transformer at 0.947 and a GRU at 0.889 on this recording.
+Its GRU reads 5 ms bins. On 5 ms bins my GRU drops from 0.901 to 0.876 on the holdout, 0.021 behind my
+tuned Transformer on 50 ms bins, which is enough to turn the order around. Its transformer also sees spikes
+from after each target. I gave 400 ms of those to both of mine, and the GRU stayed ahead as long as it was read at
+the target's step ([log](../benchmarks/training/experiments/README.md#why-poyo-finds-the-opposite-order-2026-12-28-cpu)).
 
 ---
 
@@ -401,10 +415,15 @@ in 3.7 MB of weights instead of 9.8 MB fp32; Cortex-S goes from 49.6 MB in bf16 
 [selected Cortex-XS](../benchmarks/quantization/results_causal_xs_l32l2_tok50.md),
 [4.83 M Cortex-XS](../benchmarks/quantization/results_causal_xs_tok50.md).
 
+The Cortex that replaced these models keeps its score too: 0.9134 to 0.9136 on sliding windows in INT8
+against 0.9137 in bf16 ([table](../benchmarks/quantization/results_rate_path.md)). Only its linear layers
+convert, which hold 54% of the parameters. The GRU layers stay in fp32, so it shrinks from 11.6 MB
+to 6.9 MB and no further.
+
 W8A8 mode simulates the numerics of a true INT8 GEMM, which finally makes the
-calibration do something. Both modes are far inside the "< 1% R² loss" goal. The
-honest caveat: weights are dequantized in every forward pass, so this saves storage, not time
-or peak memory. A real INT8 GEMM is what would turn it into speed.
+calibration do something. Both modes are far inside the "< 1% R² loss" goal. By default the
+weights are dequantized in every forward pass, which saves storage and neither time nor peak memory. A
+real INT8 GEMM is there as an opt-in and keeps the score. Whether it is faster is for the L4 session.
 
 ---
 
@@ -493,14 +512,14 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal, every 5 ms bin | Cortex 0.918 > GRU 0.903 > tuned Transformer 0.900 ≈ first Cortex 0.897 > Wiener 0.697 | measured |
+| Decoding, causal, every 5 ms bin | Cortex 0.918 ≈ plain GRU of its size 0.918 > small GRU 0.903 > tuned Transformer 0.900 ≈ first Cortex 0.897 > Wiener 0.697 > Kalman 0.612 | measured |
 | Decoding, causal, one target per trial, 50 ms bins (first version of Cortex) | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 (4.8 M) ≈ 0.702 (2.4 M, selected) > Wiener 0.671 > Cortex-S 0.631 | measured |
 | Decoding, causal, 5 ms bins | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |
 | Profiling fix | `pack_events` 13.6 → 7.8 ms; forward 133.2 → 129.0 ms (MPS) | measured |
 | Kernels vs production baseline | tokenizer wins only at batch ≥ 16; sparse attention loses to SDPA; RMSNorm kernel not applicable | measured (A10) |
-| INT8 | ≤ 0.1% R² change vs bf16 on all four checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
-| Serving | Cortex: 20 people at once with p99 ≤ 10 ms on a laptop CPU, live pace; GPU capacity pending (NVIDIA L4) | measured / pending |
+| INT8 | ≤ 0.1% R² change vs bf16 on all five checkpoints; Cortex-S 27.8 MB vs 49.6 MB | measured |
+| Serving | Cortex: 20 people at once with p99 ≤ 10 ms on a laptop CPU, live pace (small GRU: 36); GPU capacity pending (NVIDIA L4) | measured / pending |
 | Tests | CPU suite incl. serving integration and 2-process checkpointing (`make test-fast`, run in CI) | passing |
 
 Every row links to a script and raw JSON in [`BENCHMARKS.md`](../BENCHMARKS.md).
@@ -516,7 +535,8 @@ zero, suspect the data first.
 
 **Give the baseline the same tuning effort.** A Wiener filter with no intercept
 and an arbitrary penalty is not a baseline, it's a foil. Cross-validating one
-hyperparameter moved it from 0.48 to 0.58, and adding timing features took it to 0.70.
+hyperparameter moved it from 0.48 to 0.58, and adding timing features took it to 0.70. Size counts
+as effort too: Cortex beat a GRU a sixth of its size, and tied with one of its own.
 
 **Check the input representation before the regulariser.** I reached for
 dropout and more targets because the curves looked like overfitting. The fix

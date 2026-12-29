@@ -8,7 +8,7 @@ its first fit: see Baseline.rules and benchmarks/training/experiments/README.md,
     python scripts/tune_baseline.py gru fit G0 --seed 0 --threads 10   # and seeds 1, 2
     python scripts/tune_baseline.py gru stage 1 --jobs 8   # then 2, 3; finished fits are skipped
     python scripts/tune_baseline.py gru report
-    python scripts/tune_baseline.py transformer export   # tuned checkpoints, if the rule passed
+    python scripts/tune_baseline.py transformer export   # checkpoints of its row in the results
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -274,11 +275,15 @@ def fit(
     sessions: list[SessionData],
     args: argparse.Namespace,
     seed: int,
+    view: Callable[[NLBDataset], NLBDataset] = lambda ds: ds,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Train one seed on its holdout draw: (JSON summary, weights and holdout predictions)."""
+    """Train one seed on its holdout draw: (JSON summary, weights and holdout predictions).
+
+    `view` changes the windows of every split (scripts/screen_poyo_order.py).
+    """
     factor = args.baseline_bin_ms // BIN_MS
-    train = split(sessions, args, "train", seed)
-    held = {s: split(sessions, args, "holdout", seed, s == "per_bin") for s in SETS}
+    train = view(split(sessions, args, "train", seed))
+    held = {s: view(split(sessions, args, "holdout", seed, s == "per_bin")) for s in SETS}
     loaders = {s: dense_loader(*dense_windows(d, factor), 256, False) for s, d in held.items()}
     if recipe.cortex_samples:
         steps = CORTEX_SAMPLES // recipe.batch_size
@@ -288,12 +293,12 @@ def fit(
         steps = args.max_epochs * eval_every
     if recipe.train_stride_ms != args.stride_ms:
         dense_args = argparse.Namespace(**{**vars(args), "stride_ms": recipe.train_stride_ms})
-        dense = split(sessions, dense_args, "train", seed)
+        dense = view(split(sessions, dense_args, "train", seed))
         np.testing.assert_array_equal(dense.behavior_std, train.behavior_std)
         train = dense
     t_cpu, t_wall = time.process_time(), time.time()
     torch.manual_seed(seed)
-    n_bins = args.window_ms // args.baseline_bin_ms
+    n_bins = len(train.window_counts(0)) // factor
     n_neurons = train.sessions[0].bin_counts.shape[1]
     model = MODELS[kind](**model_kwargs(kind, recipe, n_neurons, n_bins))
     batches = cycle(lazy_dense_loader(train, factor, recipe.batch_size))
@@ -542,12 +547,12 @@ def report_path(b: Baseline) -> Path:
 
 
 def export(b: Baseline, args: argparse.Namespace) -> None:
-    """Write the tuned arm's checkpoints, if it passed the rule (the Transformer's did:
-    eval_sliding_window's --transformer-checkpoint)."""
+    """Write the checkpoints behind this baseline's row in the results: the tuned arm if it
+    passed the rule (the Transformer's did: eval_sliding_window's --transformer-checkpoint),
+    otherwise the committed recipe (the GRU: scripts/serve_gru.py)."""
     res = json.loads((args.report or report_path(b)).read_text())
-    if not res[f"tuned_replaces_{b.base}"]:
-        raise SystemExit(f"{res['tuned']} did not pass the rule; nothing to score on val")
-    arm = res["tuned"]
+    passed = res[f"tuned_replaces_{b.base}"]
+    arm = res["tuned"] if passed else b.base
     recipe = Recipe(**res["arms"][arm]["recipe"])
     for f in res["arms"][arm]["fits"]:
         state = torch.load(paths(args, arm, f["seed"])[1])["state"]
@@ -563,7 +568,8 @@ def export(b: Baseline, args: argparse.Namespace) -> None:
             "selected_step": f["selected_step"],
             "steps": f["steps"],
         }
-        out = args.out_dir / f"{b.kind}_tuned_sliding_seed{f['seed']}_final.pt"
+        name = f"{b.kind}_tuned" if passed else b.kind
+        out = args.out_dir / f"{name}_sliding_seed{f['seed']}_final.pt"
         torch.save(ckpt, out)
         log.info("exported", path=str(out))
 
@@ -582,7 +588,7 @@ def main() -> None:
     report_p.add_argument(
         "--out", type=Path, help="default: experiments/tune_<baseline>_holdout.json"
     )
-    export_p = sub.add_parser("export", help="write the tuned arm's checkpoints")
+    export_p = sub.add_parser("export", help="write the checkpoints of its row in the results")
     export_p.add_argument("--report", type=Path, help="default: the report's default output")
     export_p.add_argument("--out-dir", type=Path, default=Path("benchmarks/training/sliding"))
     for q in (fit_p, stage_p, report_p, export_p):

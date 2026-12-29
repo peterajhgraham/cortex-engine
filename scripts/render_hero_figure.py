@@ -1,8 +1,9 @@
 """Render the README hero figure from the per-bin eval JSON.
 
 Every number is read from benchmarks/training/rate_path_val.json (written by
-`make eval-cortex`), so re-running that eval and then this script keeps the
-figure true to the data.
+`make eval-cortex`) and, for the GRU of Cortex's size, size_matched_gru_val.json
+(scripts/size_matched_gru.py), so re-running those evals and then this script
+keeps the figure true to the data. Both score the same trials with the same resamples.
 
     make figures
 
@@ -28,16 +29,19 @@ from matplotlib.ticker import MaxNLocator
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_JSON = ROOT / "benchmarks" / "training" / "rate_path_val.json"
+SIZE_JSON = ROOT / "benchmarks" / "training" / "size_matched_gru_val.json"
 DEFAULT_OUT = ROOT / "docs" / "figures" / "hero_r2.png"
 
 # Cortex (`make train-cortex`), then the models it is compared with.
 CORTEX = "Cortex, rate path (2.90 M)"
 FIRST_CORTEX = "Cortex, 5 ms train stride (2.44 M)"
-BASELINES = ("GRU", "Transformer, tuned", FIRST_CORTEX)
+LARGE_GRU = "GRU of Cortex's size"
+BASELINES = (LARGE_GRU, "GRU", "Transformer, tuned", FIRST_CORTEX)
 WIENER = "Wiener, 12×50 ms history"
 LABELS = {
     CORTEX: "Cortex\n(2.9 M params)",
-    "GRU": "GRU\n(0.5 M params)",
+    LARGE_GRU: "GRU, same size\n(2.9 M params)",
+    "GRU": "GRU, small\n(0.5 M params)",
     "Transformer, tuned": "Transformer\n(3.2 M params)",
     FIRST_CORTEX: "Cortex, first version\n(2.4 M params)",
 }
@@ -51,12 +55,24 @@ def _fmt(x: float) -> str:
     return f"{x:+.3f}".replace("-", "−")
 
 
+def add_large_gru(d: dict[str, Any], size: dict[str, Any]) -> None:
+    """Put the size-matched report's plain GRU beside the other rows of `d`."""
+    r = size["MC_Maze"]
+    cortex = d["models"][CORTEX]["per_bin"]
+    # The same Cortex, up to the float rounding of another thread count.
+    np.testing.assert_allclose(
+        r["models"]["C2"]["per_bin"]["r2_seeds"], cortex["r2_seeds"], atol=1e-4
+    )
+    d["models"][LARGE_GRU] = {"per_bin": r["models"]["big"]["per_bin"]}
+    cortex["this_minus"][LARGE_GRU] = r["differences"]["per_bin"]["C2 - big"]
+
+
 def render(d: dict[str, Any], out: Path) -> None:
     models = d["models"]
     rows = (CORTEX, *BASELINES)
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "svg.hashsalt": "0"})
     fig, (ax_r2, ax_diff) = plt.subplots(
-        1, 2, figsize=(10, 4.4), dpi=150, sharey=True, gridspec_kw={"width_ratios": [3, 2]}
+        1, 2, figsize=(10, 5.0), dpi=150, sharey=True, gridspec_kw={"width_ratios": [3, 2]}
     )
     fig.patch.set_facecolor("white")
     y = {name: i for i, name in enumerate(reversed(rows))}
@@ -184,7 +200,9 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=DEFAULT_JSON)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args()
-    render(json.loads(args.input.read_text()), args.output)
+    d = json.loads(args.input.read_text())
+    add_large_gru(d, json.loads(SIZE_JSON.read_text()))
+    render(d, args.output)
 
 
 if __name__ == "__main__":
