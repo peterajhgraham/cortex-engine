@@ -1248,7 +1248,8 @@ The lead stays. The committed split is unchanged, because every report on this p
   Transformer 19 and the GRU 20, each count including the first recipe and the dense-training
   designs. Counted as in the tuning sections, it is about 17 + 24 for Cortex, 18 for the Transformer and 17 for the GRU.
 - The GRU was tuned as a plain stack. It was never given residual blocks, an MLP or 2.9 M parameters together, so
-  this does not show that C2 beats every recurrent network of its size.
+  this does not show that C2 beats every recurrent network of its size. Tested on 2026-12-28: it does not. A plain GRU
+  of its size ties with it ([log](#a-gru-of-cortexs-size-2026-12-28)).
 - The seed-0 scores of the 24 settings share one holdout and are optimistic. Seeds 1 and 2 only decided between
   the two finalists, and nothing was chosen on either val set.
 - The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and
@@ -1501,12 +1502,18 @@ Whole-trial holdout R², Apple M4 Pro, torch 2.16.0, one thread per fit. Raw num
   (units, search, augmentation, weighted loss) were not tested.
 - The Transformer was not trained on 5 ms bins, so this does not show that it would cope with them. The 5 ms GRU keeps
   settings chosen on 50 ms bins, and with more tuning it might lose less.
+- No val velocity was read, but some holdout windows reach into a val trial and so contain its spikes: 480, 376 and 344 of
+  about 10,000 per seed, and 753, 663 and 594 with the added 400 ms. Scored without those windows, no difference
+  above moves by more than 0.0003. The steps were still selected with them.
+- The three holdout draws share 8 to 19 of their 172 trials, which the intervals treat as independent, so they are
+  slightly too narrow. The 5 ms result is far from 0 and does not depend on that.
+
 ## A GRU of Cortex's size (2026-12-28)
 
 Does C2's lead over the GRU come from its design, or from its size (2.90 M parameters against
 0.50 M) and its training recipe? Script: `scripts/size_matched_gru.py`.
 
-**Conclusion.** From size and training. A plain three-layer GRU with C2's parameter count, trained on C2's sample budget,
+**Conclusion.** Not from its design. A plain three-layer GRU with C2's parameter count, trained on C2's sample budget,
 scores 0.913 sliding and 0.918 per-bin on val against C2's 0.914 and 0.918. C2 − GRU is +0.0005 [−0.0026, +0.0037] sliding and
 +0.0007 [−0.0023, +0.0036] per-bin. On MC_Maze_Large the two cannot be told apart either. C2's lead over the committed GRU is real,
 but a plain GRU of its size gets the same lead.
@@ -1632,22 +1639,24 @@ MC_Maze_Large, 125 trials:
 | GRU, committed recipe | 0.49 M | 0.881 (0.8802, 0.8820, 0.8797) | 0.882 (0.8810, 0.8827, 0.8823) | +0.028 [+0.018, +0.041] | +0.027 [+0.017, +0.039] | — | — |
 
 **By the registered reading, size and training explain C2's lead over the GRU.** C2 − `big` contains 0 in both protocols
-on both recordings.
+on both recordings. What that shows is that C2's design is not needed for the lead. It does not split the lead into a
+part for size and a part for training, because the arms differ in several things at once.
 
 - On MC_Maze the interval is about ±0.003, so a real difference from the plain stack, either way, is unlikely to be larger than
   0.004. On Large it is about ±0.01, which only rules out a large one.
 - A plain stack reaches C2's score without residual connections, LayerNorm, an MLP or a position vector. C2 − `blocks` also contains
   0, as expected of nearly the same network.
-- Both parts matter. A one-way GRU of G0's size on C2's recipe already gains +0.008 over G0. The searched stack of
-  C2's size adds about 0.006 more (0.9069 to 0.9131, no interval computed for this pair). That step also changes lr, loss and depth, so it is
-  not size alone.
+- A one-way GRU of G0's size on C2's recipe already gains +0.008 over G0. The searched stack of
+  C2's size is about 0.006 higher still (0.9069 to 0.9131, no interval computed for this pair), but it also has another lr, loss and
+  depth, so that step is not size alone.
 
 ### Limits
 
 - `big` had 16 settings and C2 had 24. C2's three-block design was never tried at lr 1e-3, which was the better value for the plain stack at
   every depth, so this does not show the best score C2's design can reach.
 - The two finalists were picked on seed 0's holdout, and the holdout put `big` ahead of C2 (−0.0043 [−0.0088, −0.0001]). Val
-  does not confirm that, so `big` is level with C2, not better.
+  does not confirm that, so `big` is level with C2, not better. The three holdout draws share 8 to 19 of their 172 trials, which
+  the holdout intervals treat as independent, so they are slightly too narrow. The val intervals are not affected.
 - `small` differs from G0 in direction and width as well as in recipe.
 - C2 caps a neuron's count at 7 spikes per 50 ms bin and the GRUs do not.
 - The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and task.

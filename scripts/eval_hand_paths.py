@@ -4,7 +4,8 @@ For every val trial with an onset, the shipped Cortex predicts hand velocity in 
 5 ms bin of [onset - 100, onset + 650) ms from the 600 ms of spikes before it, the
 per-bin protocol of scripts/eval_per_bin.py over a whole reach. Adding the
 velocities up gives a path; it starts at the real hand position and is never corrected
-again, so errors build up as they would without feedback.
+again, so errors build up as they would without feedback. The real path is the recorded
+velocity added up the same way, and it ends where the recorded position does.
 
 Nothing is chosen here. The trials drawn are the ones at fixed ranks of the error, from
 good to bad, so the picture cannot show only the best.

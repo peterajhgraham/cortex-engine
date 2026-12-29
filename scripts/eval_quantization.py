@@ -64,7 +64,7 @@ BIN_MS = 5
 def train_and_val(
     protocol: dict[str, Any], config: CortexConfig, data_root: Path
 ) -> tuple[NLBDataset, NLBDataset] | tuple[TrialAlignedDataset, TrialAlignedDataset]:
-    """The checkpoint's train and val sets, at the token width it was trained with."""
+    """The checkpoint's train set, without its holdout, and val, at its token width."""
     token_bin_ms = protocol.get("token_bin_ms", BIN_MS)
     if protocol.get("protocol") == "sliding_window":
         sessions = load_sessions(data_root, "000128", BIN_MS, config.max_neurons, download=False)
@@ -77,6 +77,8 @@ def train_and_val(
                 protocol["stride_ms"],
                 config.max_neurons,
                 config.spike_value_buckets,
+                holdout_frac=protocol.get("holdout_frac", 0.0),
+                holdout_seed=protocol.get("seed", 0),
                 token_bin_ms=token_bin_ms,
             )
             for split in ("train", "val")

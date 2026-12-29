@@ -9,8 +9,8 @@ Quantized 7/7 `nn.Linear` layers, 54% of the parameters (embeddings, norms and G
 | fp32 | 0.9136 | -0.0000 | -0.00% | 11.6 MB |
 | bf16 (autocast) | 0.9137 | +0.0000 | +0.00% | 5.8 MB |
 | INT8 weight-only | 0.9136 | -0.0001 | -0.01% | 6.9 MB |
-| INT8 W8A8 (fake-quant) | 0.9136 | -0.0001 | -0.01% | 6.9 MB |
-| INT8 W8A8 (int8 GEMM) | 0.9136 | -0.0001 | -0.01% | 6.9 MB |
+| INT8 W8A8 (fake-quant) | 0.9134 | -0.0003 | -0.03% | 6.9 MB |
+| INT8 W8A8 (int8 GEMM) | 0.9134 | -0.0003 | -0.03% | 6.9 MB |
 
 bf16 memory is computed (half of fp32), not measured: autocast keeps fp32 master
 weights. Weight-only INT8 dequantizes to fp32 on every forward pass, so it saves
