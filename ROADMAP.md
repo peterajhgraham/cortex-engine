@@ -73,11 +73,10 @@ NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the en
 7. The L4 session: the item 1 list, top to bottom, once.
 
 **In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, #48, the
-move of the GPU session from an NVIDIA A10 to an NVIDIA L4, #49, the GRU search, and #50, the
-new Cortex with the README rewritten around it, merged)
+move of the GPU session from an NVIDIA A10 to an NVIDIA L4, #49, the GRU search, #50, the
+new Cortex with the README rewritten around it, and #51, the seven questions of item 8, merged)
 
-- #51: the seven questions of item 8, and the README corrected to say that a plain GRU of the same
-  size ties with Cortex.
+None.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -158,7 +157,7 @@ Then, in the [Scaleway console](https://console.scaleway.com):
    L4-1-24G, image **Ubuntu Noble GPU OS 13 (NVIDIA)**, one 125 GB block volume, public IPv4
    on. 125 GB is the size Scaleway recommends for this image, and the list has to fit the
    9.5 GB CUDA image and its build layers, a Python environment with the same CUDA
-   libraries, ~690 MB of data and 318 MB of checkpoints. Billing starts here, by the minute.
+   libraries, ~690 MB of data and 325 MB of checkpoints. Billing starts here, by the minute.
    Note the availability zone you pick, because the console lists instances per zone.
 4. Log in as root, `ssh root@<address>`, and start `tmux`, so that a dropped connection does
    not end the run. To come back after one, log in again and type `tmux attach`.
