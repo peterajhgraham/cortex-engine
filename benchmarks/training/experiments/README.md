@@ -1906,6 +1906,51 @@ Val is read once by `scripts/eval_beat_gru.py val`: C3 − the committed plain G
 difference. On MC_Maze_Medium all recipes are trained from scratch there without any change, and the bench's `gru` stands in for the
 committed one. It is a small recording (250 trials in all, against 2,295), so its intervals will be wide.
 
+### Val on two recordings (read once, 2026-12-31)
+
+`scripts/eval_beat_gru.py val`, raw numbers in [`beat_gru_val.json`](../beat_gru_val.json). R² is the mean of 3 seeds. The committed plain GRU reproduces
+its published 0.913 and 0.918.
+
+| MC_Maze, 574 trials | Sliding windows | Every 5 ms bin |
+|---|---|---|
+| C3 (`cortex-units3-long-days`) | 0.925 | 0.929 |
+| GRU+ (`gru-units3-long-days-every`) | 0.927 | 0.929 |
+| Committed plain GRU | 0.913 | 0.918 |
+| C3 − committed plain GRU [95% CI] | +0.012 [+0.009, +0.016] | +0.011 [+0.008, +0.014] |
+| **C3 − GRU+** [95% CI] | −0.002 [−0.004, +0.000] | −0.001 [−0.003, +0.001] |
+| GRU+ − committed plain GRU [95% CI] | +0.014 [+0.010, +0.017] | +0.012 [+0.008, +0.015] |
+
+| MC_Maze_Medium, 62 trials, trained from scratch | Sliding windows | Every 5 ms bin |
+|---|---|---|
+| C3 | 0.827 | 0.828 |
+| GRU+ | 0.846 | 0.849 |
+| `gru` (bench) | 0.800 | 0.806 |
+| C3 − `gru` [95% CI] | +0.027 [−0.007, +0.064] | +0.022 [−0.013, +0.059] |
+| **C3 − GRU+** [95% CI] | −0.019 [−0.032, −0.005] | −0.022 [−0.039, −0.006] |
+
+| 50 reaches, 20 draws, sliding | Cortex | Plain GRU | Difference [95% CI] | Cortex ahead |
+|---|---|---|---|---|
+| MC_Maze | 0.773 | 0.761 | +0.012 [+0.006, +0.019] | 18 of 20 |
+| MC_Maze_Medium | 0.750 | 0.743 | +0.007 [−0.009, +0.024] | 13 of 20 |
+
+Read by the rules above:
+
+- **C3 is ahead of the plain GRU that Cortex tied with**, in both protocols on MC_Maze. On MC_Maze_Medium the interval contains 0.
+- **The design is not the reason.** A plain GRU with the same training gains as much on MC_Maze, and on the small recording it is ahead of C3.
+- **No claim about few reaches.** The lead holds on MC_Maze and not on MC_Maze_Medium, where the interval contains 0.
+
+C3 replaces C2 as the Cortex that is served, because it is more accurate at the same size and speed.
+
+### Two reports on C3 (registered 2026-12-31 00:46 EST)
+
+Nothing is chosen from either.
+
+- **MC_Maze_Large**, the recording the README quotes for every other model: C3 and GRU+ trained from scratch, seeds 0 to 2, and scored
+  on its 125 val trials next to C2 and the committed plain GRU.
+- **Lost electrodes**: C3, GRU+, C2, the 0.5 M GRU and the tuned Transformer, with the 20 orders of silent electrodes of
+  [the first report](../lost_electrodes.md), whose numbers the last three must reproduce. Hiding neurons in training was
+  that report's open question. C3 − GRU+ says whether the design adds anything.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one

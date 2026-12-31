@@ -20,7 +20,6 @@ import copy
 import hashlib
 import json
 import os
-import resource
 import subprocess
 import sys
 import time
@@ -544,8 +543,6 @@ def run_fit(args: argparse.Namespace) -> None:
         "n_params": sum(p.numel() for p in model.parameters()),
         "train_windows": len(starts),
         "wall_s": round(wall, 1),
-        "cpu_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**30, 2),
-        "mps_gb": round(torch.mps.driver_allocated_memory() / 2**30, 2),
         "hardware": hardware_name(device),
         "torch": torch.__version__,
         "date": time.strftime("%Y-%m-%d"),
