@@ -1168,7 +1168,7 @@ trials were part of a pretraining mix, and those models were scored on MC_Maze.
 ### Val on MC_Maze (scored once, 2026-12-26)
 
 574 trials, mean of 3 seeds, 10 threads. Every committed row reproduced exactly. Report:
-[`rate_path_val.md`](../rate_path_val.md), `make eval-cortex`. C2 is trained by `make train-cortex`.
+[`rate_path_val.md`](../rate_path_val.md), `make eval-rate-path`. C2 is trained by `make train-rate-path`.
 
 | Model | Params | Sliding | Per-bin | C2 − model, sliding [95% CI] | C2 − model, per-bin [95% CI] |
 |---|---|---|---|---|---|
@@ -1662,6 +1662,328 @@ part for size and a part for training, because the arms differ in several things
 - The intervals cover which trials were drawn, not which seeds were trained. Both recordings are the same monkey and task.
 
 Reproduce with the commands at the top of `scripts/size_matched_gru.py`; `score` refuses to run twice into the same file.
+
+## Beating a GRU of Cortex's size (2026-12-29)
+
+A plain three-layer GRU of Cortex's size ties with it ([log](#a-gru-of-cortexs-size-2026-12-28)). Can any
+idea from the literature or from similar projects put Cortex ahead? Scripts: `scripts/beat_gru.py`,
+`scripts/fetch_other_days.py`.
+
+### Where the ideas come from
+
+| Idea | Seen in | What they report |
+|---|---|---|
+| Hide random neurons in training | [POYO and POSSM](https://github.com/neuro-galaxy/torch_brain) (`UnitDropout`), [BACT](https://arxiv.org/abs/2612.36515) | BACT on MC_Maze: R² falls by 1.3 to 2.1 points without it |
+| Keep spike times inside a 50 ms step | [POSSM](https://proceedings.neurips.cc/paper_files/paper/2025/file/4a40f444c3b0e6486586dabd86fbede4-Paper-Conference.pdf), table 11 | 0.769 with spike times, 0.721 without, on one monkey's random-target task |
+| Average several networks | [Brain-to-Text 2024](https://arxiv.org/abs/2412.17227), all three top entries | the largest gain of the competition |
+| Learn from other recordings first | POSSM, table 1 | +0.6 points on other days of a known monkey, more where data is short |
+| Learning rate 1e-3 | the plain GRU here | better than 3e-4 at every depth, and never tried on Cortex's three-block design |
+| A running average of the weights | BACT, on two other datasets | not reported on its own |
+
+### Rules (written 2026-12-29 09:38 EST, before any fit)
+
+**Bench.** One script trains both backbones with the same loop, on the Apple GPU (MPS): `cortex` is C2 on
+dense counts (with C2's committed weights it scores 0.90827 on the seed-0 holdout, as the model itself does), `gru` is
+the plain 3 × 425 stack. Every idea is a switch that both have. Train windows keep one 5 ms bin of distance
+from every trial they must not see, which closes the edge described in "Closing the trial edges".
+
+**Selection.** Whole-trial holdout R², mean of seeds 0, 1 and 2, for every arm from the first round on; seed s trains and is
+scored on holdout draw s. Per-bin R² is logged only. At most 24 Cortex settings, run in rounds, each written here
+before it starts. The best one is **C3**. It may have at most 3.2 M parameters, has to take any set of neurons as
+spike events, and is served like C2.
+
+**The control.** Every extra that C3 uses is also given to the plain GRU, alone and together, with at most 12
+settings. The best of those, or the plain GRU as it is if none is better, is **GRU+**.
+
+**Val** is read once, by one command, after C3 and GRU+ are fixed and written here: both protocols, 2,000 resamples of whole
+trials, C3 minus the committed plain GRU and C3 minus GRU+. The same goes for MC_Maze_Medium, a recording that no
+model here has been scored on in this protocol, where the frozen recipes are trained from scratch.
+
+**Reading, fixed now.**
+- C3 minus the committed plain GRU excludes 0 in both protocols: Cortex is ahead of the GRU it tied with.
+- C3 minus GRU+ also excludes 0 in both: the design is part of the reason. If it contains 0, the extras are the
+  reason, and the README must say that a plain GRU gains as much from them.
+- If C3 minus the committed plain GRU contains 0, the tie stands and nothing in the README changes except the count of settings.
+
+**Limits known now.** MC_Maze's val trials have scored several earlier models of this repo. No setting was chosen on them, but they
+are not untouched. Seeds share holdout trials (8 to 19 of 172 between two draws).
+
+### Round 1 (registered 2026-12-29 09:38 EST)
+
+C2 with one change each, and both references retrained on the bench.
+
+| Arm | Changes from C2 |
+|---|---|
+| `gru` | the plain 3 × 425 stack: lr 1e-3, loss at the last step |
+| `cortex` | none |
+| `cortex-lr10` | lr 1e-3 |
+| `cortex-lr10-last` | lr 1e-3, loss at the last step only |
+| `cortex-units1` | 10% of the neurons hidden from each training window |
+| `cortex-units3` | 30% hidden |
+| `cortex-timing` | a spike keeps its 10 ms phase: one matrix per phase before the sum, starting as the identity |
+| `cortex-ema` | a running average of the weights (decay 0.999) is scored |
+| `cortex-four` | four stacks of width 128 in place of one of 256, the same parameter count; each has its own loss, and the answer is their mean |
+
+### Round 1 results and round 2 (registered 2026-12-29 10:39 EST)
+
+Whole-trial holdout R², mean of seeds 0, 1 and 2, MPS (Apple M4 Pro). Intervals resample whole trials, each seed's
+holdout on its own.
+
+| Arm | R² | Seeds 0, 1, 2 | − `gru` [95% CI] | Per-bin (logged) |
+|---|---|---|---|---|
+| `cortex-units3` | 0.9186 | 0.9162, 0.9218, 0.9178 | +0.0056 [+0.0016, +0.0098] | 0.9233 |
+| `cortex-units1` | 0.9163 | 0.9147, 0.9182, 0.9159 | +0.0033 [−0.0008, +0.0072] | 0.9211 |
+| `cortex-four` | 0.9145 | 0.9092, 0.9181, 0.9162 | +0.0015 [−0.0018, +0.0049] | 0.9187 |
+| `cortex-ema` | 0.9130 | 0.9091, 0.9144, 0.9155 | +0.0000 [−0.0040, +0.0037] | 0.9171 |
+| `gru` | 0.9130 | 0.9136, 0.9108, 0.9146 | — | 0.9176 |
+| `cortex-lr10` | 0.9111 | 0.9098, 0.9061, 0.9173 | −0.0019 [−0.0061, +0.0021] | 0.9147 |
+| `cortex-timing` | 0.9108 | 0.9083, 0.9123, 0.9119 | −0.0022 [−0.0063, +0.0017] | 0.9138 |
+| `cortex` | 0.9102 | 0.9083, 0.9105, 0.9118 | −0.0028 [−0.0072, +0.0012] | 0.9143 |
+| `cortex-lr10-last` | 0.9009 | 0.9024, 0.8992, 0.9012 | −0.0121 [−0.0158, −0.0084] | 0.9053 |
+
+Hiding neurons helps on every seed, and 30% helps more than 10%. Four small stacks beat `cortex` on all three seeds, by less. Spike
+times inside a step do not help by themselves: that arm peaks at half its training. The GRU's learning
+rate makes no clear difference to Cortex, and with a loss at the last step only it is worse. Round 2 builds on 30% hidden (`cortex-units3`) and starts the control:
+
+| Arm | Changes from C2, or from the plain GRU | Why |
+|---|---|---|
+| `cortex-units5` | 50% hidden | more of what helped |
+| `cortex-units3-four` | 30% hidden, four stacks of width 128 | the two best changes; each stack hides its own neurons |
+| `cortex-units3-ema` | 30% hidden, running average | |
+| `cortex-units3-timing` | 30% hidden, 10 ms phases | its early peak looked like overfitting |
+| `cortex-units3-long` | 30% hidden, 24,000 steps | a harder task may need longer |
+| `cortex-units3-days` | 30% hidden, after 24,000 steps on four earlier days | 5.2 M labelled bins against 0.9 M |
+| `gru-units1`, `gru-units3` | 10% and 30% hidden | control |
+| `gru-units3-days` | 30% hidden, after the same earlier days | control |
+
+The earlier days are 2009-09-12, -16, -18 and -23 from [DANDI 000070](https://dandiarchive.org/dandiset/000070): the same monkey and
+task, two weeks to two days before MC_Maze, 8,682 successful trials. They hold threshold crossings of 192 electrodes, not
+sorted neurons, so no input is shared: a model trained on them keeps everything but its per-neuron weights and learns
+those from MC_Maze's train trials. For the plain GRU these are the input weights of its first layer.
+
+### Round 2 results and round 3 (registered 2026-12-29 12:15 EST)
+
+| Arm | R² | Seeds 0, 1, 2 | − `gru` [95% CI] | Per-bin (logged) |
+|---|---|---|---|---|
+| `cortex-units3-long` | 0.9210 | 0.9194, 0.9232, 0.9205 | +0.0080 [+0.0036, +0.0127] | 0.9256 |
+| `gru-units3` | 0.9193 | 0.9208, 0.9187, 0.9184 | +0.0063 [+0.0026, +0.0102] | 0.9242 |
+| `cortex-units3-days` | 0.9191 | 0.9168, 0.9218, 0.9188 | +0.0061 [+0.0018, +0.0106] | 0.9242 |
+| `cortex-units3-timing` | 0.9190 | 0.9178, 0.9221, 0.9171 | +0.0060 [+0.0020, +0.0101] | 0.9237 |
+| `gru-units1` | 0.9181 | 0.9179, 0.9173, 0.9192 | +0.0051 [+0.0024, +0.0080] | 0.9234 |
+| `cortex-units3-ema` | 0.9180 | 0.9157, 0.9213, 0.9169 | +0.0050 [+0.0009, +0.0094] | 0.9229 |
+| `cortex-units3-four` | 0.9143 | 0.9110, 0.9175, 0.9144 | +0.0013 [−0.0027, +0.0054] | 0.9189 |
+| `cortex-units5` | 0.9112 | 0.9100, 0.9132, 0.9102 | −0.0018 [−0.0065, +0.0031] | 0.9166 |
+| `gru-units3-days` | 0.9106 | 0.9116, 0.9113, 0.9089 | −0.0024 [−0.0066, +0.0019] | 0.9159 |
+
+- **Hiding neurons helps the plain GRU too**, by 0.006 against 0.008 for Cortex. So far the two backbones are level at equal treatment.
+- Twice the training helps Cortex a little more, and the best step is near the end, so the GRU gets the same.
+- **The earlier days do nothing for Cortex on all of MC_Maze and hurt the plain GRU** (0.9193 to 0.9106).
+- Averaging the saved holdout predictions of two arms with the same seed: Cortex and the GRU (`cortex-units3-long`, `gru-units3`)
+  0.9247, two GRUs (`gru-units3`, `gru-units1`) 0.9225, two Cortexes (`cortex-units3-long`, `cortex-units3-timing`) 0.9231. The errors
+  of the two backbones correlate a little less (0.89) than those of two of one kind (0.91 and 0.92). That average is twice the size, so
+  round 3 tests whether one network can learn it.
+
+| Arm | Changes from C2, or from the plain GRU | Why |
+|---|---|---|
+| `cortex-units3-long-days` | 30% hidden, 24,000 steps, after the earlier days | |
+| `cortex-units3-taught` | 30% hidden; half of the target is the mean answer of `cortex-units3-long`, `cortex-units3-timing` and `gru-units3` | one network that learns from the mix |
+| `cortex-units3-long-taught` | the same with 24,000 steps | |
+| `gru-units3-long`, `gru-units3-taught` | the same for the plain GRU | control |
+| `gru-units3-days-lr3` | earlier days, lr 3e-4 | the earlier days may only have hurt the GRU because 1e-3 is a high rate for weights already trained |
+| `gru-units3-days-every` | that with a loss at all 12 steps | |
+
+Teachers only see the train trials of their own seed.
+
+### How many reaches does a new day need? (registered 2026-12-29 12:15 EST)
+
+An implant has to be recalibrated on new days, so the useful question for the earlier days is how well a decoder does with few
+labelled reaches. MC_Maze is the new day. Its first 50, 100, 200 or 400 labelled train trials (drawn with the seed; larger draws hold the
+smaller ones) are all a model gets, against 1,549 in the other tables.
+
+- **Arms:** `cortex-units3` and `gru-units3` from scratch, `gru` as published, `cortex-units3-days`, and three ways to give the plain GRU
+  the earlier days: `gru-units3-days`, `gru-units3-days-lr3`, `gru-units3-days-every`.
+- **Training:** 6,000 steps for every arm and size. The last step is kept, since a new day has no trials to spare for choosing one. The
+  score is the whole-trial R² on all 172 holdout trials of the seed, seeds 0, 1 and 2.
+- **Reading.** At each size, `cortex-units3-days` is compared with the best of the five GRU arms at that size on the same trials, which favours the
+  GRU. If the interval excludes 0 at two sizes or more, it goes to val: once on MC_Maze, and once on MC_Maze_Medium (2009-09-29), where every
+  arm is trained on the same numbers of trials with nothing changed. The README may claim an advantage only for sizes where it holds on both.
+- **Known simplification.** Velocity is scaled by the mean and spread of all train trials, for every arm.
+
+### Round 3 and few-reach results (holdout), and what they still need (registered 2026-12-29 15:42 EST)
+
+All train trials:
+
+| Arm | R² | Seeds 0, 1, 2 | − `gru` [95% CI] | Per-bin (logged) |
+|---|---|---|---|---|
+| `gru-units3-days-every` | 0.9222 | 0.9181, 0.9265, 0.9221 | +0.0092 [+0.0050, +0.0135] | 0.9272 |
+| `cortex-units3-long-days` | 0.9216 | 0.9209, 0.9236, 0.9203 | +0.0086 [+0.0041, +0.0131] | 0.9259 |
+| `cortex-units3-long-taught` | 0.9198 | 0.9185, 0.9215, 0.9194 | +0.0068 [+0.0024, +0.0114] | 0.9248 |
+| `gru-units3-long` | 0.9181 | 0.9166, 0.9167, 0.9211 | +0.0051 [+0.0011, +0.0094] | 0.9219 |
+| `gru-units3-taught` | 0.9181 | 0.9188, 0.9157, 0.9198 | +0.0051 [+0.0007, +0.0095] | 0.9229 |
+| `gru-units3-days-lr3` | 0.9172 | 0.9171, 0.9177, 0.9166 | +0.0041 [+0.0001, +0.0081] | 0.9220 |
+| `cortex-units3-taught` | 0.9161 | 0.9138, 0.9188, 0.9157 | +0.0031 [−0.0013, +0.0075] | 0.9211 |
+
+The earlier days had hurt the plain GRU because of its recipe: with a loss at every step they help it. With the best recipe tried so
+far for each, the two backbones are level on all of MC_Maze, `cortex-units3-long-days` (24,000 steps) − `gru-units3-days-every` (12,000) −0.0006 [−0.0031, +0.0018]. Learning from the
+mix of teachers does not help either of them.
+
+Few labelled reaches, 6,000 steps, whole-trial R² on the holdout:
+
+| Arm | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|
+| `cortex-units3` | **0.782** | **0.843** | **0.881** | 0.898 |
+| `cortex-units3-days` | 0.766 | 0.842 | 0.876 | 0.899 |
+| `gru-units3-days-every` | 0.748 | 0.833 | 0.878 | **0.902** |
+| `gru-units3-days` | 0.719 | 0.819 | 0.864 | 0.889 |
+| `gru` | 0.712 | 0.815 | 0.858 | 0.887 |
+| `gru-units3` | 0.694 | 0.823 | 0.873 | 0.900 |
+| `gru-units3-days-lr3` | 0.688 | 0.822 | 0.871 | 0.893 |
+| `cortex-units3-days` − best GRU [95% CI] | +0.017 [+0.006, +0.029] | +0.009 [+0.002, +0.015] | −0.001 [−0.007, +0.004] | −0.003 [−0.007, +0.002] |
+
+The registered comparison excludes 0 at 50 and 100 reaches, so it goes to val. Two things have to be settled first.
+
+- **The earlier days are not the reason.** Cortex from scratch does as well as or better than Cortex with them.
+- **The control is incomplete.** Cortex has a loss at every step. No plain GRU from scratch had one, and the arm that did, with the earlier days, was
+  the best GRU. A smaller GRU may also suit few reaches better.
+
+So these are added, prompted by the results above. They use up the control's 12 settings.
+
+| Arm | Changes from C2, or from the plain GRU | Why |
+|---|---|---|
+| `gru-units3-every` | 30% hidden, lr 3e-4, a loss at all 12 steps | control, also with few reaches |
+| `gru-units3-every-lr10` | the same at lr 1e-3 | control, also with few reaches |
+| `gru-units3-long-days-every` | the best GRU with 24,000 steps | control |
+| `gru-small-units3-every` | 2 × 214, 0.50 M parameters | control with few reaches only; not of Cortex's size |
+| `cortex-units3-attend` | each step also reads its active neurons by attention, with a query that depends on the population's sum | POSSM reads single spikes this way |
+| `cortex-units3-mixed` | a Cortex stack of width 180 beside a plain stack of width 295, each with its own loss; the answer is their mean | the two backbones' errors differ most |
+
+### The few-reach lead with a complete control, and a repeat with new draws (registered 2026-12-30 19:01 EST)
+
+The added controls with few reaches, same training and scoring as above:
+
+| Arm | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|
+| `gru-units3-every` | 0.763 | 0.839 | 0.879 | **0.903** |
+| `gru-units3-every-lr10` | 0.712 | 0.829 | 0.870 | 0.902 |
+| `gru-small-units3-every` | 0.731 | 0.821 | 0.870 | 0.892 |
+| `cortex-units3-days` − `gru-units3-every` [95% CI] | +0.003 [−0.009, +0.015] | +0.003 [−0.004, +0.010] | −0.002 [−0.007, +0.003] | −0.003 [−0.007, +0.000] |
+| `cortex-units3` − `gru-units3-every` [95% CI] | +0.019 [+0.009, +0.030] | +0.004 [−0.002, +0.010] | +0.003 [−0.001, +0.007] | −0.004 [−0.008, −0.001] |
+
+**The registered advantage is gone.** The control lacked a plain GRU from scratch with a loss at every step, and with few reaches that one
+does better than the one that starts from the earlier days. What is left is Cortex from scratch at 50 reaches,
+a comparison that was not registered, and there the GRU wins one draw of three (−0.008, +0.018, +0.048). The intervals above
+resample holdout trials only, so they leave out how much the 50 reaches themselves matter.
+
+So that one comparison is repeated on 20 draws that nothing above has used:
+
+- **Arms:** `cortex-units3` and `gru-units3-every`, 50 reaches, 6,000 steps, seeds 3 to 22. Seed s draws the reaches, the holdout and the
+  starting weights, the same draw for both arms. Command: `scripts/beat_gru.py stage fifty`.
+- **Interval:** 2,000 resamples of the 20 draws, and of whole holdout trials inside each.
+- **Reading.** If the interval of the mean difference is above 0, the same 20 pairs go to val once, and once more to MC_Maze_Medium, trained from
+  scratch there. The README may claim an advantage only if it holds on both. If it contains 0, there is no advantage with
+  few reaches, and the README says so if it mentions the test at all. No further draws are added either way.
+
+Round 4 is finished as registered. A restart of the laptop cut it off, and its fits now run one at a time, with their memory
+logged. Predictions are made 256 windows at a time, not 2,048, which changes no result beyond rounding.
+
+### Round 4, the repeat with 50 reaches, and what goes to val (registered 2026-12-30 21:59 EST)
+
+| Arm | R² | Seeds 0, 1, 2 | − `gru` [95% CI] | Per-bin (logged) |
+|---|---|---|---|---|
+| `gru-units3-long-days-every` | 0.9226 | 0.9187, 0.9251, 0.9240 | +0.0096 [+0.0048, +0.0145] | 0.9279 |
+| `gru-units3-every` | 0.9213 | 0.9161, 0.9247, 0.9230 | +0.0083 [+0.0040, +0.0126] | 0.9253 |
+| `cortex-units3-mixed` | 0.9201 | 0.9164, 0.9230, 0.9210 | +0.0071 [+0.0032, +0.0113] | 0.9244 |
+| `gru-units3-every-lr10` | 0.9201 | 0.9167, 0.9228, 0.9206 | +0.0070 [+0.0022, +0.0118] | 0.9251 |
+| `cortex-units3-attend` | 0.9183 | 0.9154, 0.9221, 0.9174 | +0.0053 [+0.0014, +0.0093] | 0.9233 |
+
+Neither new design helps: reading the neurons by attention is level with the plain sum (`cortex-units3`, 0.9186), and the two stacks side by side
+stay below `cortex-units3-long`. That is 19 Cortex settings and 11 for the plain GRU, counting the two references, plus the small GRU that
+was only tried with few reaches. The search ends here.
+
+- **C3** is `cortex-units3-long-days`, the best Cortex (0.9216). **GRU+** is `gru-units3-long-days-every`, the best plain GRU (0.9226). C3 − GRU+ on the
+  holdout is −0.0010 [−0.0039, +0.0018].
+- **50 reaches, 20 new draws:** Cortex 0.765, the plain GRU 0.755, difference **+0.010 [+0.001, +0.020]**, Cortex ahead on 14 draws of 20. The interval is above 0,
+  so by the rule above the same pairs go to val on MC_Maze and on MC_Maze_Medium. The first three draws had shown +0.019.
+
+Val is read once by `scripts/eval_beat_gru.py val`: C3 − the committed plain GRU, C3 − GRU+, GRU+ − the committed plain GRU, and the 50-reach
+difference. On MC_Maze_Medium all recipes are trained from scratch there without any change, and the bench's `gru` stands in for the
+committed one. It is a small recording (250 trials in all, against 2,295), so its intervals will be wide.
+
+### Val on two recordings (read once, 2026-12-31)
+
+`scripts/eval_beat_gru.py val`, raw numbers in [`beat_gru_val.json`](../beat_gru_val.json). R² is the mean of 3 seeds. The committed plain GRU reproduces
+its published 0.913 and 0.918.
+
+| MC_Maze, 574 trials | Sliding windows | Every 5 ms bin |
+|---|---|---|
+| C3 (`cortex-units3-long-days`) | 0.925 | 0.929 |
+| GRU+ (`gru-units3-long-days-every`) | 0.927 | 0.929 |
+| Committed plain GRU | 0.913 | 0.918 |
+| C3 − committed plain GRU [95% CI] | +0.012 [+0.009, +0.015] | +0.011 [+0.008, +0.014] |
+| **C3 − GRU+** [95% CI] | −0.002 [−0.004, +0.000] | −0.001 [−0.003, +0.001] |
+| GRU+ − committed plain GRU [95% CI] | +0.014 [+0.010, +0.017] | +0.012 [+0.008, +0.015] |
+
+| MC_Maze_Medium, 62 trials, trained from scratch | Sliding windows | Every 5 ms bin |
+|---|---|---|
+| C3 | 0.827 | 0.828 |
+| GRU+ | 0.846 | 0.849 |
+| `gru` (bench) | 0.800 | 0.806 |
+| C3 − `gru` [95% CI] | +0.027 [−0.007, +0.064] | +0.022 [−0.013, +0.059] |
+| **C3 − GRU+** [95% CI] | −0.019 [−0.032, −0.005] | −0.022 [−0.038, −0.006] |
+
+| 50 reaches, 20 draws, sliding | Cortex | Plain GRU | Difference [95% CI] | Cortex ahead |
+|---|---|---|---|---|
+| MC_Maze | 0.773 | 0.761 | +0.012 [+0.006, +0.019] | 18 of 20 |
+| MC_Maze_Medium | 0.750 | 0.743 | +0.007 [−0.009, +0.024] | 13 of 20 |
+
+Read by the rules above:
+
+- **C3 is ahead of the plain GRU that Cortex tied with**, in both protocols on MC_Maze. On MC_Maze_Medium the interval contains 0.
+- **No advantage of the design shows.** A plain GRU with the same training gains as much on MC_Maze, and on the small recording it is ahead of C3.
+- **No claim about few reaches.** The lead holds on MC_Maze and not on MC_Maze_Medium, where the interval contains 0. The networks learned
+  from 50 reaches, but the scale of the velocity came from all train trials, so a real first day would be a little harder.
+
+C3 replaces C2 as the Cortex that is served, because it is more accurate at the same size and with the same calculations.
+
+**Limits found in review, after val was read.** The networks never trained on a bin of a val trial (checked bin by bin on all three
+recordings). The holdout windows that chose them can look back over the end of the trial before, and 344 to 480 of about 10,100 per seed
+reach into the spikes, not the velocity, of a val trial. Without those windows the best eight scores rise by 0.0001 to 0.0002 and the same C3 and GRU+
+win. The holdout intervals above are for exploring: the step kept in each fit was chosen on the same trials, and the three draws
+share some. The val comparison has neither problem.
+
+### Two reports on C3 (registered 2026-12-31 00:46 EST)
+
+Nothing is chosen from either.
+
+- **MC_Maze_Large**, the recording the README quotes for every other model: C3 and GRU+ trained from scratch, seeds 0 to 2, and scored
+  on its 125 val trials next to C2 and the committed plain GRU.
+- **Lost electrodes**: C3, GRU+, C2, the 0.5 M GRU and the tuned Transformer, with the 20 orders of silent electrodes of
+  [the first report](../lost_electrodes.md), whose numbers the last three must reproduce. Hiding neurons in training was
+  that report's open question. C3 − GRU+ says whether the design adds anything.
+
+| MC_Maze_Large, 125 val trials | Sliding windows | Every 5 ms bin |
+|---|---|---|
+| C3 | 0.923 | 0.921 |
+| GRU+ | 0.923 | 0.923 |
+| C2 | 0.909 | 0.909 |
+| Committed plain GRU | 0.912 | 0.908 |
+| C3 − GRU+ [95% CI] | +0.000 [−0.004, +0.004] | −0.002 [−0.006, +0.002] |
+| C3 − committed plain GRU [95% CI] | +0.011 [+0.001, +0.022] | +0.013 [+0.002, +0.026] |
+
+The gain over the earlier models holds on this recording and the tie with GRU+ does too. C2 and the committed plain GRU
+reproduce their published scores. Raw numbers: [`beat_gru_large.json`](../beat_gru_large.json).
+
+| Electrodes silent, sliding val R² | 0% | 10% | 20% | 30% | 50% |
+|---|---|---|---|---|---|
+| C3 | 0.925 | 0.918 | 0.906 | 0.881 | 0.660 |
+| GRU+ | 0.927 | 0.920 | 0.910 | 0.890 | 0.694 |
+| C2 | 0.914 | 0.889 | 0.846 | 0.764 | 0.475 |
+| C3 − GRU+ [95% CI] | −0.002 [−0.004, +0.000] | −0.003 [−0.005, −0.001] | −0.005 [−0.007, −0.002] | −0.009 [−0.012, −0.006] | −0.034 [−0.045, −0.024] |
+
+C3 loses far less than C2 did. Hiding neurons is the change aimed at this, but C3 differs from C2 in three ways and they were not tested apart
+here. The plain GRU keeps slightly more at every share from
+5% on ([report](../lost_electrodes_cortex.md)). C2, the 0.5 M GRU and the Transformer reproduce the first report on
+all 20 orders.
 
 ## Selected recipe (since 2026-12-14: e20)
 

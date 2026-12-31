@@ -106,7 +106,8 @@ Three later recipes score higher: this Cortex with a 5 ms train stride, 0.892
 ([log](experiments/README.md#tuning-the-transformer-2026-12-24-cpu)), and the Cortex that
 replaced this one, 0.914, which is ahead of the GRU by +0.015 [+0.011, +0.019]
 ([log](experiments/README.md#a-rate-path-for-cortex-2026-12-26-cpu)). The gap between the
-first two is not resolvable.
+first two is not resolvable. The current Cortex scores 0.925 on the same windows
+([every decoder](cortex_val.md)).
 
 ## Cortex under the causal protocol, 5 ms tokens (the original recipe)
 

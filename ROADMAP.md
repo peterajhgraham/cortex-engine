@@ -11,10 +11,10 @@ the "In flight" list below in the same PR.
 Steps 1, 1b and 2 are done, including the dense-training follow-up
 ([report](benchmarks/training/dense_training.md)). A 5 ms train stride at the
 same compute took the first version of Cortex to 0.897 per-bin. Its replacement (step 6e)
-sums the spikes of each bin and reads the bins with three GRU blocks. It reaches **0.918**
-and beats the 0.5 M GRU 0.903 (+0.015, 95% CI +0.011 to +0.019) and the tuned Transformer 0.900
-(+0.018, 95% CI +0.015 to +0.022). A plain GRU of its own size also reaches 0.918 (step 6f), so
-the lead does not depend on the design.
+sums the spikes of each bin and reads the bins with three GRU blocks. With the training of step 6g it
+reaches **0.929** and beats the 0.5 M GRU 0.903 (+0.025, 95% CI +0.021 to +0.029) and the tuned Transformer
+0.900 (+0.029, 95% CI +0.025 to +0.033). A plain GRU of its own size, trained the same way, also reaches
+0.929, so the lead does not depend on the design.
 
 **Order of the remaining work.** CPU work comes first. Anything that needs an
 NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the end.
@@ -70,13 +70,18 @@ NVIDIA GPU goes on the item 1 list and waits for the single L4 session at the en
    the trial edges closed, and serves 20 people at once on the laptop
    ([log](benchmarks/training/experiments/README.md#a-rate-path-for-cortex-2026-12-26-cpu)).
 6f. ~~Seven open questions about the decoder~~: done (#51), all in item 8.
+6g. ~~Beat a plain GRU of Cortex's size~~: done (#52), not beaten. 18 more settings, with ideas from POYO,
+   POSSM, BACT and the Brain-to-Text winners. Hiding 30% of the neurons in training, four earlier days and
+   twice the steps took Cortex from 0.918 to 0.929 per-bin and the plain GRU to the same 0.929. Cortex now
+   keeps 0.881 with 30% of the electrodes silent, up from 0.764, and that GRU keeps 0.890
+   ([log](benchmarks/training/experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)).
 7. The L4 session: the item 1 list, top to bottom, once.
 
 **In flight (open PRs)** (#46, the paced speed test, #47, the tuned Transformer, #48, the
 move of the GPU session from an NVIDIA A10 to an NVIDIA L4, #49, the GRU search, #50, the
 new Cortex with the README rewritten around it, and #51, the seven questions of item 8, merged)
 
-None.
+- #52: the second round against a plain GRU of Cortex's size, and the more accurate Cortex it produced.
 
 **Definition-of-done items still open** (from [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md); every
 other phase deliverable is done)
@@ -157,7 +162,7 @@ Then, in the [Scaleway console](https://console.scaleway.com):
    L4-1-24G, image **Ubuntu Noble GPU OS 13 (NVIDIA)**, one 125 GB block volume, public IPv4
    on. 125 GB is the size Scaleway recommends for this image, and the list has to fit the
    9.5 GB CUDA image and its build layers, a Python environment with the same CUDA
-   libraries, ~690 MB of data and 325 MB of checkpoints. Billing starts here, by the minute.
+   libraries, ~690 MB of data and 395 MB of checkpoints. Billing starts here, by the minute.
    Note the availability zone you pick, because the console lists instances per zone.
 4. Log in as root, `ssh root@<address>`, and start `tmux`, so that a dropped connection does
    not end the run. To come back after one, log in again and type `tmux attach`.
@@ -223,7 +228,7 @@ ready() { until curl -sf localhost:8080/ready > /dev/null; do "$@" || { echo "SE
 # The model behind the README's accuracy numbers, and the larger Cortex-S, which is still the
 # first design, with attention. Both use 50 ms tokens, so requests take the production
 # re-binning path.
-XS=benchmarks/training/sliding/cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed0_final.pt
+XS=benchmarks/training/sliding/cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed0_final.pt
 CKPT=benchmarks/training/cortex_s_tok50_seed0_final.pt
 
 # 1. Correctness on CUDA, before any sweep. Triton tests, including the model-level
@@ -460,28 +465,31 @@ session runs them once (item 1, step 1).
 Raised by a review of the repo on 2026-12-24 and by the new Cortex. All seven are answered (#51):
 
 - ~~Show it~~: decoded hand paths beside the real ones, five reaches at fixed ranks
-  ([figure](docs/figures/hand_paths.png)). Half of the 574 val reaches end within 18 mm.
+  ([figure](docs/figures/hand_paths.png)). Half of the 574 val reaches end within 16 mm (18 before step 6g).
 - ~~A plain GRU of Cortex's size~~: it ties with Cortex on both recordings, so the lead over the 0.5 M
   GRU does not depend on the design
   ([log](benchmarks/training/experiments/README.md#a-gru-of-cortexs-size-2026-12-28)).
-- ~~Lost electrodes~~: Cortex leads the 0.5 M GRU to 20% silent, ties at 30% and trails at 50%
+- ~~Lost electrodes~~: Cortex before step 6g leads the 0.5 M GRU to 20% silent, ties at 30% and trails at 50%
   ([report](benchmarks/training/lost_electrodes.md)).
 - ~~A Kalman filter row~~: 0.612 per-bin, below the Wiener filter
   ([report](benchmarks/training/kalman_val.md)).
 - ~~The GRU's speed~~: the 0.5 M GRU holds 36 people inside 10 ms, Cortex 20
   ([report](benchmarks/serving/results.md#latency-at-a-live-pace)).
-- ~~INT8 accuracy of the new Cortex~~: 0.9134 to 0.9136 against 0.9137, 6.9 MB instead of 11.6 MB
-  ([report](benchmarks/quantization/results_rate_path.md)).
+- ~~INT8 accuracy of Cortex~~: 0.9246 to 0.9249 against 0.9249, 6.9 MB instead of 11.6 MB
+  ([report](benchmarks/quantization/results_cortex.md)).
 - ~~POYO~~: on its 5 ms bins the GRU here falls behind the Transformer too
   ([log](benchmarks/training/experiments/README.md#why-poyo-finds-the-opposite-order-2026-12-28-cpu)).
 
-What they leave open, none of it started:
+What they left open:
 
-- **Training with units dropped at random**, which might keep Cortex ahead when many electrodes are lost.
-- **Many recordings at once.** On one recording Cortex has no accuracy lead over a plain GRU of its
-  size. Its input takes any set of neurons, so this is where it could have one. The larger tiers need a
-  GPU and 7.5–20 GB of downloads ([plan](docs/multi_session_pretraining.md)).
-- **The large GRU** was not timed in the live test or tried with silent electrodes.
+- ~~Training with units dropped at random~~: done (step 6g). With the whole new training Cortex stays ahead of the
+  0.5 M GRU at every share of silent electrodes ([report](benchmarks/training/lost_electrodes_cortex.md)).
+- ~~The large GRU with silent electrodes~~: done (step 6g). It holds up slightly better than Cortex.
+- **The live speed test again**, with the current weights of Cortex and with the large GRU. The 20 people are from
+  the weights before step 6g, which run the same calculations. It needs a laptop with nothing else running.
+- **Many recordings at once.** Four earlier days of the same monkey added less than 0.001 to Cortex, and a plain
+  GRU can use them too with a new input layer (step 6g). Other animals and tasks are not tried. The larger tiers need
+  a GPU and 7.5–20 GB of downloads ([plan](docs/multi_session_pretraining.md)).
 
 ## Closed
 

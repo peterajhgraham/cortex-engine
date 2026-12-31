@@ -1,5 +1,8 @@
 # Lost electrodes (MC_Maze val)
 
+> This is the first report. "Cortex C2" is Cortex before 2026-12-31. The current one, trained with neurons hidden at random,
+> is in [lost_electrodes_cortex.md](lost_electrodes_cortex.md).
+
 Measured 2026-12-28 22:01 EST on **cpu (Apple M4 Pro, 4 threads)** (torch 2.16.0, 1 thread per model).
 Script: `scripts/eval_lost_electrodes.py`; raw numbers and every list of silent electrodes:
 `lost_electrodes.json`. Rules, registered before the first run:

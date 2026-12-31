@@ -35,8 +35,7 @@ from cortex.utils.logging import get_logger
 log = get_logger(__name__)
 
 CHECKPOINT = Path(
-    "benchmarks/training/sliding/"
-    "cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed0_final.pt"
+    "benchmarks/training/sliding/" "cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed0_final.pt"
 )
 OUT = Path("benchmarks/training/hand_paths.json")
 START_MS, STOP_MS = -100, 650  # mean hand speed is under 6 mm/s before and 16 mm/s after

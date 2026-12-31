@@ -48,7 +48,8 @@ package from 6,262 to 4,590 lines and reproduced every result bit for bit.
 
 Cortex trailed a 0.5 M-parameter GRU until I gave it what the GRU has. [Section 4](#how-cortex-caught-up-with-the-gru)
 has that result: 0.918 against 0.903 at every 5 ms bin, with no attention left in the model. A plain
-GRU of the same size then scored 0.918 too, so the lead did not depend on my design.
+GRU of the same size then scored 0.918 too, so the lead did not depend on my design. Better training has
+since taken both of them to 0.929.
 
 The lesson I'd put first: **give the baseline the same tuning effort as the model,
 and make every benchmark prove it measures the path it claims to.**
@@ -271,7 +272,7 @@ without recurrence stayed level with the tuned Transformer.
 
 | Model, 3 seeds, val | Sliding | Every 5 ms bin | Cortex − model, every bin |
 |---|---|---|---|
-| **Cortex** (2.9 M) | **0.914** | **0.918** | — |
+| **Cortex** (2.9 M), before the training below | **0.914** | **0.918** | — |
 | GRU, plain, same size (2.9 M) | 0.913 | **0.918** | +0.001 [−0.002, +0.004] |
 | GRU, small (0.5 M) | 0.899 | 0.903 | +0.015 [+0.011, +0.019] |
 | Transformer, tuned (3.2 M) | 0.895 | 0.900 | +0.018 [+0.015, +0.022] |
@@ -293,6 +294,24 @@ Two more tests put the lead over the small GRU in proportion. With electrodes si
 nothing retrained, it holds to 20% silent, is gone at 30%, and at 50% Cortex is behind, 0.475 against 0.527
 ([report](../benchmarks/training/lost_electrodes.md)). And behind the same server the small GRU holds
 36 people inside 10 ms where Cortex holds 20.
+
+**A second round against the plain GRU.** I then looked for anything that only Cortex could use, with 18 more
+settings and every useful one given to the plain GRU as well
+([log](../benchmarks/training/experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)). The ideas came
+from POYO, POSSM, BACT and the winners of the Brain-to-Text competition. Hiding 30% of the neurons from every training
+window helped the most, followed by twice as many steps. On top of that, reading neurons by attention, spike times to 10 ms, several
+small stacks and learning from a mix of teachers did not help clearly. Four earlier days of the same monkey added almost nothing to Cortex.
+
+| 3 seeds, val | Sliding | Every 5 ms bin | 30% of electrodes silent |
+|---|---|---|---|
+| Cortex, new training | 0.925 | 0.929 | 0.881 |
+| Plain GRU of its size, new training | 0.927 | 0.929 | 0.890 |
+| Cortex, before | 0.914 | 0.918 | 0.764 |
+
+Cortex did look better than the plain GRU when both had very few reaches to learn from, and the comparison I had
+registered passed, but I had left out a GRU that starts from scratch with a loss at every time step, as Cortex does. Once I
+added it, the registered lead was gone. A narrower one with only 50 reaches held over 20 new draws on MC_Maze
+(+0.012 [+0.006, +0.019]) and not on another recording (+0.007 [−0.009, +0.024]), so I don't claim it.
 
 **POYO's opposite order.** POYO reports a transformer at 0.947 and a GRU at 0.889 on this recording.
 Its GRU reads 5 ms bins. On 5 ms bins my GRU drops from 0.901 to 0.876 on the holdout, 0.021 behind my
@@ -415,8 +434,8 @@ in 3.7 MB of weights instead of 9.8 MB fp32; Cortex-S goes from 49.6 MB in bf16 
 [selected Cortex-XS](../benchmarks/quantization/results_causal_xs_l32l2_tok50.md),
 [4.83 M Cortex-XS](../benchmarks/quantization/results_causal_xs_tok50.md).
 
-The Cortex that replaced these models keeps its score too: 0.9134 to 0.9136 on sliding windows in INT8
-against 0.9137 in bf16 ([table](../benchmarks/quantization/results_rate_path.md)). Only its linear layers
+The Cortex that replaced these models keeps its score too: 0.9246 to 0.9249 on sliding windows in INT8
+against 0.9249 in bf16 ([table](../benchmarks/quantization/results_cortex.md)). Only its linear layers
 convert, which hold 54% of the parameters. The GRU layers stay in fp32, so it shrinks from 11.6 MB
 to 6.9 MB and no further.
 
@@ -512,7 +531,7 @@ The status, stated plainly:
 
 | Area | Result | Status |
 |---|---|---|
-| Decoding, causal, every 5 ms bin | Cortex 0.918 ≈ plain GRU of its size 0.918 > small GRU 0.903 > tuned Transformer 0.900 ≈ first Cortex 0.897 > Wiener 0.697 > Kalman 0.612 | measured |
+| Decoding, causal, every 5 ms bin | Cortex 0.929 ≈ plain GRU of its size trained the same way 0.929 > small GRU 0.903 > tuned Transformer 0.900 ≈ first Cortex 0.897 > Wiener 0.697 > Kalman 0.612 | measured |
 | Decoding, causal, one target per trial, 50 ms bins (first version of Cortex) | GRU 0.725 > Transformer 0.711 > Cortex-XS 0.705 (4.8 M) ≈ 0.702 (2.4 M, selected) > Wiener 0.671 > Cortex-S 0.631 | measured |
 | Decoding, causal, 5 ms bins | GRU 0.704 > Transformer 0.700 > Wiener 0.671 > Cortex-S 0.623 > Cortex-XS 0.617 | measured |
 | Decoding, legacy | Wiener 0.697 > Transformer 0.646 > Cortex-S 0.597 > GRU 0.542 | measured |

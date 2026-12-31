@@ -68,7 +68,7 @@ RATE_PATH_VAL = Path("benchmarks/training/rate_path_val.json")
 HOLDOUT_JSON = OUT_DIR / "size_matched_gru_holdout.json"
 VAL_JSON = Path("benchmarks/training/size_matched_gru_val.json")
 
-# C2's recipe (make train-cortex), the same for every arm.
+# C2's recipe (make train-rate-path), the same for every arm.
 BATCH, STEPS, EVAL_EVERY, TRAIN_STRIDE_MS = 128, 12_000, 500, 5
 WEIGHT_DECAY, BETAS = 0.01, (0.9, 0.95)
 

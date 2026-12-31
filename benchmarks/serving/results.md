@@ -9,7 +9,8 @@ pending, on an NVIDIA L4
 ## Latency at a live pace
 
 2026-12-26, Apple M4 Pro laptop, CPU only, 2 threads for the server, Cortex (2.90 M, seed 0
-of `make train-cortex`). Report: [`cpu/latency_xs_rate_path.md`](cpu/latency_xs_rate_path.md).
+of `make train-rate-path`, the weights before the new training of 2026-12-31; the network and its
+calculations are the same). Report: [`cpu/latency_xs_rate_path.md`](cpu/latency_xs_rate_path.md).
 
 **20 people at once with 99 of 100 answers inside 10 ms**, on each of three freshly started
 servers, also when all 20 requests land at the same instant.
