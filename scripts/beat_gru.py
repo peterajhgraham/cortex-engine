@@ -33,6 +33,7 @@ import numpy as np
 import screen_rate_path as rate
 import torch
 from eval_sliding_window import BIN_MS, add_protocol_args, trial_bootstrap
+from fetch_other_days import DAYS
 from screen_dense_training import OUT_DIR, ci, split
 from torch import Tensor, nn
 
@@ -126,7 +127,20 @@ ROUNDS: dict[str, dict[str, Arm]] = {
     "small": {"gru-small-units3-every": replace(GRU_EVERY, width=214, layers=2)},
 }
 ARMS = {name: arm for arms in ROUNDS.values() for name, arm in arms.items()}
-PAIRS_WITH = ("gru", "cortex", "gru-units3")
+PAIRS_WITH = (
+    "gru",
+    "cortex",
+    "gru-units3",
+    "gru-units3-every",
+    "gru-units3-days-every",
+    "gru-units3-long-days-every",
+)
+# Arms whose predictions the log averages: is a mix of the two backbones better?
+MIXES = (
+    ("cortex-units3-long", "gru-units3"),
+    ("gru-units3", "gru-units1"),
+    ("cortex-units3-long", "cortex-units3-timing"),
+)
 
 # The few-trials test: how many labelled reaches a new day needs.
 FEW_TRIALS, FEW_STEPS = (50, 100, 200, 400), 6_000
@@ -310,8 +324,8 @@ def earlier_days(args: argparse.Namespace, device: torch.device) -> list[Recordi
     """The four days of fetch_other_days.py: every successful trial is a train trial, and
     each day has its own velocity scale and its own neurons."""
     out, offset = [], 0
-    files = sorted((Path(args.data_root) / OTHER_DAYS).glob("*.npz"))
-    if len(files) != 4:
+    files = [Path(args.data_root) / OTHER_DAYS / f"{day}.npz" for day in DAYS]
+    if not all(path.exists() for path in files):
         raise SystemExit("run scripts/fetch_other_days.py first")
     for path in files:
         day = np.load(path)
@@ -373,6 +387,12 @@ def batches(
 
 
 # ── One fit ───────────────────────────────────────────────────────────────────
+
+
+def keep_devices_apart(args: argparse.Namespace) -> None:
+    """Fits from a CPU or CUDA run get their own folder; the published ones are from MPS."""
+    if args.device != "mps":
+        args.cache = args.cache / args.device
 
 
 def fit_path(args: argparse.Namespace, arm: str, seed: int) -> Path:
@@ -571,7 +591,7 @@ def run_stage(args: argparse.Namespace) -> None:
         out.mkdir(parents=True, exist_ok=True)
         flags = ["--seed", seed, "--dandiset", args.dandiset, "--device", args.device]
         flags += ["--trials", trials]
-        flags += ["--cache", args.cache, "--data-root", args.data_root]
+        flags += ["--cache", args.base_cache, "--data-root", args.data_root]
         with (out / "fit.log").open("a") as f:
             return subprocess.run(
                 [sys.executable, __file__, "fit", arm, *map(str, flags)],
@@ -592,6 +612,7 @@ def run_report(args: argparse.Namespace) -> None:
     sessions = rate.sessions_of(args)
     done = [a for a in ARMS if all((fit_path(args, a, s) / "fit.json").exists() for s in range(3))]
     rows: dict[str, Any] = {}
+    mixes: dict[str, Any] = {" + ".join(m): {"r2_seeds": [], "error_r_seeds": []} for m in MIXES}
     point: dict[str, dict[str, list[float]]] = {s: {a: [] for a in done} for s in rate.SETS}
     boot: dict[str, dict[str, list[np.ndarray]]] = {s: {a: [] for a in done} for s in rate.SETS}
     for seed in range(3):
@@ -608,10 +629,18 @@ def run_report(args: argparse.Namespace) -> None:
             for a in done:
                 point[s][a].append(r2[a])
                 boot[s][a].append(draws[a])
+            if s == "whole_trial" and not args.trials:
+                y = torch.from_numpy(ds.targets_normalized)
+                for a, b in MIXES:
+                    p, q = fits[a][s], fits[b][s]
+                    errors = np.corrcoef((p - y).flatten(), (q - y).flatten())
+                    mix = mixes[f"{a} + {b}"]
+                    mix["r2_seeds"].append(r2_score(y, (p + q) / 2))
+                    mix["error_r_seeds"].append(float(errors[0, 1]))
     for a in done:
         fits_json = [json.loads((fit_path(args, a, s) / "fit.json").read_text()) for s in range(3)]
         rows[a] = {
-            "recipe": asdict(ARMS[a]),
+            "recipe": fits_json[0]["recipe"],  # as trained: few trials take fewer steps
             "n_params": fits_json[0]["n_params"],
             "selected_step": [f["selected_step"] for f in fits_json],
             "wall_s": [f["wall_s"] for f in fits_json],
@@ -631,7 +660,9 @@ def run_report(args: argparse.Namespace) -> None:
             }
     record = json.loads(args.out.read_text()) if args.out.exists() else {}
     key = f"{args.trials}_trials" if args.trials else "all_trials"
-    args.out.write_text(json.dumps({**record, **rate.stamp(1), key: rows}, indent=2))
+    stamp = {**rate.stamp(1), "trained_and_predicted_on": fits_json[0]["hardware"]}
+    extra = {} if args.trials else {"averaged_predictions": mixes}
+    args.out.write_text(json.dumps({**record, **stamp, **extra, key: rows}, indent=2))
     for a, row in sorted(rows.items(), key=lambda kv: -kv[1]["whole_trial"]["r2"]):
         w = row["whole_trial"]
         d = w.get("minus_gru", {"point": 0.0, "lo": 0.0, "hi": 0.0})
@@ -663,6 +694,8 @@ def main() -> None:
         else:
             c.add_argument("--out", type=Path, default=OUT)
     args = p.parse_args()
+    args.base_cache = args.cache
+    keep_devices_apart(args)
     commands[args.command](args)
 
 

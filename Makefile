@@ -235,7 +235,7 @@ CORTEX_RUN = cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed$(1)
 train-cortex:
 	python scripts/fetch_other_days.py
 	python scripts/beat_gru.py fit cortex-units3-long-days --seed $(SEED) --device $(DEVICE)
-	python scripts/eval_beat_gru.py export --seed $(SEED)
+	python scripts/eval_beat_gru.py export --seed $(SEED) --device $(DEVICE)
 
 eval-cortex:
 	python scripts/eval_cortex.py scores

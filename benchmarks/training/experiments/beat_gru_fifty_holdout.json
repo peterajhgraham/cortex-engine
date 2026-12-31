@@ -3,6 +3,7 @@
   "hardware": "cpu (Apple M4 Pro, 10 threads)",
   "torch": "2.16.0",
   "threads": 1,
+  "predicted_on": "mps (Apple M4 Pro)",
   "no_val_read": true,
   "n_boot": 2000,
   "cortex-units3": {

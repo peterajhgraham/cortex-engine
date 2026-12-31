@@ -4,10 +4,11 @@ Measured 2026-12-31 00:54 EST on **cpu (Apple M4 Pro, 3 threads)** (torch 2.16.0
 checkpoints by `scripts/eval_cortex.py scores`; raw numbers in `cortex_val.json`. Causal 600 ms
 windows, 574 val trials, mean of 3 seeds. "Sliding" scores a window every 50 ms of each trial, "per bin"
 all 140 bins of 5 ms around movement onset. Intervals are 95% from 2,000 resamples of whole val trials, the same
-for every row; they do not cover the training seeds.
+for every row; they do not cover the training seeds. The row "GRU of Cortex's size, without the new training" is copied from
+[`beat_gru_val.json`](beat_gru_val.json), which used these trials and resamples, because its weights are not in the repository.
 
-"The new training" hides 30% of the neurons from every training window, first trains on four earlier days of the same
-monkey, and takes twice as many steps ([how it was chosen](experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)).
+"The new training" hides 30% of the neurons from every training window, first trains for 24,000 steps on four earlier days of
+the same monkey, and then for 24,000 on this recording, twice as many as before ([how it was chosen](experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)).
 Only the first two networks have it.
 
 | Decoder | Sliding R² | Per-bin R² | Per-bin seeds | Cortex − decoder, sliding | Cortex − decoder, per bin |

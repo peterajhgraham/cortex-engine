@@ -3,6 +3,7 @@
   "hardware": "cpu (Apple M4 Pro, 10 threads)",
   "torch": "2.16.0",
   "threads": 1,
+  "predicted_on": "mps (Apple M4 Pro)",
   "C3": "cortex-units3-long-days",
   "GRU_PLUS": "gru-units3-long-days-every",
   "n_boot": 2000,

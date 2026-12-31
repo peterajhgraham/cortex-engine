@@ -4,9 +4,10 @@
     python scripts/eval_cortex.py electrodes   # the same with 0 to 50% of the electrodes silent
 
 Nothing is trained but the Wiener and Kalman filters, which are closed-form, and nothing is
-chosen. Rows that an earlier report scored must reproduce it, or the script stops. How the
-checkpoints were trained and chosen: benchmarks/training/experiments/README.md, "Beating a
-GRU of Cortex's size".
+chosen. Rows that an earlier report scored must reproduce it, or the script stops; the two
+networks that `make train-cortex` can retrain only get a note. How the checkpoints were
+trained and chosen: benchmarks/training/experiments/README.md, "Beating a GRU of Cortex's
+size".
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from cortex.training.baselines import (
     predict,
 )
 from cortex.training.eval import r2_score
-from cortex.utils.device import hardware_name
+from cortex.utils.device import hardware_name, select_device
 
 OUT = Path("benchmarks/training/cortex_val.md")
 ELECTRODES_OUT = Path("benchmarks/training/lost_electrodes_cortex.md")
@@ -66,9 +67,12 @@ SILENCED = (CORTEX, LARGE_GRU, OLD_CORTEX, "GRU, small", "Transformer")
 TOLERANCE = 1e-4  # of a reproduced R²: thread counts and devices round differently
 
 
-def reproduces(what: str, got: float, want: float) -> None:
+def reproduces(what: str, got: float, want: float, retrainable: bool = False) -> None:
     if abs(got - want) > TOLERANCE:
-        raise SystemExit(f"{what}: R² {got}, an earlier report has {want}")
+        text = f"{what}: R² {got:.4f}, an earlier report has {want:.4f}"
+        if not retrainable:
+            raise SystemExit(text)
+        print(f"note: {text}; expected only if you trained this checkpoint yourself")
 
 
 def large_gru(seed: int) -> CausalGRU:
@@ -125,8 +129,8 @@ def run_scores(args: argparse.Namespace) -> None:
             reproduces(f"{row}, {p}", point[row], m["sliding_r2"] if p == "sliding" else m[p]["r2"])
         reproduces(f"Kalman, {p}", point["Kalman filter"], kalman["models"][ek.KALMAN][p]["point"])
         old_run = earlier["MC_Maze"]["whole_trial" if p == "sliding" else p]
-        reproduces(f"Cortex, {p}", point[CORTEX], old_run["r2"][earlier["C3"]])
-        reproduces(f"Large GRU, {p}", point[LARGE_GRU], old_run["r2"][earlier["GRU_PLUS"]])
+        reproduces(f"Cortex, {p}", point[CORTEX], old_run["r2"][earlier["C3"]], True)
+        reproduces(f"Large GRU, {p}", point[LARGE_GRU], old_run["r2"][earlier["GRU_PLUS"]], True)
 
         for row, ps in preds.items():
             entry: dict[str, Any] = {
@@ -172,10 +176,11 @@ Measured {res['date']} on **{res['hardware']}** (torch {res['torch']}, {res['thr
 checkpoints by `scripts/eval_cortex.py scores`; raw numbers in `{OUT.with_suffix('.json').name}`. Causal {res['window_ms']} ms
 windows, {res['n_val_trials']} val trials, mean of 3 seeds. "Sliding" scores a window every 50 ms of each trial, "per bin"
 all {res['offsets_per_trial']} bins of 5 ms around movement onset. Intervals are 95% from {res['n_boot']:,} resamples of whole val trials, the same
-for every row; they do not cover the training seeds.
+for every row; they do not cover the training seeds. The row "{UNTRAINED_GRU}" is copied from
+[`{BEAT_GRU_VAL.name}`]({BEAT_GRU_VAL.name}), which used these trials and resamples, because its weights are not in the repository.
 
-"The new training" hides 30% of the neurons from every training window, first trains on four earlier days of the same
-monkey, and takes twice as many steps ([how it was chosen](experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)).
+"The new training" hides 30% of the neurons from every training window, first trains for 24,000 steps on four earlier days of
+the same monkey, and then for 24,000 on this recording, twice as many as before ([how it was chosen](experiments/README.md#beating-a-gru-of-cortexs-size-2026-12-29)).
 Only the first two networks have it.
 
 | Decoder | Sliding R² | Per-bin R² | Per-bin seeds | Cortex − decoder, sliding | Cortex − decoder, per bin |
@@ -187,7 +192,9 @@ Only the first two networks have it.
 # ── Lost electrodes ───────────────────────────────────────────────────────────
 
 
-def dense_model(row: str, seed: int, n_neurons: int) -> Callable[[Tensor], Tensor]:
+def dense_model(
+    row: str, seed: int, n_neurons: int, device: torch.device
+) -> Callable[[Tensor], Tensor]:
     """The checkpoint as (B, 12, N) counts -> (B, 2). Cortex takes at most 7 spikes of a
     neuron per step, as its served tokens do."""
     if row in (CORTEX, OLD_CORTEX):
@@ -210,7 +217,7 @@ def dense_model(row: str, seed: int, n_neurons: int) -> Callable[[Tensor], Tenso
         decoder = bench.Decoder(bench.C2, n_neurons)
         decoder.load_state_dict(dense)
         cap = config.spike_value_buckets - 1
-        decoder.to("mps" if torch.backends.mps.is_available() else "cpu").eval()
+        decoder.to(device).eval()
         return lambda x: decoder(x.clamp(max=cap)[:, :, None])[0, :, -1]
     model: nn.Module
     if row == LARGE_GRU:
@@ -220,11 +227,11 @@ def dense_model(row: str, seed: int, n_neurons: int) -> Callable[[Tensor], Tenso
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
         model = {"GRU, small": GRUDecoder, "Transformer": VanillaTransformer}[row](**ckpt["model"])
         model.load_state_dict(ckpt["state"])
-    return model.to("mps" if torch.backends.mps.is_available() else "cpu").eval()
+    return model.to(device).eval()
 
 
 def run_electrodes(args: argparse.Namespace) -> None:
-    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    device = select_device()
     electrode_of = el.unit_electrodes(Path(args.data_root) / MC_MAZE_NWB)
     first = json.loads(el.OUT.with_suffix(".json").read_text())
     draws = el.draw_losses(electrode_of, el.SHARES, first["n_draws"], first["draw_seed"])
@@ -241,7 +248,7 @@ def run_electrodes(args: argparse.Namespace) -> None:
     models: dict[str, Any] = {}
     boots: dict[tuple[str, int], np.ndarray] = {}
     for row in SILENCED:
-        nets = [dense_model(row, s, counts.shape[-1]) for s in range(3)]
+        nets = [dense_model(row, s, counts.shape[-1], device) for s in range(3)]
         shares = []
         for k, share in enumerate((0.0, *el.SHARES)):
             points, resamples = [], []

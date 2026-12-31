@@ -60,8 +60,8 @@
     "bin_size_ms": 5,
     "token_bin_ms": 50,
     "holdout_frac": 0.1,
-    "seed": 2,
     "train_stride_ms": 5,
-    "train_step_targets": true
+    "train_step_targets": true,
+    "seed": 2
   }
 }

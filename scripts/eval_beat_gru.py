@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,15 +24,27 @@ import numpy as np
 import screen_rate_path as rate
 import size_matched_gru as sized
 import torch
-from beat_gru import ARMS, FIFTY_ARMS, FIFTY_SEEDS, MAZE, Decoder, Windows, fit_path, predict
+from beat_gru import (
+    ARMS,
+    FIFTY_ARMS,
+    FIFTY_SEEDS,
+    MAZE,
+    Decoder,
+    Windows,
+    fit_path,
+    keep_devices_apart,
+    predict,
+)
 from eval_sliding_window import add_protocol_args, trial_bootstrap
 from screen_dense_training import OUT_DIR, ci, split
 from torch import Tensor
 
 from cortex.data.nlb import NLBDataset, SessionData
-from cortex.models.cortex import CortexModel, load_checkpoint_model
+from cortex.models.config import CORTEX_XS
+from cortex.models.cortex import CortexModel
 from cortex.training.baselines import CausalGRU
 from cortex.training.eval import r2_score
+from cortex.utils.device import hardware_name
 
 MEDIUM = "000139"
 FIFTY_JSON = OUT_DIR / "beat_gru_fifty_holdout.json"
@@ -42,8 +55,39 @@ FINALISTS = (C3, GRU_PLUS, "gru")
 EXPORTED = "cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed{}"
 EXPORTED_GRU = "gru_large_units3_days_sliding_seed{}"
 LARGE_JSON = OUT_DIR.parent / "beat_gru_large.json"
+# What C3 is to the server: the network of `make train-rate-path` and its input windows.
+SERVED = CORTEX_XS.model_copy(
+    update={
+        "rate_path": "only",
+        "max_time_bins": 12,
+        "causal": True,
+        "last_step_readout": True,
+        "num_layers": 3,
+        "recurrent_layers": 3,
+        "dropout": 0.1,
+        "num_latents": 32,
+        "per_dim_readout": True,
+        "use_masked_spike_head": False,
+    }
+)
+PROTOCOL = {
+    "protocol": "sliding_window",
+    "window_ms": 600,
+    "stride_ms": 50,
+    "bin_size_ms": 5,
+    "token_bin_ms": 50,
+    "holdout_frac": 0.1,
+    "train_stride_ms": 5,
+    "train_step_targets": True,
+}
 
 Sets = dict[str, NLBDataset]
+
+
+def stamp(args: argparse.Namespace) -> dict[str, Any]:
+    """When and where: the networks ran on `args.device`, the resampling on the CPU."""
+    kept = {k: v for k, v in rate.stamp(1).items() if k != "no_val_read"}
+    return {**kept, "predicted_on": hardware_name(torch.device(args.device))}
 
 
 def draw_interval(
@@ -111,7 +155,8 @@ def run_fifty(args: argparse.Namespace) -> None:
         args.n_boot,
         same_trials=False,
     )
-    FIFTY_JSON.write_text(json.dumps({**rate.stamp(1), "n_boot": args.n_boot, **res}, indent=2))
+    record = {**stamp(args), "no_val_read": True, "n_boot": args.n_boot, **res}
+    FIFTY_JSON.write_text(json.dumps(record, indent=2))
     print({a: round(res[a]["r2"], 4) for a in FIFTY_ARMS})
     show("50 reaches, holdout: Cortex - GRU", res["cortex_minus_gru"])
 
@@ -209,8 +254,7 @@ def run_val(args: argparse.Namespace) -> None:
     if missing:
         raise SystemExit(f"val waits for every fit; missing {missing}")
     res = {name: score_recording(args, d, fifty) for name, d in recordings.items()}
-    stamp = {k: v for k, v in rate.stamp(1).items() if k != "no_val_read"}
-    record = {**stamp, "C3": C3, "GRU_PLUS": GRU_PLUS, "n_boot": args.n_boot, **res}
+    record = {**stamp(args), "C3": C3, "GRU_PLUS": GRU_PLUS, "n_boot": args.n_boot, **res}
     VAL_JSON.write_text(json.dumps(record, indent=2))
     for name, r in res.items():
         for s in rate.SETS:
@@ -265,8 +309,7 @@ def run_large(args: argparse.Namespace) -> None:
         [("C3", "GRU+"), ("C3", "C2"), ("C3", "committed"), ("GRU+", "committed")],
         sized.LARGE,
     )
-    stamp = {k: v for k, v in rate.stamp(1).items() if k != "no_val_read"}
-    record = {**stamp, "C3": C3, "GRU_PLUS": GRU_PLUS, "n_boot": args.n_boot, **res}
+    record = {**stamp(args), "C3": C3, "GRU_PLUS": GRU_PLUS, "n_boot": args.n_boot, **res}
     LARGE_JSON.write_text(json.dumps(record, indent=2))
     for s in rate.SETS:
         print(s, {m: round(v[s]["r2"], 4) for m, v in res["models"].items()})
@@ -294,58 +337,77 @@ def cortex_state(model: CortexModel, bench: dict[str, Tensor]) -> dict[str, Tens
     return {**state, "rates.neuron_emb.weight": vectors}
 
 
+def put(payload: dict[str, Any], path: Path, check: Callable[[Path], None]) -> None:
+    """Save a checkpoint at `path` only once `check` has passed on the file itself."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trial = path.with_suffix(".unchecked")
+    torch.save(payload, trial)
+    try:
+        check(trial)
+        os.replace(trial, path)
+    finally:
+        trial.unlink(missing_ok=True)
+
+
 def run_export(args: argparse.Namespace) -> None:
-    """Write C3's three seeds next to the other checkpoints, and check each one: the served
-    model must give the bench's holdout predictions. It reads at most 7 spikes of a neuron
-    per 50 ms where the bench reads all, so the few windows with more may differ."""
+    """Write both finalists next to the other checkpoints, each only if the file gives the
+    bench's holdout predictions. The served Cortex reads at most 7 spikes of a neuron per
+    50 ms where the bench reads all, so the few windows with more may differ."""
     args.dandiset, args.trials = MAZE, 0
     sessions = rate.sessions_of(args)
     for seed in range(3) if args.seed is None else [args.seed]:
-        fit = fit_path(args, C3, seed)
-        saved = torch.load(fit / "fit.pt")
-        model, config, protocol = load_checkpoint_model(rate.SLIDING / sized.C2.format(seed))
-        model.load_state_dict(cortex_state(model, saved["state"]))
-        path = args.export_dir / f"{EXPORTED.format(seed)}_final.pt"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(
-            {
-                "model_state_dict": model.state_dict(),
-                "config": config,
-                "protocol": {**protocol, "seed": seed},
-            },
-            path,
-        )
         ds = split(sessions, args, "holdout", seed)
-        served = sized.cortex_predictions(ds, path, rate.CPU)[0]
         windows = Windows(sessions[0].bin_counts, rate.CPU)
         starts = torch.tensor([a for _, a, _ in ds.windows])
-        per_step = [windows(s).sum(2).amax((1, 2)) for s in starts.split(256)]
-        within = torch.cat(per_step) < config.spike_value_buckets
-        gap = float((served - saved["whole_trial"])[within].abs().max())
-        if gap > 1e-3 or within.float().mean() < 0.99:
-            raise SystemExit(f"{path}: predictions differ from the bench by up to {gap}")
+        counts = torch.cat([windows(s).sum(2) for s in starts.split(256)])  # (windows, 12, N)
+
+        def same(served: Tensor, bench: Tensor, where: Tensor, name: str) -> None:
+            gap = float((served - bench)[where].abs().max())
+            if gap > 1e-3 or where.float().mean() < 0.99:
+                raise SystemExit(f"{name}: predictions differ from the bench by up to {gap}")
+            print(f"{name}: largest gap to the bench {gap:.1e}")
+
+        fit = fit_path(args, C3, seed)
+        saved = torch.load(fit / "fit.pt")
+        name, protocol = EXPORTED.format(seed), {**PROTOCOL, "seed": seed}
+
+        within = counts.amax((1, 2)) < SERVED.spike_value_buckets
+
+        def check_cortex(
+            path: Path, bench: Tensor = saved["whole_trial"], ds: Any = ds, within: Tensor = within
+        ) -> None:
+            same(sized.cortex_predictions(ds, path, rate.CPU)[0], bench, within, path.stem)
+
+        model = CortexModel(SERVED)
+        state = cortex_state(model, saved["state"])
+        model.load_state_dict(state)  # stops on a missing or extra weight
+        payload = {"model_state_dict": state, "config": SERVED, "protocol": protocol}
+        put(payload, args.export_dir / f"{name}_final.pt", check_cortex)
         summary = json.loads((fit / "fit.json").read_text())
-        record = path.with_name(f"{EXPORTED.format(seed)}_train.json")
+        record = args.export_dir / f"{name}_train.json"
         record.write_text(json.dumps({**summary, "protocol": protocol}, indent=2) + "\n")
-        print(f"{path}: holdout R² {summary['whole_trial_r2']:.4f}, largest gap {gap:.1e}")
 
         # The plain GRU: scripts/serve_gru.py and scripts/eval_cortex.py read this form.
         fit = fit_path(args, GRU_PLUS, seed)
         if not (fit / "fit.json").exists():
             continue
-        state = {
-            k.removeprefix("stacks.0."): v for k, v in torch.load(fit / "fit.pt")["state"].items()
-        }
-        arm = ARMS[GRU_PLUS]
-        n_neurons = sessions[0].bin_counts.shape[1]
-        kwargs = {"n_neurons": n_neurons, "hidden": arm.width, "layers": arm.layers}
-        CausalGRU(**kwargs).load_state_dict(state)  # stops on a missing or extra weight
-        gru = args.export_dir / f"{EXPORTED_GRU.format(seed)}_final.pt"
-        torch.save({"model": kwargs, "state": state}, gru)
+        saved = torch.load(fit / "fit.pt")
+        state = {k.removeprefix("stacks.0."): v for k, v in saved["state"].items()}
+        arm, name = ARMS[GRU_PLUS], EXPORTED_GRU.format(seed)
+        kwargs = {"n_neurons": counts.shape[-1], "hidden": arm.width, "layers": arm.layers}
+
+        def check_gru(path: Path, bench: Tensor = saved["whole_trial"]) -> None:
+            ckpt = torch.load(path)
+            gru = CausalGRU(**ckpt["model"]).eval()
+            gru.load_state_dict(ckpt["state"])
+            with torch.no_grad():
+                served = torch.cat([gru(c)[:, -1] for c in counts.split(256)])  # noqa: B023
+            same(served, bench, torch.ones(len(served), dtype=torch.bool), path.stem)
+
+        put({"model": kwargs, "state": state}, args.export_dir / f"{name}_final.pt", check_gru)
         summary = json.loads((fit / "fit.json").read_text())
-        gru.with_name(f"{EXPORTED_GRU.format(seed)}_train.json").write_text(
-            json.dumps(summary, indent=2) + "\n"
-        )
+        record = args.export_dir / f"{name}_train.json"
+        record.write_text(json.dumps(summary, indent=2) + "\n")
 
 
 def main() -> None:
@@ -363,6 +425,7 @@ def main() -> None:
         c.add_argument("--export-dir", type=Path, default=rate.SLIDING)
         c.set_defaults(device="mps")
     args = p.parse_args()
+    keep_devices_apart(args)
     commands[args.command](args)
 
 
