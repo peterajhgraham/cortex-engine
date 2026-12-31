@@ -1884,6 +1884,28 @@ So that one comparison is repeated on 20 draws that nothing above has used:
 Round 4 is finished as registered. A restart of the laptop cut it off, and its fits now run one at a time, with their memory
 logged. Predictions are made 256 windows at a time, not 2,048, which changes no result beyond rounding.
 
+### Round 4, the repeat with 50 reaches, and what goes to val (registered 2026-12-30 21:59 EST)
+
+| Arm | R² | Seeds 0, 1, 2 | − `gru` [95% CI] | Per-bin (logged) |
+|---|---|---|---|---|
+| `gru-units3-long-days-every` | 0.9226 | 0.9187, 0.9251, 0.9240 | +0.0096 [+0.0048, +0.0145] | 0.9279 |
+| `gru-units3-every` | 0.9213 | 0.9161, 0.9247, 0.9230 | +0.0083 [+0.0040, +0.0126] | 0.9253 |
+| `cortex-units3-mixed` | 0.9201 | 0.9164, 0.9230, 0.9210 | +0.0071 [+0.0032, +0.0113] | 0.9244 |
+| `gru-units3-every-lr10` | 0.9201 | 0.9167, 0.9228, 0.9206 | +0.0070 [+0.0022, +0.0118] | 0.9251 |
+| `cortex-units3-attend` | 0.9183 | 0.9154, 0.9221, 0.9174 | +0.0053 [+0.0014, +0.0093] | 0.9233 |
+
+Neither new design helps: reading the neurons by attention is level with the plain sum (`cortex-units3`, 0.9186), and the two stacks side by side
+stay below `cortex-units3-long`. That is 19 Cortex settings and 11 for the plain GRU, and the search ends here.
+
+- **C3** is `cortex-units3-long-days`, the best Cortex (0.9216). **GRU+** is `gru-units3-long-days-every`, the best plain GRU (0.9226). C3 − GRU+ on the
+  holdout is −0.0010 [−0.0039, +0.0018].
+- **50 reaches, 20 new draws:** Cortex 0.765, the plain GRU 0.755, difference **+0.010 [+0.001, +0.020]**, Cortex ahead on 14 draws of 20. The interval is above 0,
+  so by the rule above the same pairs go to val on MC_Maze and on MC_Maze_Medium. The first three draws had shown +0.019.
+
+Val is read once by `scripts/eval_beat_gru.py val`: C3 − the committed plain GRU, C3 − GRU+, GRU+ − the committed plain GRU, and the 50-reach
+difference. On MC_Maze_Medium all recipes are trained from scratch there without any change, and the bench's `gru` stands in for the
+committed one. It is a small recording (250 trials in all, against 2,295), so its intervals will be wide.
+
 ## Selected recipe (since 2026-12-14: e20)
 
 Cortex-XS cut to 32 latents and 2 self-attention layers (2.44 M params), one
