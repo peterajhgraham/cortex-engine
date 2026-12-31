@@ -12,7 +12,7 @@ import torch
 from cortex.data.nlb import NLBDataset, SessionData, rebin, training_segments
 from cortex.models.config import CORTEX_XS
 from cortex.serve.worker import InferenceWorker
-from cortex.training.baselines import GRUDecoder
+from cortex.training.baselines import CausalGRU, GRUDecoder
 from tests.unit._scripts import load_script
 
 
@@ -31,11 +31,16 @@ def serve_gru(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     return load_script("serve_gru")
 
 
-def test_served_gru_equals_the_baseline_on_its_own_counts(serve_gru, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("one_way", [False, True])
+def test_served_gru_equals_the_baseline_on_its_own_counts(  # type: ignore[no-untyped-def]
+    serve_gru, tmp_path: Path, one_way: bool
+) -> None:
     """Native 5 ms events, counts above any value bucket and silent neurons included."""
     torch.manual_seed(0)
     kwargs = {"n_neurons": 9, "hidden_dim": 8, "num_layers": 2, "behavior_dim": 2, "dropout": 0.1}
-    gru = GRUDecoder(**kwargs).eval()
+    if one_way:
+        kwargs = {"n_neurons": 9, "hidden": 8, "layers": 2}
+    gru = (CausalGRU if one_way else GRUDecoder)(**kwargs).eval()
     torch.save({"model": kwargs, "state": gru.state_dict()}, tmp_path / "gru.pt")
     rng = np.random.default_rng(0)
     windows = rng.poisson(0.2, (3, 120, 9))
@@ -60,7 +65,7 @@ def test_served_gru_equals_the_baseline_on_its_own_counts(serve_gru, tmp_path: P
     worker.shutdown()
     with torch.no_grad():
         x = torch.from_numpy(np.stack([rebin(w, 10) for w in windows]).astype(np.float32))
-        expected = gru(x)
+        expected = gru(x)[:, -1] if one_way else gru(x)
     torch.testing.assert_close(torch.tensor(served), expected, atol=1e-6, rtol=0)
 
 

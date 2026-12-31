@@ -1,7 +1,8 @@
 .PHONY: help install dev-install lint format typecheck test test-fast test-gpu \
         data checkpoints train-xs train-s train-m train-fsdp train-sliding eval eval-sliding \
         eval-per-bin eval-dense tune-transformer tune-gru eval-tuned-transformer \
-        train-cortex eval-cortex eval-second-session eval-hand-paths eval-kalman \
+        train-cortex train-rate-path eval-cortex eval-rate-path eval-second-session \
+        eval-hand-paths eval-kalman \
         eval-lost-electrodes \
         bench-kernels bench-latency bench-serving bench-serving-http bench-quant verify-serving \
         figures demo demo-gif serve docker-build docker-build-cpu docker-up docker-up-cpu \
@@ -25,13 +26,15 @@ help:
 	@echo ""
 	@echo "  Data + training (DEVICE=cpu unless overridden):"
 	@echo "    data           Download MC_Maze (DANDI 000128, ~690 MB) into ./data"
-	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (325 MB)"
+	@echo "    checkpoints    Fetch the trained checkpoints from git-lfs (395 MB)"
 	@echo "    train-xs/-s/-m Train Cortex-XS / S / M, causal protocol"
 	@echo "                   (TOKEN_BIN_MS=50 SEED=0 DEVICE=cpu; TAG=, OUT_DIR= rename/redirect output;"
 	@echo "                   DEVICE=cuda trains in bf16 autocast, BF16= for fp32)"
 	@echo "    eval           Trial-aligned eval: Wiener baselines + every trained Cortex checkpoint"
 	@echo "    train-fsdp     Multi-GPU FSDP2 via torchrun (MODEL=s NPROC=2)"
-	@echo "    train-cortex   Cortex, the model the README scores, FSDP loop, CPU (SEED=0)"
+	@echo "    train-cortex   Cortex, the model the README scores (SEED=0 DEVICE=cpu|mps|cuda);"
+	@echo "                   first streams four earlier recordings (1.4 GB) and keeps 200 MB"
+	@echo "    train-rate-path  The same network without the earlier days, FSDP loop, CPU (SEED=0)"
 	@echo "    train-sliding  The same for the first version of Cortex, with attention (SEED=0)"
 	@echo "    eval-sliding   Sliding-window eval: the 50 ms-stride checkpoints + Wiener/GRU/Transformer"
 	@echo "    eval-per-bin   Per-bin eval (every 5 ms around onset) of the sliding models + onset"
@@ -41,7 +44,8 @@ help:
 	@echo "                   20 CPU hours; JOBS=8 single-thread fits at a time)"
 	@echo "    tune-gru       The same for the GRU baseline (17 settings, about 4 CPU hours)"
 	@echo "    eval-tuned-transformer  eval-dense plus the tuned Transformer row"
-	@echo "    eval-cortex    eval-tuned-transformer plus Cortex: every row of the README table"
+	@echo "    eval-cortex    Every row of the README table, from the committed checkpoints"
+	@echo "    eval-rate-path  eval-tuned-transformer plus the train-rate-path checkpoints"
 	@echo "    eval-second-session  Train every sliding recipe on MC_Maze_Large (149 MB) and score it"
 	@echo "    eval-hand-paths  Decoded against real hand paths on val: the data of the README picture"
 	@echo "    eval-kalman    Choose a Kalman filter on the holdout, then score it on val"
@@ -224,12 +228,24 @@ eval-tuned-transformer:
 	    $(foreach f,$(E20_CKPTS),--e20-checkpoint $(f)) \
 	    --out benchmarks/training/tuned_transformer_val.md
 
-# Cortex (benchmarks/training/experiments/README.md, "A rate path for Cortex", where it
-# is C2): one latent per 50 ms bin, the sum of the bin's spikes, then three blocks whose
+# Cortex (benchmarks/training/experiments/README.md, "Beating a GRU of Cortex's size", where
+# it is C3): the network of train-rate-path, trained on four earlier days first, with 30% of
+# the neurons hidden from every window. One fit runs at a time, under 9 GB of GPU memory.
+CORTEX_RUN = cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed$(1)
+train-cortex:
+	python scripts/fetch_other_days.py
+	python scripts/beat_gru.py fit cortex-units3-long-days --seed $(SEED) --device $(DEVICE)
+	python scripts/eval_beat_gru.py export --seed $(SEED)
+
+eval-cortex:
+	python scripts/eval_cortex.py scores
+
+# The network without that training ("A rate path for Cortex", where it is C2): one latent
+# per 50 ms bin, the sum of the bin's spikes, then three blocks whose
 # time mixing is a GRU, with a target at every bin. 3 threads, the setting of the
 # committed checkpoints.
 RATE_PATH_RUN = cortex_xs_gru3_dense_lr3_drop1_tok50_stride5_sliding_seed$(1)
-train-cortex:
+train-rate-path:
 	OMP_NUM_THREADS=3 VECLIB_MAXIMUM_THREADS=3 python -m cortex.training.train \
 	    --config-name=cortex_xs seed=$(SEED) experiment_name=$(call RATE_PATH_RUN,$(SEED)) \
 	    model.rate_path=only model.max_time_bins=12 model.causal=true model.last_step_readout=true \
@@ -242,7 +258,7 @@ train-cortex:
 	cp checkpoints/sliding/$(call RATE_PATH_RUN,$(SEED))/train.json $(SLIDING_DIR)/$(call RATE_PATH_RUN,$(SEED))_train.json
 
 RATE_PATH_CKPTS := $(foreach s,0 1 2,$(SLIDING_DIR)/$(call RATE_PATH_RUN,$(s))_final.pt)
-eval-cortex:
+eval-rate-path:
 	OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 python scripts/eval_per_bin.py --threads 10 \
 	    $(foreach f,$(SLIDING_CKPTS),--checkpoint $(f)) \
 	    $(foreach f,$(DENSE_CKPTS),--extra-checkpoint $(f)) \
@@ -265,8 +281,9 @@ eval-kalman:
 	python scripts/eval_kalman.py screen
 	python scripts/eval_kalman.py score
 
+# The first report (scripts/eval_lost_electrodes.py) has more decoders and an older Cortex.
 eval-lost-electrodes:
-	python scripts/eval_lost_electrodes.py --jobs 4
+	python scripts/eval_cortex.py electrodes
 
 # Causal protocol; scores every trained checkpoint and keeps the GRU/Transformer
 # rows already in the report (add --neural-baselines to retrain them).
@@ -284,7 +301,7 @@ bench-kernels:
 	python scripts/render_kernel_results.py $(KERNELS_DIR)
 
 # The checkpoint the README's accuracy numbers come from (seed 0 of make train-cortex).
-SHIPPED := $(SLIDING_DIR)/$(call RATE_PATH_RUN,0)_final.pt
+SHIPPED := $(SLIDING_DIR)/$(call CORTEX_RUN,0)_final.pt
 
 # Needs `make data checkpoints`. CORTEX_* variables reach the server.
 bench-latency:

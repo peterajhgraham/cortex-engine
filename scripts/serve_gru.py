@@ -1,9 +1,10 @@
-"""The real server with the GRU baseline behind it, to time it in the same live test as Cortex.
+"""The real server with a plain GRU behind it, to time it in the same live test as Cortex.
 
 Only the network differs: the app, the queue, the batching, the event checks and the
 re-binning are cortex.serve's. Used by `scripts/latency_test.py --gru` and
 `scripts/verify_serving.py --gru`, with the checkpoints of
-`scripts/tune_baseline.py gru export`. It is a benchmark, not a second product.
+`scripts/tune_baseline.py gru export` (the small GRU) or `scripts/eval_beat_gru.py export`
+(the one of Cortex's size). It is a benchmark, not a second product.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from torch import Tensor, nn
 from cortex.models.config import CortexConfig
 from cortex.serve import app as server
 from cortex.serve.worker import LoadedModel
-from cortex.training.baselines import GRUDecoder
+from cortex.training.baselines import CausalGRU, GRUDecoder
 
 # The sliding protocol the baseline was trained with (benchmarks/training/sliding_window.json).
 WINDOW_MS, BIN_MS = 600, 50
@@ -30,9 +31,9 @@ N_BINS = WINDOW_MS // BIN_MS
 
 
 class EventGRU(nn.Module):
-    """The GRU baseline fed from spike events, with CortexModel's call signature."""
+    """A plain GRU fed from spike events, with CortexModel's call signature."""
 
-    def __init__(self, gru: GRUDecoder, n_bins: int) -> None:
+    def __init__(self, gru: GRUDecoder | CausalGRU, n_bins: int) -> None:
         super().__init__()
         self.gru = gru
         self.n_bins = n_bins
@@ -44,13 +45,14 @@ class EventGRU(nn.Module):
         n_rows, n_neurons = int(batch_indices[-1]) + 1, self.gru.gru.input_size
         counts = torch.zeros(n_rows, self.n_bins, n_neurons, device=values.device)
         counts.index_put_((batch_indices, time_bins, neuron_ids), values.float(), accumulate=True)
-        return {"behavior": self.gru(counts)}
+        out = self.gru(counts)
+        return {"behavior": out[:, -1] if out.ndim == 3 else out}
 
 
 def load_gru(
     config: CortexConfig, checkpoint_path: str | None = None, device: torch.device | None = None
 ) -> LoadedModel:
-    """cortex.serve.worker.load_model_with_protocol for a GRU baseline checkpoint.
+    """cortex.serve.worker.load_model_with_protocol for a plain GRU's checkpoint.
 
     The returned config only carries the limits the worker checks events against. Its top
     value bucket is out of reach, because the GRU was trained on unclipped counts.
@@ -58,13 +60,13 @@ def load_gru(
     if checkpoint_path is None:
         raise ValueError("a GRU server needs a checkpoint")
     ckpt: dict[str, Any] = torch.load(checkpoint_path, map_location=device or "cpu")
-    gru = GRUDecoder(**ckpt["model"])
+    gru = (CausalGRU if "hidden" in ckpt["model"] else GRUDecoder)(**ckpt["model"])
     gru.load_state_dict(ckpt["state"])
     limits = config.model_copy(
         update={
             "max_neurons": ckpt["model"]["n_neurons"],
             "max_time_bins": N_BINS,
-            "behavior_dim": ckpt["model"]["behavior_dim"],
+            "behavior_dim": gru.head.out_features,
             "spike_value_buckets": 2**31,
         }
     )

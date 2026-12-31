@@ -5,7 +5,8 @@ The rules were written before the fits: benchmarks/training/experiments/README.m
 
     python scripts/eval_beat_gru.py fifty   # 20 draws of 50 reaches, on their holdouts
     python scripts/eval_beat_gru.py val     # MC_Maze and MC_Maze_Medium, once
-    python scripts/eval_beat_gru.py export  # the best Cortex as checkpoints the server loads
+    python scripts/eval_beat_gru.py large   # both finalists on MC_Maze_Large, a report
+    python scripts/eval_beat_gru.py export  # both finalists as checkpoints the server loads
 
 An interval over draws resamples the draws, and whole trials with them.
 """
@@ -29,6 +30,7 @@ from torch import Tensor
 
 from cortex.data.nlb import NLBDataset, SessionData
 from cortex.models.cortex import CortexModel, load_checkpoint_model
+from cortex.training.baselines import CausalGRU
 from cortex.training.eval import r2_score
 
 MEDIUM = "000139"
@@ -38,6 +40,8 @@ VAL_JSON = OUT_DIR.parent / "beat_gru_val.json"
 C3, GRU_PLUS = "cortex-units3-long-days", "gru-units3-long-days-every"
 FINALISTS = (C3, GRU_PLUS, "gru")
 EXPORTED = "cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed{}"
+EXPORTED_GRU = "gru_large_units3_days_sliding_seed{}"
+LARGE_JSON = OUT_DIR.parent / "beat_gru_large.json"
 
 Sets = dict[str, NLBDataset]
 
@@ -217,6 +221,59 @@ def run_val(args: argparse.Namespace) -> None:
             show("  50 reaches: Cortex - GRU", r["fifty"]["cortex_minus_gru"])
 
 
+def run_large(args: argparse.Namespace) -> None:
+    """MC_Maze_Large: both finalists beside C2 and the committed plain GRU, whose recorded
+    val scores must reproduce."""
+    args.trials = 0
+    (session,) = rate.sessions_of(argparse.Namespace(**{**vars(args), "dandiset": sized.LARGE}))
+    windows = Windows(session.bin_counts, torch.device(args.device))
+    big, n = sized.chosen_big(), session.bin_counts.shape[1]
+
+    def bench_arm(name: str) -> Any:
+        few = argparse.Namespace(**{**vars(args), "dandiset": sized.LARGE})
+
+        def run(seed: int, sets: Sets) -> dict[str, Tensor]:
+            model = bench_model(few, name, seed, session)
+            at = {s: torch.tensor([a for _, a, _ in ds.windows]) for s, ds in sets.items()}
+            return {s: predict(model, windows, a.to(args.device)) for s, a in at.items()}
+
+        return run
+
+    def committed(seed: int, sets: Sets) -> dict[str, Tensor]:
+        model = sized.build(sized.ARMS[big], n)
+        old = argparse.Namespace(**{**vars(args), "cache": args.sized_cache})
+        fit = sized.fit_dir(old, big, seed, "cpu", sized.LARGE)
+        model.load_state_dict(torch.load(fit / "fit.pt")["state"])
+        last = sized.LastStep(model)
+        return {
+            s: sized.predict(last, sized.windows_loader(ds, args), rate.CPU)[1]
+            for s, ds in sets.items()
+        }
+
+    def older(seed: int, sets: Sets) -> dict[str, Tensor]:
+        cache = argparse.Namespace(**{**vars(args), "cache": args.second_cache})
+        return sized.second.predictions(cache, "C2", seed, sets)
+
+    recorded = json.loads(sized.VAL_JSON.read_text())["MC_Maze_Large"]["models"]
+    res = sized.score_recording(
+        args,
+        {"C3": bench_arm(C3), "GRU+": bench_arm(GRU_PLUS), "C2": older, "committed": committed},
+        {
+            m: {s: recorded[old][s]["r2_seeds"] for s in rate.SETS}
+            for m, old in (("C2", "C2"), ("committed", "big"))
+        },
+        [("C3", "GRU+"), ("C3", "C2"), ("C3", "committed"), ("GRU+", "committed")],
+        sized.LARGE,
+    )
+    stamp = {k: v for k, v in rate.stamp(1).items() if k != "no_val_read"}
+    record = {**stamp, "C3": C3, "GRU_PLUS": GRU_PLUS, "n_boot": args.n_boot, **res}
+    LARGE_JSON.write_text(json.dumps(record, indent=2))
+    for s in rate.SETS:
+        print(s, {m: round(v[s]["r2"], 4) for m, v in res["models"].items()})
+        for pair, d in res["differences"][s].items():
+            show(f"  {pair}", d)
+
+
 def cortex_state(model: CortexModel, bench: dict[str, Tensor]) -> dict[str, Tensor]:
     """A bench Cortex's weights under the served model's names. Neurons that the recording
     does not have get a vector of zeros, so their spikes add nothing."""
@@ -243,7 +300,7 @@ def run_export(args: argparse.Namespace) -> None:
     per 50 ms where the bench reads all, so the few windows with more may differ."""
     args.dandiset, args.trials = MAZE, 0
     sessions = rate.sessions_of(args)
-    for seed in range(3):
+    for seed in range(3) if args.seed is None else [args.seed]:
         fit = fit_path(args, C3, seed)
         saved = torch.load(fit / "fit.pt")
         model, config, protocol = load_checkpoint_model(rate.SLIDING / sized.C2.format(seed))
@@ -272,17 +329,37 @@ def run_export(args: argparse.Namespace) -> None:
         record.write_text(json.dumps({**summary, "protocol": protocol}, indent=2) + "\n")
         print(f"{path}: holdout R² {summary['whole_trial_r2']:.4f}, largest gap {gap:.1e}")
 
+        # The plain GRU: scripts/serve_gru.py and scripts/eval_cortex.py read this form.
+        fit = fit_path(args, GRU_PLUS, seed)
+        if not (fit / "fit.json").exists():
+            continue
+        state = {
+            k.removeprefix("stacks.0."): v for k, v in torch.load(fit / "fit.pt")["state"].items()
+        }
+        arm = ARMS[GRU_PLUS]
+        n_neurons = sessions[0].bin_counts.shape[1]
+        kwargs = {"n_neurons": n_neurons, "hidden": arm.width, "layers": arm.layers}
+        CausalGRU(**kwargs).load_state_dict(state)  # stops on a missing or extra weight
+        gru = args.export_dir / f"{EXPORTED_GRU.format(seed)}_final.pt"
+        torch.save({"model": kwargs, "state": state}, gru)
+        summary = json.loads((fit / "fit.json").read_text())
+        gru.with_name(f"{EXPORTED_GRU.format(seed)}_train.json").write_text(
+            json.dumps(summary, indent=2) + "\n"
+        )
+
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    commands = {"fifty": run_fifty, "val": run_val, "export": run_export}
+    commands = {"fifty": run_fifty, "val": run_val, "large": run_large, "export": run_export}
     for name in commands:
         c = sub.add_parser(name)
         add_protocol_args(c)
         c.add_argument("--cache", type=Path, default=Path("checkpoints/beat_gru"))
         c.add_argument("--sized-cache", type=Path, default=Path("checkpoints/size_matched_gru"))
+        c.add_argument("--second-cache", type=Path, default=Path("checkpoints/second_session"))
         c.add_argument("--threads", type=int, default=2)
+        c.add_argument("--seed", type=int, default=None, help="export only this seed")
         c.add_argument("--export-dir", type=Path, default=rate.SLIDING)
         c.set_defaults(device="mps")
     args = p.parse_args()
