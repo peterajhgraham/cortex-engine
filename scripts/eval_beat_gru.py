@@ -5,6 +5,7 @@ The rules were written before the fits: benchmarks/training/experiments/README.m
 
     python scripts/eval_beat_gru.py fifty   # 20 draws of 50 reaches, on their holdouts
     python scripts/eval_beat_gru.py val     # MC_Maze and MC_Maze_Medium, once
+    python scripts/eval_beat_gru.py export  # the best Cortex as checkpoints the server loads
 
 An interval over draws resamples the draws, and whole trials with them.
 """
@@ -27,6 +28,8 @@ from screen_dense_training import OUT_DIR, ci, split
 from torch import Tensor
 
 from cortex.data.nlb import NLBDataset, SessionData
+from cortex.models.cortex import CortexModel, load_checkpoint_model
+from cortex.training.eval import r2_score
 
 MEDIUM = "000139"
 FIFTY_JSON = OUT_DIR / "beat_gru_fifty_holdout.json"
@@ -34,6 +37,7 @@ VAL_JSON = OUT_DIR.parent / "beat_gru_val.json"
 # Fixed on the holdout before val was read: the best Cortex and the best plain GRU.
 C3, GRU_PLUS = "cortex-units3-long-days", "gru-units3-long-days-every"
 FINALISTS = (C3, GRU_PLUS, "gru")
+EXPORTED = "cortex_xs_gru3_units3_days_tok50_stride5_sliding_seed{}"
 
 Sets = dict[str, NLBDataset]
 
@@ -155,8 +159,10 @@ def score_recording(args: argparse.Namespace, dandiset: str, fifty: bool) -> dic
             np.array([t for _, t in ds.trial_ids]),
             args.n_boot,
         )
+        y = torch.from_numpy(ds.targets_normalized)
         res[s] = {
             "r2": point,
+            "r2_seeds": {m: [r2_score(y, p[s]) for p in ps] for m, ps in preds.items()},
             "differences": {
                 f"{a} - {b}": ci(boot[a] - boot[b], point[a] - point[b])
                 for a, b in ((C3, reference), (C3, GRU_PLUS), (GRU_PLUS, reference))
@@ -211,15 +217,73 @@ def run_val(args: argparse.Namespace) -> None:
             show("  50 reaches: Cortex - GRU", r["fifty"]["cortex_minus_gru"])
 
 
+def cortex_state(model: CortexModel, bench: dict[str, Tensor]) -> dict[str, Tensor]:
+    """A bench Cortex's weights under the served model's names. Neurons that the recording
+    does not have get a vector of zeros, so their spikes add nothing."""
+    names = {
+        "blocks.": "encoder.self_attn_blocks.",
+        "norm.": "encoder.final_norm.",
+        "head.": "behavior_head.proj.",
+        "time": "rates.time_emb",
+    }
+    state = {}
+    for key, value in bench.items():
+        name = key.removeprefix("stacks.0.")
+        old = next((n for n in names if name.startswith(n)), None)
+        if old:
+            state[names[old] + name.removeprefix(old)] = value
+    vectors = torch.zeros_like(model.state_dict()["rates.neuron_emb.weight"])
+    vectors[: len(bench["stacks.0.neurons"])] = bench["stacks.0.neurons"]
+    return {**state, "rates.neuron_emb.weight": vectors}
+
+
+def run_export(args: argparse.Namespace) -> None:
+    """Write C3's three seeds next to the other checkpoints, and check each one: the served
+    model must give the bench's holdout predictions. It reads at most 7 spikes of a neuron
+    per 50 ms where the bench reads all, so the few windows with more may differ."""
+    args.dandiset, args.trials = MAZE, 0
+    sessions = rate.sessions_of(args)
+    for seed in range(3):
+        fit = fit_path(args, C3, seed)
+        saved = torch.load(fit / "fit.pt")
+        model, config, protocol = load_checkpoint_model(rate.SLIDING / sized.C2.format(seed))
+        model.load_state_dict(cortex_state(model, saved["state"]))
+        path = args.export_dir / f"{EXPORTED.format(seed)}_final.pt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "config": config,
+                "protocol": {**protocol, "seed": seed},
+            },
+            path,
+        )
+        ds = split(sessions, args, "holdout", seed)
+        served = sized.cortex_predictions(ds, path, rate.CPU)[0]
+        windows = Windows(sessions[0].bin_counts, rate.CPU)
+        starts = torch.tensor([a for _, a, _ in ds.windows])
+        per_step = [windows(s).sum(2).amax((1, 2)) for s in starts.split(256)]
+        within = torch.cat(per_step) < config.spike_value_buckets
+        gap = float((served - saved["whole_trial"])[within].abs().max())
+        if gap > 1e-3 or within.float().mean() < 0.99:
+            raise SystemExit(f"{path}: predictions differ from the bench by up to {gap}")
+        summary = json.loads((fit / "fit.json").read_text())
+        record = path.with_name(f"{EXPORTED.format(seed)}_train.json")
+        record.write_text(json.dumps({**summary, "protocol": protocol}, indent=2) + "\n")
+        print(f"{path}: holdout R² {summary['whole_trial_r2']:.4f}, largest gap {gap:.1e}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    commands = {"fifty": run_fifty, "val": run_val}
+    commands = {"fifty": run_fifty, "val": run_val, "export": run_export}
     for name in commands:
         c = sub.add_parser(name)
         add_protocol_args(c)
         c.add_argument("--cache", type=Path, default=Path("checkpoints/beat_gru"))
         c.add_argument("--sized-cache", type=Path, default=Path("checkpoints/size_matched_gru"))
+        c.add_argument("--threads", type=int, default=2)
+        c.add_argument("--export-dir", type=Path, default=rate.SLIDING)
         c.set_defaults(device="mps")
     args = p.parse_args()
     commands[args.command](args)
